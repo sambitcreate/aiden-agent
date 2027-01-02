@@ -145,9 +145,8 @@ test("gates disabled watchdog controls by default, reveals them when enabled, pr
   );
 
   // Guidance disclosure stays collapsed when watchdog is off and no file needs attention.
-  const guidanceDetails = screen.getByText("Workspace WATCHDOG.md guidance").closest("details");
-  assert.ok(guidanceDetails);
-  assert.equal(guidanceDetails.open, false);
+  const guidanceTrigger = screen.getByRole("button", { name: /^Workspace WATCHDOG\.md guidance/u });
+  assert.equal(guidanceTrigger.getAttribute("aria-expanded"), "false");
   await screen.findByText("No workspace files found");
 
   // Enable watchdog -> calls dedicated settings:setSubagentWatchdog channel and reveals dependent controls.
@@ -209,14 +208,13 @@ test("gates disabled watchdog controls by default, reveals them when enabled, pr
 test("auto-opens WATCHDOG.md guidance disclosure with warning badge when a file awaits approval, inspects SHA-256 digest, approves, and revokes", async () => {
   const { ipc } = renderWatchdogSettings();
 
-  const inspectBtn = await screen.findByRole("button", { name: "Inspect & approve" });
-  const guidanceDetails = screen.getByText("Workspace WATCHDOG.md guidance").closest("details");
-  assert.ok(guidanceDetails);
-  assert.equal(guidanceDetails.open, true);
+  const inspectBtn = await screen.findByRole("button", {
+    name: "Inspect & approve .aiden/WATCHDOG.md for Core",
+  });
+  const guidanceTrigger = screen.getByRole("button", { name: /^Workspace WATCHDOG\.md guidance/u });
+  assert.equal(guidanceTrigger.getAttribute("aria-expanded"), "true");
   screen.getByText("1 needs approval");
-  const guidanceSummary = guidanceDetails.querySelector("summary");
-  assert.ok(guidanceSummary);
-  within(guidanceSummary).getByText("Needs approval");
+  within(guidanceTrigger).getByText("Needs approval");
 
   fireEvent.click(inspectBtn);
 
@@ -238,9 +236,11 @@ test("auto-opens WATCHDOG.md guidance disclosure with warning badge when a file 
     },
   ]);
 
-  const revokeBtn = await screen.findByRole("button", { name: "Revoke" });
+  const revokeBtn = await screen.findByRole("button", {
+    name: "Revoke .aiden/WATCHDOG.md for Core",
+  });
   // Revoking is destructive, so it stays visible outside the fold.
-  assert.equal(revokeBtn.closest("details"), null);
+  assert.equal(revokeBtn.closest("[data-state]"), null);
   screen.getByText("1 approved");
   screen.getByText("All workspace WATCHDOG.md files are approved.");
   fireEvent.click(revokeBtn);
@@ -266,16 +266,13 @@ test("auto-opens guidance disclosure with badges for changed and invalid WATCHDO
       items: [{ ...item, id: "ws-1:changed.md", status: "changed" }],
     },
   );
-  const changedDetails = (await screen.findByText("Workspace WATCHDOG.md guidance")).closest(
-    "details",
-  );
-  assert.ok(changedDetails);
-  await waitFor(() => assert.equal(changedDetails.open, true));
-  const changedSummary = changedDetails.querySelector("summary");
-  assert.ok(changedSummary);
-  within(changedSummary).getByText("1 changed on disk");
-  within(changedSummary).getByText("Changed on disk");
-  screen.getByRole("button", { name: "Review update" });
+  const changedTrigger = await screen.findByRole("button", {
+    name: /^Workspace WATCHDOG\.md guidance/u,
+  });
+  await waitFor(() => assert.equal(changedTrigger.getAttribute("aria-expanded"), "true"));
+  within(changedTrigger).getByText("1 changed on disk");
+  within(changedTrigger).getByText("Changed on disk");
+  screen.getByRole("button", { name: "Review update for .aiden/WATCHDOG.md for Core" });
 
   cleanup();
   renderWatchdogSettings(
@@ -295,17 +292,14 @@ test("auto-opens guidance disclosure with badges for changed and invalid WATCHDO
       ],
     },
   );
-  const brokenDetails = (await screen.findByText("Workspace WATCHDOG.md guidance")).closest(
-    "details",
-  );
-  assert.ok(brokenDetails);
-  await waitFor(() => assert.equal(brokenDetails.open, true));
-  const brokenSummary = brokenDetails.querySelector("summary");
-  assert.ok(brokenSummary);
-  within(brokenSummary).getByText("1 invalid");
-  within(brokenSummary).getByText("Invalid");
+  const brokenTrigger = await screen.findByRole("button", {
+    name: /^Workspace WATCHDOG\.md guidance/u,
+  });
+  await waitFor(() => assert.equal(brokenTrigger.getAttribute("aria-expanded"), "true"));
+  within(brokenTrigger).getByText("1 invalid");
+  within(brokenTrigger).getByText("Invalid");
   screen.getByText("Malformed frontmatter.");
-  assert.equal(screen.queryByRole("button", { name: "Inspect & approve" }) === null, true);
+  assert.equal(screen.queryByRole("button", { name: /Inspect & approve/u }) === null, true);
 });
 
 test("keeps watchdog authority copy and digest approval visible on the page", async () => {

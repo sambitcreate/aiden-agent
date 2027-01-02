@@ -63,7 +63,8 @@ data class AidenBotCreateDraft(
      * Revision 61 (`bot:templates`): New bot asks only for a name. The Mac writes the rest, and
      * the Bot learns what it is for in its first chat.
      */
-    val oneField: Boolean = false
+    val oneField: Boolean = false,
+    val customAvatar: AidenBotAvatarRecipe? = null
 ) {
     val canCreate: Boolean
         get() = name.isNotBlank()
@@ -85,7 +86,8 @@ data class AidenBotCreateDraft(
         if (!canCreate) return null
         if (oneField) {
             val trimmed = name.trim().take(AidenBotWire.MAX_NAME_LENGTH)
-            return AidenBotCreateRequest.oneField(trimmed, AidenBotSemanticAvatar.Recipe(AidenBotCharacter.autoAssigned(trimmed)))
+            val avatar = customAvatar ?: AidenBotCharacter.autoAssigned(trimmed)
+            return AidenBotCreateRequest.oneField(trimmed, AidenBotSemanticAvatar.Recipe(avatar))
         }
         val access = model?.let { route ->
             val cat = catalog ?: return null
@@ -471,10 +473,19 @@ fun AidenBotEditorScreen(
     botId: String? = null,
     coordinator: AidenRemoteCoordinator,
     onNavigateBack: () -> Unit,
-    onBotSaved: (String) -> Unit
+    onBotSaved: (String) -> Unit,
+    machines: List<AidenBotHatchMachineOption> = emptyList(),
+    selectedMachineId: String? = null,
+    onSelectMachine: ((String) -> Unit)? = null
 ) {
     if (botId == null) {
-        AidenBotCreateScreen(coordinator, onNavigateBack)
+        AidenBotCreateScreen(
+            coordinator = coordinator,
+            onNavigateBack = onNavigateBack,
+            machines = machines,
+            selectedMachineId = selectedMachineId,
+            onSelectMachine = onSelectMachine
+        )
     } else {
         AidenBotInstructionsEditorScreen(botId, coordinator, onNavigateBack, onBotSaved)
     }
@@ -528,9 +539,12 @@ private fun AidenBotEditorScaffold(
 }
 
 @Composable
-private fun AidenBotCreateScreen(
+fun AidenBotCreateScreen(
     coordinator: AidenRemoteCoordinator,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    machines: List<AidenBotHatchMachineOption> = emptyList(),
+    selectedMachineId: String? = null,
+    onSelectMachine: ((String) -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val client by coordinator.client.collectAsStateWithLifecycle()
@@ -550,23 +564,82 @@ private fun AidenBotCreateScreen(
     // The Mac's models; if they don't load the field is absent and Create sends no access.
     // Until the Mac answers (or while it connects) the field is a placeholder, never a spinner.
     var catalog by remember { mutableStateOf<AidenBotCapabilityCatalog?>(null) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
+    var catalogRetryKey by remember { mutableIntStateOf(0) }
     var catalogSettled by remember { mutableStateOf(false) }
-    LaunchedEffect(client, draft.oneField) {
+    val unreachableMessage = stringResource(R.string.bot_session_unreachable)
+    LaunchedEffect(client, draft.oneField, catalogRetryKey) {
         val cl = client ?: return@LaunchedEffect
-        // One-field New bot has no model field, so it never asks for the catalog.
-        if (draft.oneField) {
-            catalogSettled = true
-            return@LaunchedEffect
-        }
+        val requestInstance = coordinator.activeInstanceId ?: return@LaunchedEffect
+        catalogError = null
         // A failed refetch keeps the catalog already loaded.
         try {
-            catalog = cl.botCapabilityCatalog()
+            val loaded = cl.botCapabilityCatalog()
+            if (coordinator.holdsReadAuthority(cl, requestInstance)) {
+                catalog = loaded
+                catalogError = null
+            }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (coordinator.holdsReadAuthority(cl, requestInstance) && catalog == null) {
+                catalogError = error.message?.takeIf { it.isNotBlank() } ?: unreachableMessage
+            }
         } finally {
-            catalogSettled = true
+            if (coordinator.holdsReadAuthority(cl, requestInstance)) {
+                catalogSettled = true
+            }
         }
+    }
+
+    if (draft.oneField) {
+        var hatchAvatar by remember {
+            mutableStateOf(draft.customAvatar ?: AidenBotCharacter.autoAssigned(draft.name))
+        }
+        var localSelectedMachineId by remember(machines) {
+            mutableStateOf(
+                selectedMachineId
+                    ?: machines.firstOrNull { it.canStart && !it.isOffline }?.id
+                    ?: machines.firstOrNull()?.id
+            )
+        }
+        val effectiveMachineId = selectedMachineId ?: localSelectedMachineId
+        val showsComputer = machines.size > 1
+        val selectedMachine = machines.firstOrNull { it.id == effectiveMachineId }
+        val machineCanStart = !showsComputer || (selectedMachine != null && selectedMachine.canStart && !selectedMachine.isOffline)
+        val needsModel = catalog?.providers?.none { provider -> provider.models.any { it.available } } == true
+        AidenBotHatchScreen(
+            name = draft.name,
+            avatar = hatchAvatar,
+            onNameChange = { updated ->
+                draft = draft.copy(name = updated.take(AidenBotWire.MAX_NAME_LENGTH), customAvatar = hatchAvatar)
+            },
+            onAvatarChange = { updated ->
+                hatchAvatar = updated
+                draft = draft.copy(customAvatar = updated)
+            },
+            onClose = close,
+            showsComputer = showsComputer,
+            machines = machines,
+            selectedMachineId = effectiveMachineId,
+            onSelectMachine = { id ->
+                localSelectedMachineId = id
+                onSelectMachine?.invoke(id)
+            },
+            machineCanStart = machineCanStart,
+            catalog = catalog,
+            catalogError = catalogError,
+            needsModel = needsModel,
+            canCreate = pending == null && (flow.replays(draft) || draft.request(catalog) != null),
+            onRetryCatalog = { catalogRetryKey += 1 },
+            onCreate = {
+                val finalDraft = draft.copy(customAvatar = hatchAvatar)
+                val attempt = flow.start(finalDraft, catalog) ?: return@AidenBotHatchScreen
+                saveHost.launch { flow.send(attempt) }
+                onNavigateBack()
+            }
+        )
+        return
     }
 
     AidenBotEditorScaffold(

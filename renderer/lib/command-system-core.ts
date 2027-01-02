@@ -62,7 +62,7 @@ export function resolveCommandForKeyEvent(
   if (context.defaultPrevented || context.composing || context.recording) return null;
   const pressed = acceleratorFromKeyboardEvent(event, platform);
   for (const definition of COMMANDS) {
-    if (definition.global) continue;
+    if (definition.global || definition.scope === "composer") continue;
     if (definition.focusArea === "designCanvas" && !context.designCanvas) continue;
     const binding = bindings[definition.id];
     if (!binding || pressed !== normalizeAccelerator(binding)) continue;

@@ -490,18 +490,84 @@ test("splitMarkdownBlocks splits safe top-level blocks and keeps fences/math int
   );
 });
 
-test("splitMarkdownBlocks falls back on reference links, footnotes, loose lists, indented code, and unclosed HTML", () => {
+test("splitMarkdownBlocks falls back on reference links, footnotes, and unclosed HTML", () => {
   const fallbackCases = [
     "Read [notes][n].\n\n[n]: https://example.com",
     "Claim[^1]\n\n[^1]: source",
-    "- Item 1\n\n  Continued paragraph.\n\n- Item 2",
-    "- Item 1\n\n- Item 2",
-    "1. First\n\n2. Second",
-    "    code 1\n\n    code 2",
     "<!-- unclosed\n\ncomment -->\n\nAfter",
   ];
   for (const sample of fallbackCases) {
     assert.equal(splitMarkdownBlocks(sample), null, JSON.stringify(sample));
+  }
+});
+
+test("splitMarkdownBlocks keeps loose lists and multi-paragraph indented code intact without aborting surrounding blocks", () => {
+  const looseOrdered = splitMarkdownBlocks("Intro.\n\n1. First\n\n2. Second\n\n## After\n\nTail.");
+  assert.ok(looseOrdered);
+  assert.deepEqual(
+    looseOrdered.map((b) => [b.key, b.text, b.committed, Boolean(b.looseList)]),
+    [
+      ["block:0", "Intro.\n\n", true, false],
+      ["block:8", "1. First\n\n2. Second\n\n", true, true],
+      ["block:29", "## After\n\n", true, false],
+      ["block:39", "Tail.", false, false],
+    ],
+  );
+  assert.deepEqual(looseOrdered[1]?.looseList, {
+    ordered: true,
+    start: 1,
+    items: [
+      { key: "item:8", start: 8, text: "First", committed: true },
+      { key: "item:18", start: 18, text: "Second", committed: true },
+    ],
+  });
+
+  const looseUnordered = splitMarkdownBlocks("- Item 1\n\n  Continued paragraph.\n\n- Item 2");
+  assert.ok(looseUnordered);
+  assert.equal(looseUnordered.length, 1);
+  assert.equal(looseUnordered[0]?.committed, false);
+  assert.deepEqual(looseUnordered[0]?.looseList, {
+    ordered: false,
+    start: 1,
+    items: [
+      { key: "item:0", start: 0, text: "Item 1\n\nContinued paragraph.", committed: true },
+      { key: "item:34", start: 34, text: "Item 2", committed: false },
+    ],
+  });
+
+  const indentedCode = splitMarkdownBlocks("Before.\n\n    code 1\n\n    code 2\n\nAfter.");
+  assert.ok(indentedCode);
+  assert.deepEqual(
+    indentedCode.map((b) => [b.text, b.committed]),
+    [
+      ["Before.\n\n", true],
+      ["    code 1\n\n    code 2\n\n", true],
+      ["After.", false],
+    ],
+  );
+
+  // Thematic break closes the preceding list instead of merging into it.
+  const thematicBreak = splitMarkdownBlocks("- Item 1\n\n---\n\nAfter.");
+  assert.ok(thematicBreak);
+  assert.deepEqual(
+    thematicBreak.map((b) => b.text),
+    ["- Item 1\n\n", "---\n\n", "After."],
+  );
+});
+
+test("splitMarkdownBlocks keeps complex lists as single blocks without aborting surrounding blocks", () => {
+  const cases = [
+    "- [x] Done\n\n- [ ] Todo\n\nAfter.",
+    "- Dash\n\n* Star\n\nAfter.",
+    "1. Line 1\nlazy wrap\n\n2. Item 2\n\nAfter.",
+    "1. First\n\n\tindented\n\n2. Second\n\nAfter.",
+  ];
+  for (const sample of cases) {
+    const blocks = splitMarkdownBlocks(sample);
+    assert.ok(blocks, JSON.stringify(sample));
+    assert.equal(blocks.length, 2, JSON.stringify(sample));
+    assert.equal(blocks[0]?.looseList, undefined, JSON.stringify(sample));
+    assert.equal(blocks[1]?.text, "After.", JSON.stringify(sample));
   }
 });
 
@@ -538,4 +604,317 @@ test("IncrementalMarkdownBlockSplitter matches full splits across prefixes and p
   // Late link reference triggers fallback, and non-append resets cleanly.
   assert.equal(splitter.parse(`${response}\n\n[ref]: https://example.com`), null);
   assert.deepEqual(splitter.parse("Fresh.\n\nSecond."), splitMarkdownBlocks("Fresh.\n\nSecond."));
+});
+
+test("IncrementalMarkdownBlockSplitter matches full splits across every prefix of mixed loose lists and preserves committed item refs", () => {
+  const response = [
+    "Intro.\n\n",
+    "1. First step\n\n",
+    "   Extra detail.\n\n",
+    "2. Second step\n\n",
+    "3. Third step\n\n",
+    "## After\n\n",
+    "Done.",
+  ].join("");
+  const splitter = new IncrementalMarkdownBlockSplitter();
+  let previousListBlockKey: string | null = null;
+  let previousCommittedItems: ReturnType<typeof splitMarkdownBlocks> = [];
+
+  for (let end = 1; end <= response.length; end += 1) {
+    const prefix = response.slice(0, end);
+    const incremental = splitter.parse(prefix);
+    assert.deepEqual(incremental, splitMarkdownBlocks(prefix), `prefix ${end}`);
+    assert.ok(incremental);
+    const tail = incremental[incremental.length - 1];
+    if (tail?.looseList && !tail.committed) {
+      const committedItems = tail.looseList.items.filter((item) => item.committed);
+      if (previousListBlockKey === tail.key && previousCommittedItems) {
+        for (let i = 0; i < previousCommittedItems.length; i += 1) {
+          assert.equal(
+            committedItems[i],
+            previousCommittedItems[i],
+            `committed loose-list item ${i} keeps reference identity at prefix ${end}`,
+          );
+        }
+      }
+      previousListBlockKey = tail.key;
+      previousCommittedItems = committedItems;
+    } else {
+      previousListBlockKey = null;
+      previousCommittedItems = [];
+    }
+  }
+
+  // Replacing an uncommitted multi-line string of shorter/equal length with a ref def must fall back.
+  const fresh = new IncrementalMarkdownBlockSplitter();
+  assert.ok(fresh.parse("a\nb\nc"));
+  assert.equal(fresh.parse("[ref]: https://example.com\nfoo\nbar"), null);
+});
+
+test("IncrementalMarkdownBlockSplitter never mistakes half-typed `* **Bold**` bullets for dividers", () => {
+  const samples = [
+    "* First\n\n* **Bold**\n\n* Third\n\nAfter.",
+    "- First\n\n- --flag\n\n- Third\n\nAfter.",
+    "* First\n\n* * *\n\nAfter.",
+  ];
+  for (const sample of samples) {
+    const splitter = new IncrementalMarkdownBlockSplitter();
+    for (let end = 1; end <= sample.length; end += 1) {
+      const prefix = sample.slice(0, end);
+      assert.deepEqual(
+        splitter.parse(prefix),
+        splitMarkdownBlocks(prefix),
+        `${JSON.stringify(sample)} prefix ${end} (${JSON.stringify(prefix)})`,
+      );
+    }
+  }
+
+  // Half-typed `* **` after a bullet stays inside the same uncommitted block, then forms one loose list.
+  const splitter = new IncrementalMarkdownBlockSplitter();
+  const partial = splitter.parse("* First\n\n* **");
+  assert.ok(partial);
+  assert.equal(partial.length, 1);
+  assert.equal(partial[0]?.committed, false);
+
+  const completed = splitter.parse("* First\n\n* **Bold**");
+  assert.ok(completed);
+  assert.equal(completed.length, 1);
+  assert.deepEqual(
+    completed[0]?.looseList?.items.map((item) => item.text),
+    ["First", "**Bold**"],
+  );
+});
+
+test("splitMarkdownBlocks treats only ASCII spaces/tabs as CommonMark blank lines (preserving U+00A0 NBSP)", () => {
+  const nbspBetweenBullets = splitMarkdownBlocks("- first\n\u00a0\n- second");
+  assert.ok(nbspBetweenBullets);
+  assert.equal(nbspBetweenBullets.length, 1);
+  assert.equal(nbspBetweenBullets[0]?.looseList, undefined);
+  assert.equal(nbspBetweenBullets[0]?.text, "- first\n\u00a0\n- second");
+
+  const nbspBetweenParas = splitMarkdownBlocks("Para 1\n\u00a0\nPara 2");
+  assert.ok(nbspBetweenParas);
+  assert.equal(nbspBetweenParas.length, 1);
+  assert.equal(nbspBetweenParas[0]?.text, "Para 1\n\u00a0\nPara 2");
+
+  const indentedNbspInLooseItem = splitMarkdownBlocks("- first\n  \u00a0\n\n- second");
+  assert.ok(indentedNbspInLooseItem);
+  assert.equal(indentedNbspInLooseItem.length, 1);
+  assert.deepEqual(
+    indentedNbspInLooseItem[0]?.looseList?.items.map((item) => item.text),
+    ["first\n\u00a0", "second"],
+  );
+});
+
+/** Reference inline-balance check used to verify exact parity of incremental prose parsing. */
+function referenceInlineMarkupBalanced(value: string): boolean {
+  let candidate = "";
+  let index = 0;
+  while (index < value.length) {
+    const character = value[index]!;
+    if (character === "\\") {
+      candidate += "  ";
+      index += Math.min(2, value.length - index);
+      continue;
+    }
+    if (character === "`") {
+      let runLength = 1;
+      while (value[index + runLength] === "`") runLength += 1;
+      const marker = "`".repeat(runLength);
+      const closing = value.indexOf(marker, index + runLength);
+      if (closing < 0) return false;
+      candidate += " ".repeat(closing + runLength - index);
+      index = closing + runLength;
+      continue;
+    }
+    if (character === "$") {
+      const runLength = value[index + 1] === "$" ? 2 : 1;
+      const marker = "$".repeat(runLength);
+      const closing = value.indexOf(marker, index + runLength);
+      if (closing >= 0) {
+        candidate += " ".repeat(closing + runLength - index);
+        index = closing + runLength;
+        continue;
+      }
+      if (runLength === 2) return false;
+    }
+    candidate += character;
+    index += 1;
+  }
+  candidate = candidate.replace(/(?<=[\p{L}\p{N}])[*_](?=[\p{L}\p{N}])/gu, "");
+  for (const token of ["**", "__", "~~"]) {
+    const pieces = candidate.split(token);
+    if ((pieces.length - 1) % 2 !== 0) return false;
+    candidate = pieces.join("");
+  }
+  for (const token of ["*", "_"]) {
+    if ((candidate.split(token).length - 1) % 2 !== 0) return false;
+  }
+  if (candidate.split("[").length - 1 !== candidate.split("]").length - 1) return false;
+  if (candidate.includes("](")) {
+    if (candidate.split("(").length - 1 !== candidate.split(")").length - 1) return false;
+  }
+  return true;
+}
+
+function referenceProseUnits(text: string, complete: boolean) {
+  const sentenceEnders = new Set([".", "!", "?", "…"]);
+  const trailingClosers = new Set(['"', "'", ")", "]", "”", "’"]);
+  const result: { id: string; text: string; end: number }[] = [];
+  let currentStart = 0;
+  let pendingSentenceEnd = false;
+  const emit = (end: number, force = false) => {
+    if (end <= currentStart) return;
+    const value = text.slice(currentStart, end);
+    if (!force && !referenceInlineMarkupBalanced(value)) return;
+    result.push({ id: `prose-${currentStart}-${end}`, text: value, end });
+    currentStart = end;
+    pendingSentenceEnd = false;
+  };
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]!;
+    if (character === "\n") {
+      emit(index + 1);
+      continue;
+    }
+    if (/\s/u.test(character) && index + 1 - currentStart >= 72) {
+      emit(index + 1);
+      continue;
+    }
+    if (/\s/u.test(character) && pendingSentenceEnd) {
+      emit(index + 1);
+      continue;
+    }
+    if (sentenceEnders.has(character)) {
+      pendingSentenceEnd = true;
+    } else if (!(pendingSentenceEnd && trailingClosers.has(character))) {
+      pendingSentenceEnd = false;
+    }
+  }
+  if (complete && currentStart < text.length) emit(text.length, complete);
+  return result;
+}
+
+test("incremental prose inline-balance matches reference semantics across tricky Markdown and streaming prefixes", () => {
+  const handCrafted = [
+    "Consider files matching *.ts where the module exports a helper function that validates inputs and returns normalized state.",
+    "Calculate 2 * 3 = 6 and then keep writing a very long sentence without another asterisk so it stays unbalanced until the end.",
+    "Use foo_bar_baz and a*b*c and café_résumé and 𝐀*𝐁 and 𝐀_𝐁 in one long sentence that crosses seventy two characters cleanly.",
+    "Escaped \\*star\\* and \\_under\\_ and \\`tick\\` and \\\\ double slash and \\$dollar and trailing \\",
+    "Multi-backtick ``a`b`` and ``a``` and ``a```b` and `a`` and ```` and `a*b_c[d](e` done.",
+    "Math $5 and *open $10 and $x_1$ and $$E = mc^2$$ and $$unclosed and $foo$$ and $foo$$bar$$ and $a$$$b$$ and $$$ and $$$$.",
+    "Single dollar with backtick $5 and `code $10` and `more` and $a\\$b and $a\\$b*c.",
+    "Cross-token merges: [a]__(__ and [a]_(_ and _**_**__ and ]**(** and ~**~** and ~__~__ and ]~~(~~ and ***foo**bar* and ****.",
+    "Brackets and parens: ][ and )( and [text](https://example.com/a_(b)_c) and [text](unclosed and [a] (b and [a](b)(c.",
+    "Surrogates: \\𝐀*b and 𝐀*\\b and 😀*😀 and 𝐀*b and a*𝐀 in one sentence.",
+    'Sentence enders: Hello! "World." (Wait?) [Ok]… Next line\nwith *multiline\nemphasis* and ~~strike\nthrough~~.',
+    "Non-ASCII whitespace:\u00a0word\u2003another\u3000sentence. Next\u00a0one\u00a0with\u00a0lots\u00a0of\u00a0words\u00a0to\u00a0cross\u00a0seventy\u00a0two\u00a0characters\u00a0here.",
+  ];
+
+  // Check every 1-character streaming prefix on every hand-crafted single-paragraph sample.
+  for (const sample of handCrafted) {
+    const parser = new StreamingRevealParser();
+    for (let end = 1; end <= sample.length; end += 1) {
+      const prefix = sample.slice(0, end);
+      for (const complete of [false, true]) {
+        const expected = referenceProseUnits(prefix, complete);
+        const actual = parseStreamingReveal(prefix, complete).flatMap((block) => block.units);
+        assert.deepEqual(
+          actual,
+          expected,
+          `prefix mismatch (complete=${complete}): ${JSON.stringify(prefix)}`,
+        );
+      }
+      assert.deepEqual(
+        parser.parse(prefix, false).flatMap((block) => block.units),
+        referenceProseUnits(prefix, false),
+        `streaming mismatch: ${JSON.stringify(prefix)}`,
+      );
+    }
+  }
+
+  // Deterministic differential fuzz over 250 single-line prose strings with dense inline syntax.
+  let seed = 0x51a7f00d;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const alphabet = [
+    "a",
+    "b",
+    "1",
+    " ",
+    " ",
+    " ",
+    ".",
+    "!",
+    ")",
+    '"',
+    "\\",
+    "`",
+    "$",
+    "*",
+    "_",
+    "~",
+    "[",
+    "]",
+    "(",
+    "é",
+    "𝐀",
+    "\u00a0",
+  ];
+  for (let trial = 0; trial < 250; trial += 1) {
+    const length = 20 + Math.floor(nextRand() * 140);
+    let sample = "Prose ";
+    for (let i = 0; i < length; i += 1) {
+      sample += alphabet[Math.floor(nextRand() * alphabet.length)]!;
+    }
+    for (const complete of [false, true]) {
+      const expected = referenceProseUnits(sample, complete);
+      const actual = parseStreamingReveal(sample, complete).flatMap((block) => block.units);
+      assert.deepEqual(
+        actual,
+        expected,
+        `fuzz trial ${trial} (complete=${complete}): ${JSON.stringify(sample)}`,
+      );
+    }
+  }
+});
+
+test("open paragraphs with unmatched inline markers parse linearly across streaming releases", () => {
+  const filler =
+    "the module exports a helper function that validates inputs and returns normalized state ";
+  const makeParagraph = (prefix: string, targetLength: number) =>
+    (prefix + filler.repeat(Math.ceil(targetLength / filler.length))).slice(0, targetLength);
+
+  const unbalancedCases = [
+    makeParagraph("Consider files matching *.ts where ", 10_000),
+    makeParagraph("Consider files matching *.ts where ", 20_000),
+    makeParagraph("Calculate 2 * 3 = 6 while explaining how ", 10_000),
+    makeParagraph("Open inline code `const value = 1 and ", 10_000),
+    makeParagraph("Open display math $$E = mc^2 where ", 10_000),
+    makeParagraph("Open link [documentation](https://example.com/path where ", 10_000),
+  ];
+
+  const startedAt = performance.now();
+  for (const sample of unbalancedCases) {
+    assert.deepEqual(parseStreamingReveal(sample, false), []);
+    const completed = parseStreamingReveal(sample, true).flatMap((block) => block.units);
+    assert.equal(completed.map((unit) => unit.text).join(""), sample);
+  }
+
+  // 50 incremental streaming releases of a 10 KB paragraph with an unmatched `*.ts` asterisk.
+  const streamed = makeParagraph("Consider files matching *.ts where ", 10_000);
+  const parser = new StreamingRevealParser();
+  for (let end = 200; end <= streamed.length; end += 200) {
+    assert.deepEqual(parser.parse(streamed.slice(0, end), false), []);
+  }
+  const finalUnits = parser.parse(streamed, true).flatMap((block) => block.units);
+  assert.equal(finalUnits.map((unit) => unit.text).join(""), streamed);
+
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(
+    elapsedMs < 500,
+    `expected linear-time parsing (<500ms) for 10KB/20KB unbalanced prose and 50 streaming releases, took ${elapsedMs.toFixed(1)}ms`,
+  );
 });

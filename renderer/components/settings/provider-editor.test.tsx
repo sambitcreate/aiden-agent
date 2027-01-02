@@ -1,7 +1,7 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
@@ -66,6 +66,7 @@ test("every connection control is named by its row, so it can be found and read 
     (await within(dialog).findByRole("combobox", { name: "Default model" })).textContent ?? "",
     /large/iu,
   );
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Advanced\b/u }));
   assert.match(
     within(dialog).getByRole("combobox", { name: "API format" }).textContent ?? "",
     /OpenAI-compatible/u,

@@ -1,5 +1,10 @@
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import {
+  enableAidenCompileCache,
+  flushAidenCompileCache,
+  parseCompileCacheDirArg,
+} from "../../compile-cache.js";
 
 // UtilityProcess owns one provider request but cannot own a POSIX descendant
 // group. Disable every Node subprocess entry point before provider modules are
@@ -44,9 +49,15 @@ Object.defineProperty(childProcess, "promises", {
 // disabled functions rather than Node's original built-in export cells.
 syncBuiltinESMExports();
 
+const compileCacheDir = parseCompileCacheDirArg(process.argv);
+if (compileCacheDir) {
+  enableAidenCompileCache({ directory: compileCacheDir, prune: false });
+}
+
 const runtimeModule = "./subagent-inference-worker-runtime.js";
 try {
   await import(runtimeModule);
+  if (compileCacheDir) flushAidenCompileCache();
 } catch (error) {
   // This runs before the request protocol exists, so stderr is the only
   // reliable parent-owned channel. Main captures only a bounded pre-ready

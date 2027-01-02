@@ -323,20 +323,15 @@ test("helper tools fold away when current, and open with the update state when o
     });
 
   const current = parse(view({ state: local(["0.12.0"]), toolchain: tools(["0.12.0"]) }));
-  const fold = current.querySelector("details")!;
-  assert.equal(fold.hasAttribute("open"), false);
-  assert.match(
-    fold.querySelector("summary")!.textContent ?? "",
-    /Up to date.*1 pinned package installed/u,
-  );
+  const foldTrigger = current.querySelector("button[aria-expanded]")!;
+  const fold = foldTrigger.closest("[data-state]")!;
+  assert.equal(foldTrigger.getAttribute("aria-expanded"), "false");
+  assert.match(foldTrigger.textContent ?? "", /Up to date.*1 pinned package installed/u);
 
   const outdated = parse(view({ state: local(["0.11.0"]), toolchain: tools(["0.11.0"]) }));
-  const open = outdated.querySelector("details")!;
-  assert.equal(open.hasAttribute("open"), true);
-  assert.match(
-    open.querySelector("summary")!.textContent ?? "",
-    /Update available.*Older versions installed/u,
-  );
+  const openTrigger = outdated.querySelector("button[aria-expanded]")!;
+  assert.equal(openTrigger.getAttribute("aria-expanded"), "true");
+  assert.match(openTrigger.textContent ?? "", /Update available.*Older versions installed/u);
 
   // Removing the helpers is destructive, so it never hides inside the fold.
   assert.equal(fold.textContent?.includes("Remove installed tools"), false);

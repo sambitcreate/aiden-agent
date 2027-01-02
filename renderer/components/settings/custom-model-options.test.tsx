@@ -32,16 +32,20 @@ function render(overrides?: CustomModelOptions, supportsEffortControl = true) {
 }
 
 test("private model summary and switches distinguish text-only from explicitly enabled images", () => {
+  const disclosureTrigger = (doc: Document) =>
+    Array.from(doc.getElementsByTagName("button")).find((button) =>
+      button.hasAttribute("aria-expanded"),
+    );
   const initial = render();
   const controls = Array.from(initial.getElementsByTagName("button"));
   const vision = controls.find((button) => button.getAttribute("aria-label") === "private: Vision");
   assert.equal(vision?.getAttribute("aria-checked"), "false");
-  const summary = initial.getElementsByTagName("summary")[0];
-  assert.ok(summary?.textContent?.includes("Text only"));
-  assert.equal(summary?.getElementsByTagName("svg")[0]?.getAttribute("aria-hidden"), "true");
-  assert.equal(initial.getElementsByTagName("details")[0]?.hasAttribute("open"), false);
+  const trigger = disclosureTrigger(initial);
+  assert.ok(trigger?.textContent?.includes("Text only"));
+  assert.equal(trigger?.getElementsByTagName("svg")[0]?.getAttribute("aria-hidden"), "true");
+  assert.equal(trigger?.getAttribute("aria-expanded"), "false");
   const enabled = render({ vision: true, reasoning: true });
-  assert.ok(enabled.getElementsByTagName("summary")[0]?.textContent?.includes("Images enabled"));
+  assert.ok(disclosureTrigger(enabled)?.textContent?.includes("Images enabled"));
   const switched = Array.from(enabled.getElementsByTagName("button")).find(
     (button) => button.getAttribute("aria-label") === "private: Vision",
   );
@@ -54,9 +58,7 @@ test("private model summary and switches distinguish text-only from explicitly e
     "false",
   );
   assert.ok(
-    render({ vision: true, maxImages: 0 })
-      .getElementsByTagName("summary")[0]
-      ?.textContent?.includes("Text only"),
+    disclosureTrigger(render({ vision: true, maxImages: 0 }))?.textContent?.includes("Text only"),
   );
 });
 

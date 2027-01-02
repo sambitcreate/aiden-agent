@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Revision 71: Usage month, By Bot and Bot recency. -->
+    <string name="usage_tokens_caption">Tokens · %1$s</string>
+    <string name="usage_window_this_month">this month</string>
+    <string name="usage_window_last_30_days">last 30 days</string>
+    <string name="usage_this_month">This month</string>
+    <string name="usage_last_30_days">Last 30 days</string>
+    <string name="usage_no_runs_month">No runs this month</string>
+    <string name="usage_no_runs_30d">No runs in the last 30 days</string>
+    <string name="usage_run_one">1 run</string>
+    <string name="usage_computers">Computers</string>
+    <string name="usage_computers_footer">Each computer reports only its own usage. This phone adds them up.</string>
+    <string name="usage_loading">Loading Usage</string>
+    <string name="usage_not_shared_title">Usage isn’t shared</string>
+    <string name="usage_not_shared_this">This computer doesn’t share usage with this phone.</string>
+    <string name="usage_load_failed_title">Usage couldn’t load</string>
+    <string name="usage_load_failed_body">This computer didn’t return usage this time.</string>
+    <string name="usage_load_error_fallback">Aiden couldn’t load Usage.</string>
+    <string name="usage_unavailable_title">Usage unavailable</string>
+    <string name="usage_unavailable_body">Usage appears once this computer is reachable.</string>
+    <string name="usage_month_previous_cd">Previous month</string>
+    <string name="usage_month_next_cd">Next month</string>
+    <string name="usage_month_current_badge">This month</string>
+    <string name="usage_by_bot_title">By Bot</string>
+    <string name="usage_by_bot_loading_cd">Loading spend by Bot</string>
+    <string name="usage_by_bot_footer_month">Each Bot’s spend this month.</string>
+    <string name="usage_by_bot_footer_began">Each Bot’s spend since its computer’s spending month began.</string>
+    <string name="usage_by_bot_footer_since">Each Bot’s spend since %1$s.</string>
+    <string name="usage_by_bot_limit">%1$s limit</string>
+    <string name="usage_by_bot_last_saved">Last saved</string>
+    <string name="usage_by_bot_share">%1$s share</string>
+    <plurals name="usage_by_bot_tokens">
+        <item quantity="one">%1$s token</item>
+        <item quantity="other">%1$s tokens</item>
+    </plurals>
+    <string name="usage_host_updating">Updating</string>
+    <string name="usage_host_loading">Loading</string>
+    <string name="usage_host_offline_saved">Offline · Last saved figures</string>
+    <string name="usage_host_offline_not_counted">Offline · Not counted</string>
+    <string name="usage_host_failed_saved">Didn’t answer · Last saved figures</string>
+    <string name="usage_host_failed_not_counted">Didn’t answer · Not counted</string>
+    <string name="usage_host_not_shared">Doesn’t share usage</string>
+    <string name="usage_hero_saved">Last saved figures from %1$s.</string>
+    <string name="usage_hero_not_counted">%1$s not counted yet.</string>
+    <string name="usage_hero_unpriced_one">1 hosted run has no listed price and isn’t in the cost.</string>
+    <string name="usage_hero_unpriced_many">%1$s hosted runs have no listed price and aren’t in the cost.</string>
+    <string name="usage_list_and">%1$s and %2$s</string>
+    <string name="usage_token_one">token</string>
+    <string name="usage_token_many">tokens</string>
+
+    <!-- Revision 71: Bot status chips and recency. -->
+    <string name="bots_status_needs_you">Needs you</string>
+    <string name="bots_status_paused">Paused</string>
+    <string name="bots_status_done">Done</string>
+    <string name="bots_status_failed">Failed</string>
+    <string name="bots_status_idle">Idle</string>
+    <string name="bots_status_done_ago">Done · %1$s</string>
+    <string name="bots_status_active_ago">Active %1$s</string>
+    <string name="bots_age_just_now">just now</string>
+    <string name="bots_age_minutes">%1$dm ago</string>
+    <string name="bots_age_hours">%1$dh ago</string>
+    <string name="bots_age_days">%1$dd ago</string>
+    <string name="bots_preview_needs_your_ok">Needs your OK</string>
+    <string name="bots_preview_waiting_on_computer">Waiting for your OK on your computer</string>
+    <string name="bots_preview_say_hi">Say hi to %1$s</string>
+
+    <!-- Revision 71: saved memory receipt. -->
+    <string name="bot_memory_saved">Saved to memory</string>
+
+    <!-- Revision 71: Meet your Bot (features/bots/AidenBotHatchScreen.kt). -->
+    <string name="bot_hatch_bubble">What can I take off your plate?</string>
+    <string name="bot_hatch_title_unnamed">Meet your Bot</string>
+    <string name="bot_hatch_title_named">Meet %1$s</string>
+    <string name="bot_hatch_intro">Bots are always-on helpers that run on your computer. They remember what matters, follow routines, and ask before they act.</string>
+    <string name="bot_hatch_look_cd">%1$s, %2$s</string>
+    <string name="bot_hatch_name_title">What should it be called?</string>
+    <string name="bot_hatch_name_prompt">Name your Bot</string>
+    <string name="bot_hatch_name_footer">It asks what you want help with in its first message.</string>
+    <string name="bot_hatch_computer_title">Where it lives</string>
+    <string name="bot_hatch_machine_offline">Offline</string>
+    <string name="bot_hatch_selected">Selected</string>
+    <string name="bot_hatch_computer_footer">It works on this computer, even while your phone is away.</string>
+    <string name="bot_hatch_connections_title">What it can use</string>
+    <string name="bot_hatch_files">Files</string>
+    <string name="bot_hatch_terminal">Terminal</string>
+    <string name="bot_hatch_nothing_yet">Nothing is connected on this computer yet. Ask it in chat to connect something.</string>
+    <string name="bot_hatch_full_access">It can use everything your computer allows. You can change this later in the Bot’s settings.</string>
+    <string name="bot_hatch_needs_model">It needs an AI model before it can reply. Choose one on your computer.</string>
+    <string name="bot_hatch_connect_later">To connect more, like Gmail or Slack, ask it in chat.</string>
+    <string name="bot_hatch_create">Create Bot</string>
+    <string name="bot_hatch_continue">Continue</string>
+
+    <!-- Revision 71: Bot profile glance (features/bots/AidenBotProfileGlance.kt). -->
+    <string name="bot_glance_action_chat">Chat</string>
+    <string name="bot_glance_action_voice">Voice</string>
+    <string name="bot_glance_action_pause">Pause</string>
+    <string name="bot_glance_action_resume">Resume</string>
+    <string name="bot_capability_allowed">Allowed</string>
+    <string name="bot_capability_asks_first">Asks first</string>
+    <string name="bot_capability_off">Off</string>
+    <string name="bot_glance_shell">Shell</string>
+    <string name="bot_glance_needs_model">Needs a model</string>
+    <string name="bot_glance_unavailable">Unavailable</string>
+    <string name="bot_glance_runs_on">Runs on %1$s</string>
+    <string name="bot_glance_active_ago">active %1$s</string>
+    <string name="bot_glance_memory_empty_title">Nothing remembered yet</string>
+    <string name="bot_glance_memory_manage">Manage memory</string>
+    <plurals name="bot_glance_more_count">
+        <item quantity="one">%1$d more</item>
+        <item quantity="other">%1$d more</item>
+    </plurals>
+    <string name="bot_glance_can_use_title">Can use</string>
+    <string name="bot_glance_can_use_empty_body">This Bot only chats.</string>
+    <string name="bot_glance_manage">Manage</string>
+    <string name="bot_intro_runs_on">Runs on %1$s</string>
+    <string name="bot_intro_remembers">Remembers what you tell it</string>
+    <string name="bot_intro_today">Today %1$s</string>
+    <string name="bot_intro_yesterday">Yesterday %1$s</string>
+    <string name="bot_intro_datetime">%1$s, %2$s</string>
+    <string name="bot_chat_default_name">Bot</string>
+    <string name="bot_chat_placeholder_unnamed">Message your Bot</string>
+    <string name="bot_chat_placeholder_named">Message %1$s</string>
+    <string name="bot_profile_allowed_without_asking">Allowed without asking</string>
+</resources>

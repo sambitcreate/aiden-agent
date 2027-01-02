@@ -167,7 +167,7 @@ export function WorkbenchTabStrip<T extends WorkbenchTab>({
         style={fadeMask ? { maskImage: fadeMask, WebkitMaskImage: fadeMask } : undefined}
         data-fade-start={fade.start || undefined}
         data-fade-end={fade.end || undefined}
-        className="no-drag flex min-w-0 flex-1 gap-1 overflow-x-auto py-1"
+        className="no-drag -mx-1 flex min-w-0 flex-1 gap-1 overflow-x-auto p-1"
         role="tablist"
         aria-label={tabListLabel}
       >
@@ -453,7 +453,9 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
       onFocusCapture={onActivate}
       onPointerDownCapture={onActivate}
       className={cn(
-        "environment-panel absolute z-30 flex min-h-0 flex-col overflow-hidden bg-popover text-primary",
+        // The panel itself does not clip, so its divider can straddle the edge;
+        // the inner column below clips the content and the rounded corners.
+        "environment-panel absolute z-30 flex min-h-0 flex-col bg-popover text-primary",
         inline
           ? "inset-y-0 right-0 border-l border-separator"
           : "bottom-3 right-3 rounded-sheet shadow-dialog",
@@ -470,49 +472,73 @@ export function WorkbenchPanel<T extends WorkbenchTab>({
         pointerEvents: open && presented ? "auto" : "none",
       }}
     >
+      {/* The divider's 8px target straddles the panel's edge: 4px over the
+          chat beside it and 4px over the panel. It stays first in the panel so
+          Tab still reaches it before the tabs. */}
       <div
         {...resizeHandle}
         aria-label={resizeLabel}
-        className="absolute inset-y-0 left-0 z-40 -ml-1 w-2 cursor-col-resize outline-none before:absolute before:inset-y-0 before:left-1 before:w-px before:bg-separator hover:before:bg-primary/20 focus-visible:before:w-0.5 focus-visible:before:bg-focus-ring"
+        className={cn(
+          "absolute inset-y-0 left-0 z-40 -ml-1 w-2 cursor-col-resize outline-none before:absolute before:left-1 before:w-px before:bg-separator hover:before:bg-primary/20 focus-visible:before:w-0.5 focus-visible:before:bg-focus-ring",
+          // The floating panel's line stops where its rounded corners begin.
+          inline ? "before:inset-y-0" : "before:inset-y-(--radius-sheet)",
+        )}
       />
 
-      {header ?? (
-        <WorkbenchTabStrip
-          tabs={tabs}
-          idPrefix={idPrefix}
-          tabListLabel={tabListLabel}
-          busy={busy}
-          activeTabRef={activeTabRef}
-          onSelectTab={onSelectTab}
-          onCloseTab={onCloseTab}
-          newTab={newTab}
-          tabMenu={tabMenu}
-          presented={presented}
-          closeLabel={closeLabel}
-          closeTitle={closeTitle}
-          onClose={onClose}
-        />
-      )}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
+        {header ?? (
+          <WorkbenchTabStrip
+            tabs={tabs}
+            idPrefix={idPrefix}
+            tabListLabel={tabListLabel}
+            busy={busy}
+            activeTabRef={activeTabRef}
+            onSelectTab={onSelectTab}
+            onCloseTab={onCloseTab}
+            newTab={newTab}
+            tabMenu={tabMenu}
+            presented={presented}
+            closeLabel={closeLabel}
+            closeTitle={closeTitle}
+            onClose={onClose}
+          />
+        )}
 
-      {notice}
+        {notice}
 
-      <div className="min-h-0 flex-1 @container">
-        {views.map((view) => {
-          const selected = view.id === selectedViewId;
-          return (
-            <div
-              key={view.id}
-              id={`${idPrefix}-${view.id}-panel`}
-              role={view.role ?? "tabpanel"}
-              aria-labelledby={view.labelledBy ?? `${idPrefix}-${view.id}-tab`}
-              hidden={!selected}
-              className="h-full min-h-0"
-            >
-              {view.render({ presented, selected, width })}
-            </div>
-          );
-        })}
+        <div className="min-h-0 flex-1 @container">
+          {views.map((view) => {
+            const selected = view.id === selectedViewId;
+            return (
+              <div
+                key={view.id}
+                id={`${idPrefix}-${view.id}-panel`}
+                role={view.role ?? "tabpanel"}
+                aria-labelledby={view.labelledBy ?? `${idPrefix}-${view.id}-tab`}
+                hidden={!selected}
+                className="h-full min-h-0"
+              >
+                {view.render({ presented, selected, width })}
+              </div>
+            );
+          })}
+        </div>
       </div>
+
+      {/* Window-drag areas take the mouse ahead of the page, whatever sits on
+          top: Electron applies drag and no-drag areas in document order, so
+          the tab strip above (a drag area) would keep the divider's top from
+          taking a press. This strip comes after it and marks the divider's
+          box no-drag again. It takes no pointer events itself, so presses
+          still reach the divider. Only an open, uncovered panel adds it, since
+          a hidden one would still leave the window undraggable there. */}
+      {open && presented ? (
+        <div
+          aria-hidden="true"
+          data-resize-divider-no-drag=""
+          className="no-drag pointer-events-none absolute inset-y-0 left-0 -ml-1 w-2"
+        />
+      ) : null}
     </aside>
   );
 }

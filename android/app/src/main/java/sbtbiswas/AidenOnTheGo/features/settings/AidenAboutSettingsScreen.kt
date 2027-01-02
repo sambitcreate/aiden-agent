@@ -2,6 +2,7 @@ package sbtbiswas.AidenOnTheGo.features.settings
 
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
@@ -60,8 +61,21 @@ fun AidenAboutSettingsScreen(onNavigateBack: () -> Unit) {
     }
 }
 
+/** Formats versionName and versionCode as `versionName (versionCode)`, matching iOS About. */
+internal fun formatInstalledVersion(versionName: String?, versionCode: Long?): String? {
+    val name = versionName?.trim()?.takeIf { it.isNotEmpty() }
+    val code = versionCode?.takeIf { it > 0L }?.toString()
+    return when {
+        name != null && code != null -> if (name == code) name else "$name ($code)"
+        name != null -> name
+        code != null -> code
+        else -> null
+    }
+}
+
 private fun installedVersion(context: Context): String? = try {
-    context.packageManager.getPackageInfo(context.packageName, 0).versionName
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    formatInstalledVersion(info.versionName, PackageInfoCompat.getLongVersionCode(info))
 } catch (_: PackageManager.NameNotFoundException) {
     null
 }

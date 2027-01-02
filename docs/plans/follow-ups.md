@@ -4,10 +4,10 @@ Remaining narrow deltas from mostly-shipped plans that were retired so `docs/pla
 
 ---
 
-## 1. Agent Slider — Android UI
+## 1. Agent Slider — Android UI (Shipped)
 
-- **Shipped:** Desktop (`#888`–`#896`) and iOS (`#927`, Remote rev 70 `chat:agent-slider`). Android already decodes the wire fixture (`AidenRemoteClientTest.kt`).
-- **Remaining:** Request `chat:agent-slider` on Android, render the per-chat slider control in the Android composer/chat bar, and wire Android Settings/model selection to match iOS.
+- **Shipped:** Desktop (`#888`–`#896`), iOS (`#927`, Remote rev 70 `chat:agent-slider`), and Android (`chat:agent-slider` capability negotiation, per-chat slider control in the composer/chat bar, and Android Settings/model selection parity).
+- **Remaining:** None.
 
 ## 2. iPhone Duo — Phase 4 polish
 
@@ -19,11 +19,10 @@ Remaining narrow deltas from mostly-shipped plans that were retired so `docs/pla
   - Resolve remaining `testEveryMainScreenPassesTheAudit` failures on iPad mini portrait (two Form near-pass ceilings: `'Connection'` in machine editor and `'3 of 4 online'` in Settings; flaky Dynamic Type audit sampling under host load).
   - Verify shell-first onboarding (`Add Computer` empty states and inline pairing sheet) at regular width on an open iPhone Duo.
 
-## 3. Inline HTML & SVG Previews — Android parity & Mermaid
+## 3. Inline HTML & SVG Previews — Mermaid
 
-- **Shipped:** Desktop & iOS Tasks 1–8 (`#849`: crash-reload limits, "Open interactive" for snapshot-less HTML visuals, locked-down preview web view, SVG code-block View button, theme CSS variables, workspace `.html` preview, tapping "File written" to open). Android has Task 2 ("Open interactive").
+- **Shipped:** Desktop, iOS (`#849`), and Android Tasks 1–8 (crash-reload limits, "Open interactive" for snapshot-less HTML visuals, shared locked-down preview WebView, SVG code-block View button, theme CSS variables, sandboxed workspace `.html` preview, and tapping "File written" activity rows to open).
 - **Remaining:**
-  - **Android parity (Tasks 3–8):** Shared locked-down preview WebView, View button on SVG code blocks, sandboxed workspace `.html` preview, theme CSS variables, and tappable "File written" activity rows.
   - **Mermaid diagrams (deferred):** Requires owner approval for a bundled MIT engine (~730 KB, `JSContext`/offline render → SVG preview), license/provenance check, `THIRD_PARTY_NOTICES.md` entry, and desktop `markdown.tsx` parity.
 
 ## 4. Workspace Settings — CLI, phones, and built-in tools

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Chat rename dialog (shared by the chat title bar and the chats list) -->
+    <string name="chat_rename_title">Rename Chat</string>
+    <string name="chat_rename_field_label">Chat title</string>
+    <string name="chat_rename_saving">Renaming…</string>
+    <string name="chat_rename_progress_cd">Renaming chat</string>
+    <string name="chat_rename_error_empty">Enter a title.</string>
+    <plurals name="chat_rename_error_too_long">
+        <item quantity="one">Titles can be up to %1$d character.</item>
+        <item quantity="other">Titles can be up to %1$d characters.</item>
+    </plurals>
+    <string name="chat_rename_error_default">The chat couldn\'t be renamed. Try again.</string>
+    <string name="chat_rename_counter">%1$d / %2$d</string>
+
+    <!-- Git review: commit scope -->
+    <string name="git_scope_section">Commit scope</string>
+    <string name="git_scope_all">All current changes</string>
+    <string name="git_scope_staged">Staged changes only</string>
+    <string name="git_scope_selected">Selected files</string>
+    <plurals name="git_scope_leave_out_staged">
+        <item quantity="one">%1$d unstaged file is left out. Change this in More.</item>
+        <item quantity="other">%1$d unstaged files are left out. Change this in More.</item>
+    </plurals>
+    <plurals name="git_scope_leave_out_selected">
+        <item quantity="one">%1$d file is left out. Change this in More.</item>
+        <item quantity="other">%1$d files are left out. Change this in More.</item>
+    </plurals>
+    <string name="git_file_included">Included</string>
+    <string name="git_file_not_included">Not included</string>
+    <string name="git_change_added">Added</string>
+    <string name="git_change_modified">Modified</string>
+    <string name="git_change_deleted">Deleted</string>
+    <string name="git_change_renamed">Renamed</string>
+    <string name="git_change_new">New</string>
+    <string name="git_change_conflict">Conflict</string>
+
+    <!-- Git review: branch comparison diff viewer -->
+    <string name="git_branch_diff_title">Branch diff</string>
+    <string name="git_comparison_base_to_head">%1$s → %2$s</string>
+    <string name="git_comparison_unavailable">Comparison unavailable</string>
+    <string name="git_comparison_error_default">Aiden couldn\'t compare these branches.</string>
+    <string name="git_comparison_missing_result">The computer returned no comparison.</string>
+    <string name="git_comparison_diff_missing_result">The computer returned no diff.</string>
+    <string name="git_comparison_no_differences">No differences</string>
+    <string name="git_comparison_branches_match">These branches match.</string>
+    <string name="git_comparison_diff_unavailable">This file\'s diff couldn\'t be loaded.</string>
+    <string name="git_comparison_expand_file">Show diff for %1$s</string>
+    <string name="git_comparison_collapse_file">Hide diff for %1$s</string>
+    <string name="git_comparison_expanded">Expanded</string>
+    <string name="git_comparison_collapsed">Collapsed</string>
+    <string name="git_diff_no_changes">No text changes to show.</string>
+    <string name="git_diff_truncated_phone">The rest of this diff is too long to show on the phone.</string>
+    <string name="git_diff_line_added_cd">Added: %1$s</string>
+    <string name="git_diff_line_removed_cd">Removed: %1$s</string>
+</resources>

@@ -494,7 +494,7 @@ export function Sidebar({
           ref={viewport}
           data-scroll-top={atTop}
           data-scroll-bottom={atBottom}
-          className="scroll-edge-mask dimmable min-h-0 flex-1 overflow-y-auto"
+          className="scroll-edge-mask dimmable -mt-1 min-h-0 flex-1 overflow-y-auto pt-1"
           onScroll={(event) => updateScrollEdges(event.currentTarget)}
         >
           {children}

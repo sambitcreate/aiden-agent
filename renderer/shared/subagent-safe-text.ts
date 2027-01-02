@@ -19,6 +19,7 @@ import {
   MARKDOWN_CONTENT_REDACTION,
   mayRequireRendererMarkdownCheck,
   nonMarkdownPolicyIsUnsafe,
+  nonMarkdownPolicyIsUnsafeForSettled,
   redactMultilineCredentialBlocks,
   redactSecretNamedSameLineValues,
   redactSensitiveNextLineBlocks,
@@ -118,7 +119,7 @@ function sanitizeWithPolicyFacts(
   const { compact, hadControls, spaced } = controlVariants(value);
   const safe = settledSanitizeVariant(spaced, includeEnvironment);
   const directReplacement = safe !== spaced;
-  if (nonMarkdownPolicyIsUnsafe(safe, includeEnvironment)) {
+  if (nonMarkdownPolicyIsUnsafeForSettled(safe, includeEnvironment, !directReplacement)) {
     // The encoded-text marker is for credentials hidden by an encoding or a
     // look-alike key. Plain text whose filter output never settles gets the
     // generic marker instead, but only when nothing in it is still encoded:

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Failed / cancelled generation outcome card -->
+    <string name="chat_outcome_failed_title">Generation failed</string>
+    <string name="chat_outcome_cancelled_title">Response cancelled</string>
+    <string name="chat_outcome_detail_network">Aiden could not reach the model provider.</string>
+    <string name="chat_outcome_detail_timeout">The model provider took too long to respond.</string>
+    <string name="chat_outcome_detail_service_unavailable">The model provider is temporarily unavailable.</string>
+    <string name="chat_outcome_detail_rate_limit">The model provider is receiving too many requests. Try again shortly.</string>
+    <string name="chat_outcome_detail_authentication">The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer.</string>
+    <string name="chat_outcome_detail_quota">The model provider account has no available quota.</string>
+    <string name="chat_outcome_detail_invalid_request">The model provider could not accept this request. For a Bot, change its model in Edit Bot; for a Workspace chat, use the composer.</string>
+    <string name="chat_outcome_detail_context_window">This conversation is too large for the selected model.</string>
+    <string name="chat_outcome_detail_output_limit">The model reached its response limit before it could finish.</string>
+    <string name="chat_outcome_detail_interrupted">The response was interrupted before it could finish.</string>
+    <string name="chat_outcome_detail_context_management">Aiden could not prepare this conversation for the selected model.</string>
+    <string name="chat_outcome_detail_fallback">The model provider could not complete this response.</string>
+
+    <!-- Workspace chat session overflow menu -->
+    <string name="chat_menu_fork">Fork</string>
+    <string name="chat_menu_read_aloud">Read Aloud</string>
+    <string name="chat_menu_stop_reading">Stop Reading</string>
+    <string name="chat_message_show_details">Show details</string>
+
+    <!-- Collapsible chronological tool step groups -->
+    <plurals name="chat_tool_steps_count">
+        <item quantity="one">%1$d step</item>
+        <item quantity="other">%1$d steps</item>
+    </plurals>
+    <plurals name="chat_tool_steps_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
+    <string name="chat_tool_steps_show_hint">Shows the steps</string>
+    <string name="chat_tool_steps_hide_hint">Hides the steps</string>
+    <string name="chat_tool_file_open_hint">Opens the file</string>
+    <string name="chat_tool_file_cd">File %1$s: %2$s</string>
+
+    <!-- Visual viewer polish -->
+    <string name="chat_visual_prompt_suggested">Suggested follow-up</string>
+    <string name="chat_visual_viewer_view_image">View image</string>
+
+    <!-- Native app control panel -->
+    <string name="app_control_default_title">Aiden settings</string>
+    <string name="app_control_host_subtitle">Paired host · These controls change the serving app, not this phone.</string>
+    <string name="app_control_unavailable">Current settings are unavailable. Reconnect or enable paired chat controls on the desktop.</string>
+    <string name="app_control_outcome_unknown">Change could not be confirmed. Refresh its value; checking the change will not repeat it.</string>
+    <string name="app_control_saved_now">Saved.</string>
+    <string name="app_control_saved_later">Saved. Applies to subsequent agent work.</string>
+    <string name="app_control_commit_failed">Change could not be confirmed. Check the change after reconnecting.</string>
+    <string name="app_control_refresh">Refresh</string>
+    <string name="app_control_check_change">Check change</string>
+    <string name="app_control_confirm_title">Change this preference on the paired host?</string>
+    <string name="app_control_paired_host">Paired host</string>
+    <string name="app_control_apply_change">Apply change</string>
+    <string name="app_control_switch_cd">%1$s — %2$s</string>
+</resources>

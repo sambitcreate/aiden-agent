@@ -442,6 +442,7 @@ export function ProvidersSettings() {
                   <Button
                     variant="filled"
                     size="small"
+                    aria-label={`Manage ${p.label}`}
                     onClick={(event) => {
                       editingFocusTarget.current.capture(event.currentTarget);
                       setEditing(p);

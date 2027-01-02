@@ -134,7 +134,7 @@ async function resolveLiveLspPrepassEnabled(): Promise<boolean> {
 }
 
 const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
-  getChat: (chatId) => chatStore.get(chatId),
+  getChat: (chatId) => chatStore.getMeta(chatId),
   getWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
   validateWorkspace: assertManagedWorktreeAdmission,
   resolveRuntime: (providerId, modelId, chatId) =>
@@ -292,7 +292,7 @@ async function resolveDesktopLiveWorkflowAuthority(input: {
   readonly chatId: string;
   readonly workspaceId: string;
 }) {
-  const chat = await chatStore.get(input.chatId);
+  const chat = await chatStore.getMeta(input.chatId);
   if (!chat || chat.id !== input.chatId || chat.botId || chat.ephemeral || chat.owner) {
     return {
       allowed: false as const,

@@ -10,8 +10,21 @@ import sbtbiswas.AidenOnTheGo.models.AidenModel
  */
 enum class AidenComposerActionState { IDLE, READY, BUSY, RECORDING }
 
-/** Squircle radius a 48dp composer action settles at while it stops a run or dictation. */
-val AidenComposerActiveCornerRadius: Dp = 14.dp
+/**
+ * Shared composer proportions: full 44dp hit targets matching iOS (`AidenComposerLayout.actionSize`)
+ * paired with crisp inset visual controls so the typing area stays spacious inside the same overall
+ * composer height.
+ */
+object AidenComposerMetrics {
+    val TouchTarget: Dp = 44.dp
+    val ActionVisualSize: Dp = 36.dp
+    val ChipVisualHeight: Dp = 32.dp
+    val RunInputVisualHeight: Dp = 34.dp
+    val FieldMinHeight: Dp = 42.dp
+}
+
+/** Squircle radius a composer action settles at while it stops a run or dictation. */
+val AidenComposerActiveCornerRadius: Dp = 12.dp
 
 fun aidenComposerSendActionState(isStreaming: Boolean, canSend: Boolean): AidenComposerActionState = when {
     isStreaming -> AidenComposerActionState.BUSY

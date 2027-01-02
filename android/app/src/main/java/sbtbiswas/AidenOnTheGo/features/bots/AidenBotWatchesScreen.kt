@@ -77,6 +77,7 @@ fun AidenBotWatchesScreen(botId: String, coordinator: AidenRemoteCoordinator, on
         onPauseOrDispose { refresh.cancel() }
     }
     var deleting by remember(pairing, botId) { mutableStateOf<AidenBotWatch?>(null) }
+    var confirmingRun by remember(pairing, botId) { mutableStateOf<AidenBotWatch?>(null) }
     val canManage = writable() && !ui.busy && !ui.pending
     val draft = ui.draft
     Scaffold(containerColor = palette.canvas, topBar = {
@@ -154,7 +155,7 @@ fun AidenBotWatchesScreen(botId: String, coordinator: AidenRemoteCoordinator, on
                                         AidenTonalButton(stringResource(if (watch.enabled) R.string.bot_watch_pause else R.string.bot_watch_resume), enabled = canManage,
                                             onClick = { scope.launch { controller.setEnabled(watch) } })
                                         AidenTonalButton(stringResource(R.string.bot_watch_test), enabled = canManage, onClick = { scope.launch { controller.test(watch) } })
-                                        AidenTonalButton(stringResource(R.string.bot_watch_run), enabled = canManage, onClick = { scope.launch { controller.run(watch) } })
+                                        AidenTonalButton(stringResource(R.string.bot_watch_run), enabled = canManage, onClick = { confirmingRun = watch })
                                         AidenTonalButton(stringResource(R.string.action_delete), destructive = true, enabled = canManage, onClick = { deleting = watch })
                                     }
                                     if (watch.state == AidenBotWatchState.ERROR || watch.lastError != null) AidenTonalButton(stringResource(R.string.bot_watch_open_issue), onClick = onOpenBotChat)
@@ -186,6 +187,11 @@ fun AidenBotWatchesScreen(botId: String, coordinator: AidenRemoteCoordinator, on
         confirmButton = { AidenDialogConfirmButton(stringResource(R.string.action_delete), destructive = true, enabled = canManage,
             onClick = { deleting = null; scope.launch { controller.remove(watch) } }) },
         dismissButton = { AidenDialogDismissButton(onClick = { deleting = null }) }, shape = AidenShape.Dialog, containerColor = palette.raised) }
+    confirmingRun?.let { watch -> AlertDialog(onDismissRequest = { confirmingRun = null }, title = { Text(stringResource(R.string.bot_watch_run_confirm_title, watch.name)) },
+        text = { Text(stringResource(R.string.bot_watch_run_confirm_body)) },
+        confirmButton = { AidenDialogConfirmButton(stringResource(R.string.bot_watch_run), enabled = canManage,
+            onClick = { confirmingRun = null; scope.launch { controller.run(watch) } }) },
+        dismissButton = { AidenDialogDismissButton(onClick = { confirmingRun = null }) }, shape = AidenShape.Dialog, containerColor = palette.raised) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

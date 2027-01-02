@@ -17,7 +17,6 @@ import { hasMcpAgentToolNameShape } from "../mcp-tool-identity.js";
 import { bringsOutsideContent, FETCH_TOOL_NAMES } from "./tool-classes.js";
 
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`)\]]+/gi;
-const BARE_HOST_PATTERN = /\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b/gi;
 
 // RFC 5322 §3.2.3 ASCII `atext` characters (RFC 6532 §3.2 extends `atext` with all valid `UTF8-non-ascii` scalar values).
 const ATEXT_ASCII = new Set(
@@ -560,53 +559,247 @@ function hostOf(value: string): string | undefined {
   }
 }
 
+const CHAR_ALPHA = 1;
+const CHAR_DIGIT = 2;
+const CHAR_ALNUM = CHAR_ALPHA | CHAR_DIGIT;
+const CHAR_DASH = 4;
+const CHAR_UNDERSCORE = 8;
+const CHAR_DOT = 16;
+const CHAR_WORD = CHAR_ALNUM | CHAR_UNDERSCORE;
+const CHAR_LABEL = CHAR_ALNUM | CHAR_DASH;
+const CHAR_RUN = CHAR_LABEL | CHAR_DOT;
+
+const ASCII_CHAR_CLASS = (() => {
+  const table = new Uint8Array(128);
+  for (let c = 48; c <= 57; c += 1) table[c] = CHAR_DIGIT;
+  for (let c = 65; c <= 90; c += 1) table[c] = CHAR_ALPHA;
+  for (let c = 97; c <= 122; c += 1) table[c] = CHAR_ALPHA;
+  table[45] = CHAR_DASH; // '-'
+  table[46] = CHAR_DOT; // '.'
+  table[95] = CHAR_UNDERSCORE; // '_'
+  return table;
+})();
+
+function asciiClass(code: number): number {
+  return code < 128 ? ASCII_CHAR_CLASS[code]! : 0;
+}
+
+function isFullBareHostLabel(text: string, start: number, end: number): boolean {
+  const len = end - start;
+  return (
+    len >= 1 &&
+    len <= 63 &&
+    (asciiClass(text.charCodeAt(start)) & CHAR_ALNUM) !== 0 &&
+    (asciiClass(text.charCodeAt(end - 1)) & CHAR_ALNUM) !== 0
+  );
+}
+
+/**
+ * Leftmost index `p` in `[start, end)` where `text.slice(p, end)` is a valid
+ * DNS label (`[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?`) and a JS `\b` word
+ * boundary holds at `p`, or `-1` if none exists.
+ */
+function firstBareHostLabelStart(text: string, start: number, end: number): number {
+  if (end <= start || (asciiClass(text.charCodeAt(end - 1)) & CHAR_ALNUM) === 0) return -1;
+  const minStart = end - start > 63 ? end - 63 : start;
+  for (let p = minStart; p < end; p += 1) {
+    if (
+      (asciiClass(text.charCodeAt(p)) & CHAR_ALNUM) !== 0 &&
+      (p === 0 || (asciiClass(text.charCodeAt(p - 1)) & CHAR_WORD) === 0)
+    ) {
+      return p;
+    }
+  }
+  return -1;
+}
+
+/**
+ * End index of a JS `/[a-z]{2,24}\b/i` TLD starting at `start` within segment
+ * `[start, end)`, or `-1` if no valid TLD begins at `start`.
+ */
+function bareHostTldEnd(text: string, start: number, end: number): number {
+  const limit = start + 24 < end ? start + 24 : end;
+  let p = start;
+  while (p < limit && (asciiClass(text.charCodeAt(p)) & CHAR_ALPHA) !== 0) p += 1;
+  if (p - start < 2) return -1;
+  if (p < text.length && (asciiClass(text.charCodeAt(p)) & CHAR_WORD) !== 0) return -1;
+  return p;
+}
+
+/**
+ * Linear-time exact equivalent of matching
+ * `/\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b/gi`.
+ *
+ * Jumps between `.` delimiters via `indexOf`, scans each maximal `[A-Za-z0-9.-]+`
+ * run once, and visits each dot-separated label at most once — avoiding the
+ * O(N^2) regex backtracking on long dotted chains without an alpha TLD
+ * (e.g. version strings, IPs, or property chains).
+ */
+function forEachBareHostMatch(text: string, visit: (start: number, end: number) => void): void {
+  const n = text.length;
+  const segStarts: number[] = [];
+  const segEnds: number[] = [];
+  let cursor = 0;
+  while (cursor < n) {
+    const firstDot = text.indexOf(".", cursor);
+    if (firstDot === -1) break;
+
+    // Expand backward across `[A-Za-z0-9-]` (no earlier `.` exists in `[cursor, firstDot)`).
+    let runStart = firstDot;
+    while (runStart > cursor && (asciiClass(text.charCodeAt(runStart - 1)) & CHAR_LABEL) !== 0) {
+      runStart -= 1;
+    }
+    while (runStart < firstDot && text.charCodeAt(runStart) === 45) {
+      runStart += 1;
+    }
+    if (runStart === firstDot) {
+      cursor = firstDot + 1;
+      continue;
+    }
+
+    // Expand forward across `[A-Za-z0-9.-]`, recording segment boundaries in one pass.
+    segStarts.length = 0;
+    segEnds.length = 0;
+    segStarts.push(runStart);
+    segEnds.push(firstDot);
+    let segStart = firstDot + 1;
+    let i = firstDot + 1;
+    while (i < n) {
+      const cls = asciiClass(text.charCodeAt(i));
+      if ((cls & CHAR_RUN) === 0) break;
+      if (cls === CHAR_DOT) {
+        segStarts.push(segStart);
+        segEnds.push(i);
+        segStart = i + 1;
+      }
+      i += 1;
+    }
+    segStarts.push(segStart);
+    segEnds.push(i);
+    cursor = i;
+    const segCount = segStarts.length;
+
+    let k = 0;
+    while (k < segCount - 1) {
+      const matchStart = firstBareHostLabelStart(text, segStarts[k]!, segEnds[k]!);
+      if (matchStart === -1) {
+        k += 1;
+        continue;
+      }
+      let chainEnd = k;
+      while (
+        chainEnd + 1 < segCount &&
+        isFullBareHostLabel(text, segStarts[chainEnd + 1]!, segEnds[chainEnd + 1]!)
+      ) {
+        chainEnd += 1;
+      }
+      const maxT = chainEnd + 1 < segCount ? chainEnd + 1 : segCount - 1;
+      let bestT = -1;
+      let bestEnd = -1;
+      for (let t = maxT; t > k; t -= 1) {
+        const tldEnd = bareHostTldEnd(text, segStarts[t]!, segEnds[t]!);
+        if (tldEnd !== -1) {
+          bestT = t;
+          bestEnd = tldEnd;
+          break;
+        }
+      }
+      if (bestT !== -1) {
+        visit(matchStart, bestEnd);
+        if (bestT === chainEnd + 1 && bestEnd < segEnds[bestT]!) {
+          segStarts[bestT] = bestEnd;
+          k = bestT;
+        } else {
+          k = chainEnd + 1;
+        }
+      } else {
+        k = chainEnd + 1;
+      }
+    }
+  }
+}
+
 /** The sites a person's text names: full URLs and bare host names. */
 export function namedHosts(text: string): Set<string> {
   const hosts = new Set<string>();
   const urlMatches: Array<{ start: number; end: number; raw: string }> = [];
-  for (const match of text.matchAll(URL_PATTERN)) {
-    const raw = match[0]!;
-    const start = match.index ?? 0;
-    urlMatches.push({ start, end: start + raw.length, raw });
+  if (text.includes("://")) {
+    for (const match of text.matchAll(URL_PATTERN)) {
+      const raw = match[0]!;
+      const start = match.index ?? 0;
+      urlMatches.push({ start, end: start + raw.length, raw });
+    }
   }
   // Ignore `@` matches that belong to a URL (e.g. `https://user@host/path` or query params).
-  const emailSpans = findEmailSpans(text).filter(
-    (span) => !urlMatches.some((url) => url.start < span.start && span.atPos < url.end),
-  );
-  const maskedSpans: TextSpan[] = [];
-  for (const url of urlMatches) {
-    // Do not trust URLs embedded inside an RFC 5322 email's quoted local-part, comment or domain-literal.
-    const insideEmail = emailSpans.some((email) => email.start < url.start && email.end >= url.end);
-    if (!insideEmail) {
-      const host = hostOf(url.raw);
-      if (host) hosts.add(host);
+  const rawEmailSpans = findEmailSpans(text);
+  let emailSpans: EmailSpan[];
+  if (rawEmailSpans.length === 0 || urlMatches.length === 0) {
+    emailSpans = rawEmailSpans;
+  } else {
+    // Both `rawEmailSpans` (ascending `atPos`) and `urlMatches` (disjoint, ascending `start`/`end`)
+    // are ordered, so a single two-pointer sweep checks `url.start < span.start && span.atPos < url.end`.
+    emailSpans = [];
+    let urlIndex = 0;
+    for (const span of rawEmailSpans) {
+      while (urlIndex < urlMatches.length && urlMatches[urlIndex]!.end <= span.atPos) {
+        urlIndex += 1;
+      }
+      if (urlIndex >= urlMatches.length || urlMatches[urlIndex]!.start >= span.start) {
+        emailSpans.push(span);
+      }
     }
-    maskedSpans.push({ start: url.start, end: url.end });
+  }
+  const maskedSpans: TextSpan[] = [];
+  if (urlMatches.length > 0) {
+    if (emailSpans.length === 0) {
+      for (const url of urlMatches) {
+        const host = hostOf(url.raw);
+        if (host) hosts.add(host);
+        maskedSpans.push({ start: url.start, end: url.end });
+      }
+    } else {
+      // Do not trust URLs embedded inside an RFC 5322 email's quoted local-part, comment or domain-literal.
+      const sortedEmails = [...emailSpans].sort((a, b) => a.start - b.start);
+      let emailIndex = 0;
+      let maxEmailEnd = -1;
+      for (const url of urlMatches) {
+        while (emailIndex < sortedEmails.length && sortedEmails[emailIndex]!.start < url.start) {
+          const emailEnd = sortedEmails[emailIndex]!.end;
+          if (emailEnd > maxEmailEnd) maxEmailEnd = emailEnd;
+          emailIndex += 1;
+        }
+        if (maxEmailEnd < url.end) {
+          const host = hostOf(url.raw);
+          if (host) hosts.add(host);
+        }
+        maskedSpans.push({ start: url.start, end: url.end });
+      }
+    }
   }
   for (const email of emailSpans) {
     maskedSpans.push({ start: email.start, end: email.end });
   }
   const withoutUrlsOrEmails = maskSpans(text, maskedSpans);
-  for (const match of withoutUrlsOrEmails.matchAll(BARE_HOST_PATTERN)) {
-    const raw = match[1]!;
-    const start = match.index ?? 0;
-    const end = start + raw.length;
-    const prev = start > 0 ? withoutUrlsOrEmails[start - 1] : undefined;
-    const next = end < withoutUrlsOrEmails.length ? withoutUrlsOrEmails[end] : undefined;
-    // Skip filesystem paths, dotfiles, stray `@` mentions and method calls.
-    if (
-      prev === "/" ||
-      prev === "\\" ||
-      prev === "." ||
-      prev === "@" ||
-      next === "(" ||
-      next === "@"
-    )
-      continue;
-    const normalized = raw.toLowerCase().replace(/^www\./, "");
-    const suffix = normalized.slice(normalized.lastIndexOf(".") + 1);
-    if (FILE_EXTENSION_SUFFIXES.has(suffix)) continue;
-    hosts.add(normalized);
+  if (withoutUrlsOrEmails.includes(".")) {
+    forEachBareHostMatch(withoutUrlsOrEmails, (start, end) => {
+      const prev = start > 0 ? withoutUrlsOrEmails[start - 1] : undefined;
+      const next = end < withoutUrlsOrEmails.length ? withoutUrlsOrEmails[end] : undefined;
+      // Skip filesystem paths, dotfiles, stray `@` mentions and method calls.
+      if (
+        prev === "/" ||
+        prev === "\\" ||
+        prev === "." ||
+        prev === "@" ||
+        next === "(" ||
+        next === "@"
+      )
+        return;
+      const raw = withoutUrlsOrEmails.slice(start, end);
+      const normalized = raw.toLowerCase().replace(/^www\./, "");
+      const suffix = normalized.slice(normalized.lastIndexOf(".") + 1);
+      if (FILE_EXTENSION_SUFFIXES.has(suffix)) return;
+      hosts.add(normalized);
+    });
   }
   return hosts;
 }
@@ -824,7 +1017,22 @@ export class RunTaint {
     this.onOutside?.();
   }
   private readonly connectorsUsed = new Set<string>();
-  private readonly hosts = new Set<string>();
+  private hosts: Set<string> | null = null;
+  private pendingPersonText: readonly string[] | null;
+
+  private namedHostSet(): Set<string> {
+    if (this.hosts !== null) return this.hosts;
+    const hosts = new Set<string>();
+    const pending = this.pendingPersonText;
+    this.pendingPersonText = null;
+    if (pending !== null) {
+      for (const text of pending) {
+        for (const host of namedHosts(text)) hosts.add(host);
+      }
+    }
+    this.hosts = hosts;
+    return hosts;
+  }
 
   /**
    * `personText` is what the person wrote in this chat (their messages);
@@ -839,7 +1047,7 @@ export class RunTaint {
     onOutside?: () => void;
   }) {
     this.onOutside = input.onOutside;
-    for (const text of input.personText) for (const host of namedHosts(text)) this.hosts.add(host);
+    this.pendingPersonText = input.personText.length > 0 ? Array.from(input.personText) : null;
     for (const entry of input.history ?? []) {
       if (entry.outside) this.holdOutside();
       if (entry.role !== "toolResult" || entry.toolName === undefined) continue;
@@ -874,7 +1082,9 @@ export class RunTaint {
     if (target === undefined) return false;
     const host = hostOf(target);
     if (host === undefined) return true;
-    for (const named of this.hosts) if (host === named || host.endsWith(`.${named}`)) return false;
+    for (const named of this.namedHostSet()) {
+      if (host === named || host.endsWith(`.${named}`)) return false;
+    }
     return true;
   }
 

@@ -155,7 +155,7 @@ fun AidenBotSemanticAvatarView(
     }
 }
 
-/** A sprite's body in [color], still: the shape picker's choices. */
+/** A sprite's body in [color], still: the shape picker's choices (with eyes, matching iOS). */
 @Composable
 fun AidenBotSpriteBody(
     shape: AidenBotAvatarShape,
@@ -164,9 +164,10 @@ fun AidenBotSpriteBody(
     modifier: Modifier = Modifier
 ) {
     val small = AidenBotSprite.isSmall(size.value)
+    val dark = AidenTheme.palette.isDark
     val paints = remember { AidenBotSpritePaints() }
     Canvas(modifier = modifier.size(size)) {
-        drawAidenBotSprite(shape, color, AidenBotAvatarState.IDLE, null, small, dark = false, face = false, paints = paints)
+        drawAidenBotSprite(shape, color, AidenBotAvatarState.IDLE, null, small, dark = dark, face = true, paints = paints)
     }
 }
 

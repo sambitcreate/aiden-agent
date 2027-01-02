@@ -32,8 +32,8 @@ class AidenBotRoutineModelsUiTest {
         val controller=controller()
         compose.setContent{val ui by controller.state.collectAsState();AidenTheme{AidenRoutineModelDetail("Morning review",ui,controller,true,true,{})}}
         compose.onNodeWithText("Choose primary model and thinking").performScrollTo().performClick()
-        compose.onNodeWithText("Test model").assertExists();compose.onNodeWithText("max").assertDoesNotExist()
-        compose.onNodeWithText("high").performClick()
+        compose.onNodeWithText("Test model").assertExists();compose.onNodeWithText("Max").assertDoesNotExist()
+        compose.onNodeWithText("High").performClick()
         compose.runOnIdle{assertEquals(choice,controller.state.value.draft!!.primary);assertNull(controller.state.value.draft!!.fallback)}
         compose.onNodeWithText("Choose optional fallback and thinking").performScrollTo().assertIsEnabled()
     }

@@ -108,7 +108,7 @@ test("the Approval model data-sharing note stays visible outside the closed Adva
   const note = screen.getByText(
     /In Auto, each action it reviews is sent to the approval model, with typed text, passwords and card details left out\./u,
   );
-  assert.equal(note.closest("details"), null);
+  assert.equal(note.closest("[data-state]"), null);
 });
 
 test("with no usable model Auto is hidden and the mode reads Ask", async () => {
@@ -186,6 +186,7 @@ test("global Bot messaging is not repeated on the Approvals page", async () => {
 
 test("Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it", async () => {
   const { saves } = mount({ approvalMode: "ask" });
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/u }));
   const toggle = await screen.findByRole("switch", { name: "Chats can start other chats" });
   await waitFor(() => assert.equal(toggle.hasAttribute("disabled"), false));
   assert.equal(toggle.getAttribute("aria-checked"), "true");
@@ -194,11 +195,13 @@ test("Chats can start other chats is on by default under Advanced, saves childCh
   await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
   cleanup();
   mount({ approvalMode: "ask", childChats: false }, [MODEL], { platform: "linux" });
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/u }));
   const off = await screen.findByRole("switch", { name: "Chats can start other chats" });
   await waitFor(() => assert.equal(off.getAttribute("aria-checked"), "false"));
   cleanup();
   mount({ approvalMode: "ask" }, [MODEL], { platform: "other" });
   await modeGroup();
+  fireEvent.click(screen.getByRole("button", { name: /^Advanced/u }));
   assert.equal(screen.queryByRole("switch", { name: "Chats can start other chats" }), null);
 });
 
@@ -237,13 +240,13 @@ const workspace = (fields: Partial<Workspace> = {}): Workspace => ({
 test("Advanced starts collapsed with a dynamic summary that follows changed settings", async () => {
   mount({ approvalModeOrigin: "fresh" });
   await modeGroup();
-  const summary = await screen.findByText("The chat's model · Chats can start other chats on");
-  const details = summary.closest("details") as HTMLDetailsElement;
-  assert.equal(details.open, false);
+  await screen.findByText("The chat's model · Chats can start other chats on");
+  const trigger = screen.getByRole("button", { name: /^Advanced/u });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
 
   // Expanding Advanced reveals concise controls and InfoHint triggers.
-  fireEvent.click(summary);
-  assert.equal(details.open, true);
+  fireEvent.click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
   fireEvent.click(screen.getByRole("button", { name: "About approval model" }));
   const hint = await screen.findByRole("tooltip");
   assert.match(hint.textContent ?? "", /By default it uses the chat's or Bot's own model/u);
@@ -269,11 +272,11 @@ test("the collapsed Advanced summary shows loading or unavailable instead of ass
 test("Advanced opens automatically for the legacy routines switch", async () => {
   mount({ approvalMode: "ask", botRoutinesGoAhead: true });
   await modeGroup();
-  const legacySummary = await screen.findByText(
+  await screen.findByText(
     "The chat's model · Chats can start other chats on · Routines go ahead on",
   );
-  const legacyDetails = legacySummary.closest("details") as HTMLDetailsElement;
-  await waitFor(() => assert.equal(legacyDetails.open, true));
+  const legacyTrigger = screen.getByRole("button", { name: /^Advanced/u });
+  await waitFor(() => assert.equal(legacyTrigger.getAttribute("aria-expanded"), "true"));
 });
 
 test("a workspace follows the global mode until customized, with all mode descriptions shown inline", async () => {

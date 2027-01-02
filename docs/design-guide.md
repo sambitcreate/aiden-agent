@@ -289,6 +289,13 @@ global keyboard focus rule sets `outline-offset: var(--keyboard-focus-offset, 2p
 adjust inset or outset rings by setting `--keyboard-focus-offset` (for example
 `[--keyboard-focus-offset:-2px]` on full-width card rows like `FieldRowButton`
 or `3px` on swatches) rather than raw `outline-offset` or stacked `focus-visible:ring-2`.
+A ring draws 4px outside its control (2px offset plus 2px width), and any box that
+scrolls or clips (`overflow-x-auto`, `overflow-y-auto`, `overflow-hidden`) cuts off
+whatever reaches past its padding edge. So a scrolling strip or list whose controls
+can sit at its edge keeps 4px of padding on those sides, cancelled by a matching
+negative margin so the layout does not move (`-mx-1 p-1` on the Environment and
+terminal tab strips, `-mt-1 pt-1` on the sidebar list); where that can't fit, inset
+the ring with `[--keyboard-focus-offset:-2px]`.
 Rings are for keyboard navigation only: after a click, `renderer/lib/input-modality.ts`
 marks `<html data-input-modality="pointer">` and every ring is hidden until the
 next navigation key, so style rings with `:focus-visible` and never on `:focus`
@@ -593,7 +600,23 @@ bounds and saving: `onResize` gets the size while a pointer drags and
   `onToggleCollapse` when the panel can collapse; that callback puts focus
   somewhere visible, since the divider hides with the panel.
 - Draw the focused line with `focus-visible:before:bg-focus-ring`, the neutral
-  focus token; the global separator outline stays.
+  focus token, thickened to 2px. That line is the divider's focus mark: the
+  hook marks the element `data-resize-divider`, which turns the global ring
+  off, because a ring around a full-length divider is always cut off at its
+  panel's edges.
+- A divider on a panel's edge straddles it, about half its width over the
+  neighbour (the workbench panels' 8px target is 4px over the chat), so it still takes a press where the panel's content can't
+  give one up, such as the Environment browser's native page, which sits above
+  the whole window. The panel must not clip its own divider: the workbench
+  panels clip an inner column instead, and a floating panel's line stops where
+  its rounded corners begin.
+- Window-drag areas (`drag-region`) take a press ahead of anything on top of
+  them: Electron applies drag and no-drag areas in document order, last one
+  wins, whatever the stacking order. A divider that crosses one, such as the
+  workbench panels' tab strip, needs a `no-drag` box after that area in
+  document order. The workbench panels add an empty `aria-hidden` one, without
+  pointer events, while the panel is open and uncovered, so the divider keeps
+  its place first in Tab order.
 - Two-dimensional handles (the floating browser's edges and corners, the
   browser viewport's) and the device mini player's edges are not dividers and
   keep their own code.

@@ -12,7 +12,11 @@ enum class AidenSettingsPage(val token: String) {
     ADD_PROVIDER("add-provider"),
     ABOUT("about"),
     APPROVALS("approvals"),
-    APPROVAL_RULES("approval-rules");
+    APPROVAL_RULES("approval-rules"),
+    AGENT_SLIDER("agent-slider"),
+    NOTIFICATIONS("notifications"),
+    MAC_TRANSCRIPTION("mac-transcription"),
+    MEMORY("memory");
 
     companion object {
         fun fromToken(token: String): AidenSettingsPage? = entries.firstOrNull { it.token == token }
@@ -34,15 +38,34 @@ sealed class AidenScreen {
     data class BotPeers(val botId:String,val exchangeId:String?=null) : AidenScreen()
     data class BotRoutineModels(val botId: String) : AidenScreen()
     data class BotOpenWork(val botId: String) : AidenScreen()
+    data class WorkspaceDetail(val workspaceId: String) : AidenScreen()
     data class WorkspaceFiles(val workspaceId: String) : AidenScreen()
+    data class WorkspaceArtifacts(val workspaceId: String) : AidenScreen()
     /**
      * [opensCommit] comes from a run's changes card: the commit sheet opens once the
      * review is fresh. It is not saved, so a restored stack shows the review alone.
      */
     data class WorkspaceGit(val workspaceId: String, val opensCommit: Boolean = false) : AidenScreen()
+    data object Usage : AidenScreen()
     data class Settings(val page: AidenSettingsPage = AidenSettingsPage.ROOT) : AidenScreen()
     data object Installations : AidenScreen()
     data object PairDesktop : AidenScreen()
+    data object Search : AidenScreen()
+    /**
+     * Revision 72 (`live:voice`): a full-screen Live call, optionally scoped to a host, chat, or Bot.
+     * [autoStart] is a one-shot launch request: only an explicit in-app tap or Demo opens the
+     * microphone immediately. It is never saved, so restoration always waits for the Start CTA.
+     */
+    data class LiveVoice(
+        val instanceId: String? = null,
+        val chatId: String? = null,
+        val botId: String? = null,
+        val autoStart: Boolean = false
+    ) : AidenScreen()
+    data object Machines : AidenScreen()
+    data class MachineDetail(val instanceId: String) : AidenScreen()
+    data object ScheduledTasks : AidenScreen()
+    data object CatchUpFinished : AidenScreen()
 
     /**
      * Stable identity for saved per-entry UI state. Voice start is a one-shot
@@ -52,6 +75,12 @@ sealed class AidenScreen {
 
     internal companion object {
         private const val SEPARATOR = '|'
+        private const val LIVE_VOICE_KIND = "live-voice"
+        private const val LIVE_VOICE_MAX_TOKEN_LENGTH = 512
+        private val SAFE_ID = Regex("^[A-Za-z0-9._:-]{1,160}$")
+
+        private fun isSafeId(value: String): Boolean =
+            value.length in 1..160 && SAFE_ID.matches(value) && value.none { it.isISOControl() }
 
         fun encode(screen: AidenScreen): String = when (screen) {
             ProductShell -> "shell"
@@ -65,22 +94,37 @@ sealed class AidenScreen {
             is BotPeers -> "bot-peers$SEPARATOR${screen.botId}"+(screen.exchangeId?.let{"$SEPARATOR$it"} ?: "")
             is BotRoutineModels -> "bot-routine-models$SEPARATOR${screen.botId}"
             is BotOpenWork -> "bot-open-work$SEPARATOR${screen.botId}"
+            is WorkspaceDetail -> "workspace$SEPARATOR${screen.workspaceId}"
             is WorkspaceFiles -> "files$SEPARATOR${screen.workspaceId}"
+            is WorkspaceArtifacts -> "artifacts$SEPARATOR${screen.workspaceId}"
             is WorkspaceGit -> "git$SEPARATOR${screen.workspaceId}"
+            Usage -> "usage"
             is Settings -> if (screen.page == AidenSettingsPage.ROOT) "settings" else "settings$SEPARATOR${screen.page.token}"
             Installations -> "installations"
             PairDesktop -> "pair"
+            Search -> "search"
+            is LiveVoice -> encodeLiveVoice(screen)
+            Machines -> "machines"
+            is MachineDetail -> "machine$SEPARATOR${screen.instanceId}"
+            ScheduledTasks -> "scheduled"
+            CatchUpFinished -> "catch-up-finished"
         }
 
         fun decode(token: String): AidenScreen? {
             val kind = token.substringBefore(SEPARATOR)
             val id = token.substringAfter(SEPARATOR, missingDelimiterValue = "")
+            if (kind == LIVE_VOICE_KIND) return decodeLiveVoice(token)
             return when {
                 kind == "shell" -> ProductShell
                 kind == "bot-new" -> BotEditor(null)
+                kind == "usage" && id.isEmpty() -> Usage
                 kind == "settings" && id.isEmpty() -> Settings()
-                kind == "installations" -> Installations
-                kind == "pair" -> PairDesktop
+                kind == "installations" && id.isEmpty() -> Installations
+                kind == "pair" && id.isEmpty() -> PairDesktop
+                kind == "search" && id.isEmpty() -> Search
+                kind == "machines" && id.isEmpty() -> Machines
+                kind == "scheduled" && id.isEmpty() -> ScheduledTasks
+                kind == "catch-up-finished" && id.isEmpty() -> CatchUpFinished
                 id.isEmpty() -> null
                 kind == "chat" -> ChatDetail(id)
                 kind == "bot" -> BotProfile(id)
@@ -89,14 +133,71 @@ sealed class AidenScreen {
                 kind == "bot-allowed" -> BotAllowed(id)
                 kind == "bot-memory" -> BotMemory(id)
                 kind == "bot-watches" -> BotWatches(id)
-                kind == "bot-peers" -> id.split(SEPARATOR).takeIf{it.size in 1..2 && it.all{part->Regex("^[A-Za-z0-9._:-]{1,160}$").matches(part)}}?.let{BotPeers(it[0],it.getOrNull(1))}
+                kind == "bot-peers" -> id.split(SEPARATOR).takeIf{it.size in 1..2 && it.all{part->SAFE_ID.matches(part)}}?.let{BotPeers(it[0],it.getOrNull(1))}
                 kind == "bot-routine-models" -> BotRoutineModels(id)
                 kind == "bot-open-work" -> BotOpenWork(id)
+                kind == "workspace" -> id.takeIf { isSafeId(it) }?.let(::WorkspaceDetail)
                 kind == "files" -> WorkspaceFiles(id)
+                kind == "artifacts" -> WorkspaceArtifacts(id)
                 kind == "git" -> WorkspaceGit(id)
+                kind == "machine" -> id.takeIf { SAFE_ID.matches(it) }?.let(::MachineDetail)
                 kind == "settings" -> AidenSettingsPage.fromToken(id)?.let(::Settings)
                 else -> null
             }
+        }
+
+        private fun encodeLiveVoice(screen: LiveVoice): String {
+            val parts = mutableListOf(LIVE_VOICE_KIND)
+            screen.instanceId?.let { value ->
+                require(isSafeId(value)) { "Live Voice instanceId is unsafe." }
+                parts += "i=$value"
+            }
+            screen.chatId?.let { value ->
+                require(isSafeId(value)) { "Live Voice chatId is unsafe." }
+                parts += "c=$value"
+            }
+            screen.botId?.let { value ->
+                require(isSafeId(value)) { "Live Voice botId is unsafe." }
+                parts += "b=$value"
+            }
+            return parts.joinToString(SEPARATOR.toString())
+        }
+
+        private fun decodeLiveVoice(token: String): LiveVoice? {
+            if (token.length > LIVE_VOICE_MAX_TOKEN_LENGTH) return null
+            if (token == LIVE_VOICE_KIND) return LiveVoice()
+            val parts = token.split(SEPARATOR)
+            if (parts.firstOrNull() != LIVE_VOICE_KIND || parts.size !in 2..4) return null
+            var instanceId: String? = null
+            var chatId: String? = null
+            var botId: String? = null
+            var previousOrder = 0
+            for (part in parts.drop(1)) {
+                val divider = part.indexOf('=')
+                if (divider <= 0) return null
+                val key = part.substring(0, divider)
+                val value = part.substring(divider + 1)
+                if (!isSafeId(value)) return null
+                when (key) {
+                    "i" -> {
+                        if (previousOrder >= 1) return null
+                        previousOrder = 1
+                        instanceId = value
+                    }
+                    "c" -> {
+                        if (previousOrder >= 2) return null
+                        previousOrder = 2
+                        chatId = value
+                    }
+                    "b" -> {
+                        if (previousOrder >= 3) return null
+                        previousOrder = 3
+                        botId = value
+                    }
+                    else -> return null
+                }
+            }
+            return LiveVoice(instanceId, chatId, botId)
         }
     }
 }
@@ -115,9 +216,15 @@ class AidenNavigationStack private constructor(val entries: List<AidenScreen>) {
     fun push(screen: AidenScreen): AidenNavigationStack {
         if (screen == AidenScreen.ProductShell) return Root
         if (screen == current) return this
-        // Voice start is a one-shot launch request: returning to a chat later
-        // must not start dictation again.
-        val next = entries.map { if (it is AidenScreen.ChatDetail && it.startsVoice) it.copy(startsVoice = false) else it } + screen
+        // Voice start is a one-shot launch request: returning to a chat or Live
+        // Voice later must not start the microphone again.
+        val next = entries.map {
+            when {
+                it is AidenScreen.ChatDetail && it.startsVoice -> it.copy(startsVoice = false)
+                it is AidenScreen.LiveVoice && it.autoStart -> it.copy(autoStart = false)
+                else -> it
+            }
+        } + screen
         // Cap depth so a long chat-to-bot-to-chat chain cannot grow the saved
         // state without bound. The root is always kept.
         return AidenNavigationStack(
