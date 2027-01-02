@@ -389,6 +389,7 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
   // Picture files of deleted chats are cleaned up a couple of minutes later, and once after start.
   const chatStore = createChatStore(async () => root, undefined, {
     imageSweepDelayMs: 2 * 60 * 1000,
+    deferStartupIndexVerification: true,
   });
   chatStore.scheduleImageSweep();
   const activityListeners = new Set<(snapshot: ChatActivitySnapshot) => void>();

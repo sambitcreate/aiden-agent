@@ -163,14 +163,33 @@ function applyReplacementsInSpace(
   replacements: readonly TextReplacement[],
   baseOffset = 0,
 ): string {
-  let result = content;
-  for (let i = replacements.length - 1; i >= 0; i--) {
-    const replacement = replacements[i]!;
-    const start = replacement.matchIndex - baseOffset;
-    result =
-      result.slice(0, start) + replacement.newText + result.slice(start + replacement.matchLength);
+  if (replacements.length === 0) return content;
+  let ordered = replacements;
+  for (let i = 1; i < replacements.length; i++) {
+    if (replacements[i]!.matchIndex < replacements[i - 1]!.matchIndex) {
+      ordered = [...replacements].sort((a, b) => a.matchIndex - b.matchIndex);
+      break;
+    }
   }
-  return result;
+  const parts: string[] = [];
+  let position = 0;
+  for (const replacement of ordered) {
+    const start = replacement.matchIndex - baseOffset;
+    if (start < position) {
+      throw new Error("Overlapping edit replacements are not supported.");
+    }
+    if (start > position) {
+      parts.push(content.slice(position, start));
+    }
+    if (replacement.newText.length > 0) {
+      parts.push(replacement.newText);
+    }
+    position = start + replacement.matchLength;
+  }
+  if (position < content.length) {
+    parts.push(content.slice(position));
+  }
+  return parts.join("");
 }
 
 /**
@@ -191,18 +210,23 @@ function widenReplacementsToLines(
     );
   }
   const groups: Array<{ startLine: number; endLine: number; items: TextReplacement[] }> = [];
-  const sorted = [...replacements].sort((a, b) => a.matchIndex - b.matchIndex);
+  let sorted = replacements;
+  for (let i = 1; i < replacements.length; i++) {
+    if (replacements[i]!.matchIndex < replacements[i - 1]!.matchIndex) {
+      sorted = [...replacements].sort((a, b) => a.matchIndex - b.matchIndex);
+      break;
+    }
+  }
+  let lineCursor = 0;
   for (const replacement of sorted) {
     const startOffset = replacement.matchIndex;
     const endOffset = replacement.matchIndex + replacement.matchLength;
-    let startLine = -1;
-    for (let i = 0; i < fuzzyLines.length; i++) {
-      const span = fuzzyLines[i]!;
-      if (startOffset >= span.start && startOffset < span.end) {
-        startLine = i;
-        break;
-      }
+    while (lineCursor < fuzzyLines.length && fuzzyLines[lineCursor]!.end <= startOffset) {
+      lineCursor++;
     }
+    const startSpan = fuzzyLines[lineCursor];
+    const startLine =
+      startSpan && startOffset >= startSpan.start && startOffset < startSpan.end ? lineCursor : -1;
     if (startLine === -1) {
       throw new Error(
         `Unable to map fuzzy match safely onto original lines in ${displayPath}; pass exact text from read_file.`,

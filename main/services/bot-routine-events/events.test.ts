@@ -2022,3 +2022,194 @@ test("BotEventRoutineStore ephemeral watch checks respect guard order, external 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("BotEventRoutineStore findByToken() uses indexed lookup across create, rotate, remove, bot delete, and external disk changes", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-token-index-"));
+  try {
+    const store = createBotEventRoutineStore({ profileDir: () => root });
+    const a = await store.create("bot-a", {
+      name: "Hook A",
+      prompt: "Handle A.",
+      trigger: { kind: "webhook" },
+    });
+    const b = await store.create("bot-b", {
+      name: "Hook B",
+      prompt: "Handle B.",
+      trigger: { kind: "webhook" },
+    });
+    assert.ok(a.token && b.token);
+
+    // Cold-start concurrent lookup on a fresh store instance seeds index once and resolves hits/misses.
+    const fresh = createBotEventRoutineStore({ profileDir: () => root });
+    const unknownToken = "z".repeat(43);
+    const [hitA, hitB, miss1, miss2] = await Promise.all([
+      fresh.findByToken(a.token),
+      fresh.findByToken(b.token),
+      fresh.findByToken(unknownToken),
+      fresh.findByToken("short"),
+    ]);
+    assert.equal(hitA?.id, a.routine.id);
+    assert.equal(hitB?.id, b.routine.id);
+    assert.equal(miss1, undefined);
+    assert.equal(miss2, undefined);
+
+    // Create after index is already seeded is immediately indexed.
+    const c = await fresh.create("bot-c", {
+      name: "Hook C",
+      prompt: "Handle C.",
+      trigger: { kind: "webhook" },
+    });
+    assert.equal((await fresh.findByToken(c.token!))?.id, c.routine.id);
+
+    // Token rotation immediately invalidates old token and indexes new token.
+    const rotatedA = await fresh.rotateToken("bot-a", a.routine.id);
+    assert.equal(await fresh.findByToken(a.token), undefined);
+    assert.equal((await fresh.findByToken(rotatedA))?.id, a.routine.id);
+
+    // External disk edit disabling a webhook is reflected on hit without stale caching.
+    const botBFile = path.join(root, "bots", "bot-b", "event-routines.json");
+    const rawB = JSON.parse(await fs.readFile(botBFile, "utf8")) as BotEventRoutine[];
+    rawB[0]!.enabled = false;
+    await fs.writeFile(botBFile, JSON.stringify(rawB), "utf8");
+    const reloadedB = await fresh.findByToken(b.token);
+    assert.equal(reloadedB?.id, b.routine.id);
+    assert.equal(reloadedB?.enabled, false);
+
+    // External token overwrite on disk fails verification on hit and updates index.
+    rawB[0]!.tokenHash = "f".repeat(64);
+    await fs.writeFile(botBFile, JSON.stringify(rawB), "utf8");
+    assert.equal(await fresh.findByToken(b.token), undefined);
+
+    // Routine removal immediately invalidates token.
+    assert.equal(await fresh.remove("bot-c", c.routine.id), true);
+    assert.equal(await fresh.findByToken(c.token!), undefined);
+
+    // Deleting a Bot's folder on disk causes findByToken() to return undefined and purge the stale entry.
+    await fs.rm(path.join(root, "bots", "bot-a"), { recursive: true, force: true });
+    assert.equal(await fresh.findByToken(rotatedA), undefined);
+    assert.equal(await fresh.findByToken(rotatedA), undefined);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("BotEventRoutineStore handles 100 Bots x 10 URL watches (1,000 grants) and 200-token webhook bursts without O(BxG) authority re-parses", async () => {
+  const { createBotUrlWatchAuthority } = await import("./url-watch-authority.js");
+  const { hashWebhookToken } = await import("./store.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-scale-100x10-"));
+  try {
+    const botCount = 100;
+    const watchesPerBot = 10;
+    const ownerSources: Array<{ botId: string; routineId: string; url: string }> = [];
+    const validTokens: Array<{ botId: string; routineId: string; token: string }> = [];
+
+    for (let b = 0; b < botCount; b += 1) {
+      const botId = `bot:00000000-0000-4000-8000-${String(b).padStart(12, "0")}`;
+      const botDir = path.join(
+        root,
+        "bots",
+        `bot~3a00000000-0000-4000-8000-${String(b).padStart(12, "0")}`,
+      );
+      await fs.mkdir(botDir, { recursive: true, mode: 0o700 });
+      const routines: BotEventRoutine[] = [];
+      for (let r = 0; r < watchesPerBot; r += 1) {
+        const routineId = `watch-${b}-${r}`;
+        const url = `https://example.com/bots/${b}/watch/${r}`;
+        ownerSources.push({ botId, routineId, url });
+        routines.push({
+          id: routineId,
+          botId,
+          name: `Watch ${b}-${r}`,
+          prompt: "Check for updates.",
+          trigger: { kind: "watch", source: { type: "url", url }, everyMinutes: 15 },
+          enabled: true,
+          createdAt: 1_000,
+          updatedAt: 2_000,
+          seenEventIds: [],
+          watch: { failures: 0, nextCheckAt: 60_000 },
+        });
+      }
+      const token = `tok_${String(b).padStart(24, "a")}12345678`;
+      const hookId = `hook-${b}`;
+      validTokens.push({ botId, routineId: hookId, token });
+      routines.push({
+        id: hookId,
+        botId,
+        name: `Hook ${b}`,
+        prompt: "Run webhook.",
+        trigger: { kind: "webhook" },
+        enabled: true,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        tokenHash: hashWebhookToken(token),
+        seenEventIds: [],
+      });
+      await fs.writeFile(
+        path.join(botDir, "event-routines.json"),
+        JSON.stringify(routines),
+        "utf8",
+      );
+    }
+
+    let authorityDoc: string | null = JSON.stringify({ version: 1, ownerSources });
+    let authorityReads = 0;
+    const authority = createBotUrlWatchAuthority({
+      persistence: {
+        read: async () => {
+          authorityReads += 1;
+          return authorityDoc;
+        },
+        write: async (_prev, next) => {
+          authorityDoc = next;
+        },
+      },
+    });
+    const store = createBotEventRoutineStore({
+      profileDir: () => root,
+      urlWatchAuthority: authority,
+    });
+
+    // 1. store.all() reads authority exactly once across all 100 Bots / 1,000 URL grants.
+    const all = await store.all();
+    assert.equal(all.length, botCount * (watchesPerBot + 1));
+    assert.equal(authorityReads, 1, "all() must read urlWatchAuthority once for 100 Bots");
+    const urlWatches = all.filter(
+      (routine) => routine.trigger.kind === "watch" && routine.trigger.source.type === "url",
+    );
+    assert.equal(urlWatches.length, botCount * watchesPerBot);
+    assert.ok(
+      urlWatches.every(
+        (routine) => routine.trigger.kind === "watch" && !routine.trigger.agentProposed,
+      ),
+      "all 1,000 authenticated owner URL watches stay approved",
+    );
+
+    // 2. Rapid webhook burst: 100 valid + 100 invalid tokens perform zero authority reads.
+    authorityReads = 0;
+    for (let i = 0; i < botCount; i += 1) {
+      const expected = validTokens[i]!;
+      const hit = await store.findByToken(expected.token);
+      assert.equal(hit?.botId, expected.botId);
+      assert.equal(hit?.id, expected.routineId);
+      const miss = await store.findByToken(`tok_${String(i).padStart(24, "z")}99999999`);
+      assert.equal(miss, undefined);
+    }
+    assert.equal(authorityReads, 0, "webhook lookups must never read urlWatchAuthority");
+
+    // 3. Tampering with authority doc invalidates cache and fails closed on next all().
+    authorityDoc =
+      '{"version":1,"ownerSources":[{"botId":"bad","routineId":"bad","url":"ftp://bad"}]}';
+    const tampered = await store.all();
+    const tamperedUrls = tampered.filter(
+      (routine) => routine.trigger.kind === "watch" && routine.trigger.source.type === "url",
+    );
+    assert.ok(
+      tamperedUrls.every(
+        (routine) => routine.trigger.kind === "watch" && routine.trigger.agentProposed === true,
+      ),
+      "corrupted authority fails closed across all 1,000 URL watches",
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

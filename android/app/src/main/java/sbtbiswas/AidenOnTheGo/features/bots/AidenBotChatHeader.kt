@@ -34,8 +34,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceEntryPill
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarView
+import sbtbiswas.AidenOnTheGo.models.AidenBotLastTurnEnd
+import sbtbiswas.AidenOnTheGo.models.AidenBotSessionEntry
+import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
+import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileDocument
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileEntry
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileIndex
@@ -43,20 +49,42 @@ import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileKind
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import java.time.Duration
+import java.time.Instant
+import java.util.Locale
 
 /** Composer placeholder for a Bot chat. */
-fun aidenBotChatPlaceholder(name: String?): String =
-    "Message ${name?.trim()?.ifEmpty { null } ?: "your Bot"}"
+fun aidenBotChatPlaceholder(
+    name: String?,
+    unnamed: String = "Message your Bot",
+    namedFormat: String = "Message %1\$s",
+    locale: Locale = Locale.getDefault()
+): String {
+    val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
+    return if (trimmed == null) unnamed else String.format(locale, namedFormat, trimmed)
+}
+
+/** The composer placeholder resolved from resources for a Bot chat. */
+@Composable
+fun aidenBotChatPlaceholderText(name: String?): String {
+    val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
+    return if (trimmed == null) {
+        stringResource(R.string.bot_chat_placeholder_unnamed)
+    } else {
+        stringResource(R.string.bot_chat_placeholder_named, trimmed)
+    }
+}
 
 object AidenBotChatHeaderTags {
     const val PILL = "bot_chat_header_pill"
 }
 
-/** What the Bot chat header shows for a Bot: the known name and avatar, if any. */
+/** What the Bot chat header shows for a Bot: the known name, avatar and list recency, if any. */
 data class AidenBotChatIdentity(
     val botId: String,
     val name: String,
-    val avatar: AidenBotAvatarView?
+    val avatar: AidenBotAvatarView?,
+    val summary: AidenBotSummary? = null
 )
 
 /** Looks a Bot up in the saved snapshot so the header renders before the Mac answers. */
@@ -64,13 +92,82 @@ data class AidenBotChatIdentity(
 fun rememberAidenBotChatIdentity(coordinator: AidenRemoteCoordinator, botId: String, fallbackName: String): AidenBotChatIdentity {
     val list by coordinator.botCache.botList.collectAsStateWithLifecycle()
     val details by coordinator.botCache.botDetails.collectAsStateWithLifecycle()
+    val defaultName = stringResource(R.string.bot_chat_default_name)
     val summary = list?.bots?.firstOrNull { it.id == botId }
     val detail = details[botId]
     return AidenBotChatIdentity(
         botId = botId,
-        name = detail?.name ?: summary?.name ?: fallbackName.ifBlank { "Bot" },
-        avatar = detail?.avatar ?: summary?.avatar
+        name = detail?.name ?: summary?.name ?: fallbackName.ifBlank { defaultName },
+        avatar = detail?.avatar ?: summary?.avatar,
+        summary = summary ?: detail?.let { aidenBotSummaryFromDetail(it) }
     )
+}
+
+/** The Bot chat header's status chip, derived from the session and the list's revision 71 recency. */
+fun aidenBotChatStatus(
+    summary: AidenBotSummary?,
+    ui: AidenBotSessionUiState?,
+    now: Instant = Instant.now()
+): AidenBotTileStatus? {
+    if (ui == null) return summary?.let { AidenBotHomeRow(it, null).tileStatus(now) }
+    if (ui.isPaused) return AidenBotTileStatus.PAUSED
+    if (ui.needsModel) return AidenBotTileStatus.NEEDS_YOU
+    val session = ui.session
+    if (session != null && (
+            session.question != null || session.approval != null || session.handoff != null ||
+                session.accessRequest != null || ui.openIssues.isNotEmpty()
+            )
+    ) return AidenBotTileStatus.NEEDS_YOU
+    if (ui.isRunning || ui.isAwaitingTurn) return AidenBotTileStatus.WORKING
+    if (ui.isInterrupted) return AidenBotTileStatus.IDLE
+    if (ui.state == AidenBotSessionState.UNAVAILABLE) return AidenBotTileStatus.IDLE
+    if (session?.entries?.lastOrNull() is AidenBotSessionEntry.FailedTurn) return AidenBotTileStatus.FAILED
+    if (ui.endedByStop) return AidenBotTileStatus.IDLE
+    if (summary?.lastTurnEnd == AidenBotLastTurnEnd.FAILED) return AidenBotTileStatus.FAILED
+    if (summary?.lastTurnEnd != null) return AidenBotTileStatus.IDLE
+    val lastActive = listOfNotNull(
+        summary?.lastActiveAt,
+        AidenBotProfileGlance.lastActivity(ui.entries)
+    ).maxOrNull() ?: return AidenBotTileStatus.IDLE
+    val age = Duration.between(lastActive, now).toMillis()
+    return if (age >= -60_000L && age < AIDEN_BOT_DONE_WINDOW_MILLIS) AidenBotTileStatus.DONE else AidenBotTileStatus.IDLE
+}
+
+/** The quiet line under the header title: "Done · 12m ago", "Active 4m ago", or the status word. */
+fun aidenBotChatStatusSummary(
+    status: AidenBotTileStatus?,
+    summary: AidenBotSummary?,
+    ui: AidenBotSessionUiState?,
+    now: Instant = Instant.now(),
+    doneWord: String = "Done",
+    doneAgoFormat: String = "Done · %1\$s",
+    failedWord: String = "Failed",
+    workingWord: String = "Working",
+    needsYouWord: String = "Needs you",
+    pausedWord: String = "Paused",
+    activeAgoFormat: String = "Active %1\$s",
+    justNow: String = "just now",
+    minutesAgoFormat: String = "%1\$dm ago",
+    hoursAgoFormat: String = "%1\$dh ago",
+    daysAgoFormat: String = "%1\$dd ago"
+): String? {
+    if (status == null) return null
+    val lastActive = listOfNotNull(
+        summary?.lastActiveAt,
+        ui?.let { AidenBotProfileGlance.lastActivity(it.entries) }
+    ).maxOrNull()
+    fun ago(): String? = lastActive?.let {
+        aidenBotRelativeAgo(it, now, justNow, minutesAgoFormat, hoursAgoFormat, daysAgoFormat)
+    }
+    fun formatted(format: String, value: String): String = String.format(Locale.getDefault(), format, value)
+    return when (status) {
+        AidenBotTileStatus.DONE -> ago()?.let { formatted(doneAgoFormat, it) } ?: doneWord
+        AidenBotTileStatus.FAILED -> failedWord
+        AidenBotTileStatus.WORKING -> workingWord
+        AidenBotTileStatus.NEEDS_YOU -> needsYouWord
+        AidenBotTileStatus.PAUSED -> pausedWord
+        AidenBotTileStatus.IDLE -> ago()?.let { formatted(activeAgoFormat, it) }
+    }
 }
 
 /**
@@ -96,15 +193,26 @@ fun AidenBotChatTopBar(
     canDelete: Boolean,
     onDelete: () -> Unit,
     /** What the Bot is doing, settled ([rememberAidenBotAvatarState]); null shows the idle sprite. */
-    avatarState: AidenBotAvatarState? = null
+    avatarState: AidenBotAvatarState? = null,
+    /** Revision 71: Done / Failed / Working / Needs you chip, when known. */
+    status: AidenBotTileStatus? = null,
+    /** The relative recency line shown under the name, when known. */
+    statusSummary: String? = null,
+    /** Shows the Live entry pill in the top bar's actions; null hides it. */
+    onStartLiveVoice: (() -> Unit)? = null,
+    /** Machine name announced by the Live entry pill. */
+    liveVoiceMachineName: String? = null
 ) {
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     var menuOpen by remember { mutableStateOf(false) }
     val openProfileLabel = stringResource(R.string.bot_chat_open_profile_cd, identity.name)
     TopAppBar(
         navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+            if (showsUp) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                }
             }
         },
         title = {
@@ -118,7 +226,7 @@ fun AidenBotChatTopBar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.heightIn(min = 40.dp).padding(start = 6.dp, end = 14.dp)
+                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget).padding(start = 6.dp, end = 14.dp)
                 ) {
                     val avatar = identity.avatar
                     if (avatar != null) {
@@ -134,18 +242,42 @@ fun AidenBotChatTopBar(
                     } else {
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(
-                        text = identity.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = identity.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (status != null && status != AidenBotTileStatus.IDLE) {
+                                Spacer(Modifier.width(6.dp))
+                                AidenBotStatusChip(status)
+                            }
+                        }
+                        if (!statusSummary.isNullOrBlank()) {
+                            Text(
+                                text = statusSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         },
         actions = {
+            if (onStartLiveVoice != null) {
+                AidenLiveVoiceEntryPill(
+                    onClick = onStartLiveVoice,
+                    machineName = liveVoiceMachineName
+                )
+            }
             if (isStreaming) {
                 IconButton(onClick = onStop, enabled = canStop) {
                     Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.action_stop), tint = palette.danger)

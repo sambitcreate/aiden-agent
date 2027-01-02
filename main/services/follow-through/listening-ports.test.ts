@@ -2,21 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   defaultListeningPorts,
+  defaultListeningPortsByProcess,
+  defaultSocketReaderDeps,
   isLoopbackAddress,
   jobProcessTree,
   listeningSocketsByProcess,
-  parseLsofCwd,
-  portHolders,
-  processEnvironmentMarks,
-  processFolders,
-  processNames,
-  processSubtree,
   MAX_DESIGN_JOB_FDS,
+  MAX_SCAN_PIDS,
+  parseLsofCwd,
   parseLsofListening,
   parseLsofListeningSockets,
   parseProcNetTcp,
   parseProcNetTcpSockets,
+  portHolders,
   portsOfProcesses,
+  processEnvironmentMarks,
+  processFolders,
+  processNames,
+  processSubtree,
   processTable,
   readJobSockets,
   type SocketReaderDeps,
@@ -1235,3 +1238,351 @@ test("processEnvironmentMarks on macOS compares ps -E with plain ps, so an envir
     false,
   );
 });
+
+const esrch = () => Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+
+test("on Linux, mid-scan ENOENT/ESRCH fd races are tolerated for gone descriptors/processes while EACCES and live ESRCH still fail closed", async () => {
+  const fdLists: Record<number, string[] | Error> = {
+    501: ["socket:[11]", "closed-fd", "socket:[999]", "socket:[]", "socket:[abc]"],
+    502: esrch(),
+    503: ["socket:[11]", "denied-fd"],
+    504: esrch(),
+    505: ["socket:[11]", "exited-mid-scan"],
+    506: ["socket:[11]", "live-esrch-fd"],
+  };
+  const syncDeps = fakeDeps({
+    platform: "linux",
+    readFile: async (file) =>
+      file.endsWith("tcp6") ? TCP_HEADER : [TCP_HEADER, row("0100007F:1435", "11")].join("\n"),
+    readdir: (folder) => {
+      const pid = Number(folder.split("/")[2]);
+      const value = fdLists[pid] ?? [];
+      if (value instanceof Error) throw value;
+      return value.map((_, index) => String(index));
+    },
+    readlink: (link) => {
+      const [, , pidText, , fdText] = link.split("/");
+      const pid = Number(pidText);
+      const fd = Number(fdText);
+      if (pid === 501 && fd === 1) throw enoent();
+      if (pid === 503 && fd === 1) throw denied();
+      if (pid === 505 && fd === 1) throw esrch();
+      if (pid === 506 && fd === 1) throw esrch();
+      const value = fdLists[pid];
+      if (!Array.isArray(value)) throw enoent();
+      return value[fd]!;
+    },
+    processExists: (pid) => pid !== 502 && pid !== 505,
+  });
+  const result = await listeningSocketsByProcess([501, 502, 503, 504, 505, 506], syncDeps);
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.deepEqual(result.pids, [503, 504, 506]);
+  assert.deepEqual(result.byPid?.get(501), [{ address: "127.0.0.1", port: 5173 }]);
+  assert.deepEqual(result.byPid?.get(502), []);
+  assert.deepEqual(result.byPid?.get(505), [{ address: "127.0.0.1", port: 5173 }]);
+
+  // Synchronous readdir also enforces MAX_DESIGN_JOB_FDS and yields across 64-op chunks.
+  const overFds = Array.from({ length: MAX_DESIGN_JOB_FDS + 1 }, (_, i) => String(i));
+  const overResult = await listeningSocketsByProcess(
+    [501],
+    fakeDeps({
+      platform: "linux",
+      readFile: async () => TCP_HEADER,
+      readdir: (folder) => (folder === "/proc/501/fd" ? overFds : []),
+      readlink: () => "pipe:[1]",
+    }),
+  );
+  assert.equal(overResult.ok, false);
+
+  const manyFds = Array.from({ length: 260 }, (_, i) => String(i));
+  let ticks = 0;
+  let running = true;
+  const tick = () => {
+    ticks += 1;
+    if (running) setImmediate(tick);
+  };
+  setImmediate(tick);
+  const yielded = await listeningSocketsByProcess(
+    [501],
+    fakeDeps({
+      platform: "linux",
+      readFile: async (file) =>
+        file.endsWith("tcp6") ? TCP_HEADER : [TCP_HEADER, row("0100007F:1435", "11")].join("\n"),
+      readdir: (folder) => (folder === "/proc/501/fd" ? manyFds : []),
+      readlink: (link) => (link === "/proc/501/fd/259" ? "socket:[11]" : "pipe:[1]"),
+    }),
+  );
+  running = false;
+  assert.deepEqual(yielded, {
+    ok: true,
+    byPid: new Map([[501, [{ address: "127.0.0.1", port: 5173 }]]]),
+  });
+  assert.ok(ticks >= 4, `expected chunked yields across 260 sync readlinks, saw ${ticks}`);
+});
+
+test("on Linux, wrapping defaultSocketReaderDeps with custom readdir/readlink always uses the injected seams", async () => {
+  let readdirCalls = 0;
+  let readlinkCalls = 0;
+  const base = defaultSocketReaderDeps();
+  const deps: SocketReaderDeps = {
+    ...base,
+    platform: "linux",
+    self: 900,
+    readFile: async (file) =>
+      file.endsWith("tcp6") ? TCP_HEADER : [TCP_HEADER, row("0100007F:1435", "11")].join("\n"),
+    readdir: (folder) => {
+      readdirCalls += 1;
+      return folder === "/proc/501/fd" ? ["0", "1"] : [];
+    },
+    readlink: (link) => {
+      readlinkCalls += 1;
+      if (link === "/proc/501/fd/0") return "socket:[11]";
+      if (link === "/proc/501/fd/1") return "socket:[888]";
+      return "/w/app";
+    },
+    processExists: () => true,
+  };
+  const sockets = await listeningSocketsByProcess([501], deps);
+  assert.deepEqual(sockets, {
+    ok: true,
+    byPid: new Map([[501, [{ address: "127.0.0.1", port: 5173 }]]]),
+  });
+  assert.ok(readdirCalls >= 2, "custom readdir must be invoked for self and target pid");
+  assert.equal(readlinkCalls, 2, "custom readlink must be invoked for target fds");
+
+  const folders = await processFolders([501], deps, { uid: 501, maxPids: MAX_SCAN_PIDS });
+  assert.deepEqual(folders, { ok: true, incomplete: false, byPid: new Map([[501, "/w/app"]]) });
+  assert.equal(readlinkCalls, 3, "custom readlink must be invoked for processFolders");
+});
+
+test("on Linux, processFolders yields in chunks, portHolders enforces MAX_SCAN_PIDS, and processEnvironmentMarks uses bounded concurrency with exact matching", async () => {
+  const overCap = Array.from({ length: MAX_SCAN_PIDS + 1 }, (_, index) => index + 10);
+  const envOverCap = await processEnvironmentMarks(overCap, "AIDEN_BACKGROUND_JOB=", linuxDeps());
+  assert.equal(envOverCap.ok, false);
+
+  const holdersOverCap = await portHolders(
+    5173,
+    501,
+    linuxDeps({
+      tcp: [TCP_HEADER, row("0100007F:1435", "11")].join("\n"),
+      exec: async () => ({
+        ok: true,
+        stdout: overCap.map((pid) => `${pid} 1 ${pid} 501`).join("\n"),
+        stderr: "",
+        exitCode: 0,
+      }),
+    }),
+  );
+  assert.equal(holdersOverCap.ok, false);
+
+  // Sync readlink (matching defaultSocketReaderDeps) + chunked yields + ESRCH/EACCES/strict handling in processFolders
+  const folderPids = Array.from({ length: 150 }, (_, index) => index + 10);
+  let folderTicks = 0;
+  let folderRunning = true;
+  const tickFolders = () => {
+    folderTicks += 1;
+    if (folderRunning) setImmediate(tickFolders);
+  };
+  setImmediate(tickFolders);
+  const chunkedFolders = await processFolders(
+    folderPids,
+    fakeDeps({
+      platform: "linux",
+      readlink: (link) => {
+        const pid = Number(link.split("/")[2]);
+        if (pid === 20) throw esrch();
+        if (pid === 30) throw denied();
+        return `/w/${pid}`;
+      },
+    }),
+    { uid: 501, maxPids: MAX_SCAN_PIDS, partial: true },
+  );
+  folderRunning = false;
+  assert.equal(chunkedFolders.ok, true);
+  if (chunkedFolders.ok) {
+    assert.equal(chunkedFolders.incomplete, true);
+    assert.equal(chunkedFolders.byPid.size, 148);
+    assert.deepEqual(
+      [...chunkedFolders.byPid.keys()],
+      folderPids.filter((pid) => pid !== 20 && pid !== 30),
+    );
+  }
+  assert.ok(folderTicks >= 2, `expected chunked yields across 150 folders, saw ${folderTicks}`);
+
+  // Unexpected error (EIO) still fails closed even with partial: true
+  const ioError = Object.assign(new Error("EIO"), { code: "EIO" });
+  const failedPartial = await processFolders(
+    [10, 11],
+    fakeDeps({
+      platform: "linux",
+      readlink: (link) => {
+        if (link === "/proc/11/cwd") throw ioError;
+        return "/w/10";
+      },
+    }),
+    { uid: 501, maxPids: MAX_SCAN_PIDS, partial: true },
+  );
+  assert.equal(failedPartial.ok, false);
+
+  // processEnvironmentMarks runs with bounded concurrency (<=32) and ignores partial substring matches
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const envPids = Array.from({ length: 80 }, (_, index) => index + 10);
+  const marks = await processEnvironmentMarks(
+    envPids,
+    "AIDEN_BACKGROUND_JOB=",
+    fakeDeps({
+      platform: "linux",
+      readFile: async (file) => {
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        await new Promise((resolve) => setImmediate(resolve));
+        inFlight -= 1;
+        const pid = Number(file.split("/")[2]);
+        if (pid === 10) return "FOO=AIDEN_BACKGROUND_JOB=job_1\0PATH=/bin\0";
+        if (pid === 11) return "PATH=/bin\0AIDEN_BACKGROUND_JOB=job_2\0";
+        if (pid === 12) throw esrch();
+        return "PATH=/bin\0";
+      },
+      processExists: (pid) => pid !== 12,
+    }),
+  );
+  assert.deepEqual(marks, {
+    ok: true,
+    marked: new Set([11]),
+    unreadable: new Set([12]),
+    gone: new Set([12]),
+    changed: new Set(),
+  });
+  assert.ok(maxInFlight > 1 && maxInFlight <= 32, `bounded concurrency observed: ${maxInFlight}`);
+});
+
+test(
+  "on Linux, scanning 10 processes with 400 open fds each yields to the event loop and reports exact listeners",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { spawn } = await import("node:child_process");
+    const count = 10;
+    const extraFds = 400;
+    const markerKey = "AIDEN_TEST_PROCFS_MARK";
+    const markerVal = `t_${process.pid}_${Date.now()}`;
+    const script = `
+      const fs = require("node:fs");
+      const net = require("node:net");
+      const fds = [];
+      for (let i = 0; i < ${extraFds}; i++) {
+        try { fds.push(fs.openSync("/dev/null", "r")); } catch { break; }
+      }
+      const server = net.createServer();
+      server.listen(0, "127.0.0.1", () => {
+        process.stdout.write(String(server.address().port) + "\\n");
+      });
+      setInterval(() => {}, 60000);
+    `;
+    const children: Array<ReturnType<typeof spawn>> = [];
+    const expectedPorts = new Map<number, number>();
+    try {
+      await Promise.all(
+        Array.from({ length: count }, (_, index) => {
+          const child = spawn(process.execPath, ["-e", script], {
+            stdio: ["ignore", "pipe", "ignore"],
+            env: index === 0 ? { ...process.env, [markerKey]: markerVal } : process.env,
+          });
+          children.push(child);
+          return new Promise<void>((resolve, reject) => {
+            child.stdout!.once("data", (chunk) => {
+              expectedPorts.set(child.pid!, Number(String(chunk).trim()));
+              resolve();
+            });
+            child.once("error", reject);
+            child.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+          });
+        }),
+      );
+      const pids = [...expectedPorts.keys()];
+
+      let defaultTicks = 0;
+      let defaultRunning = true;
+      const tickDefault = () => {
+        defaultTicks += 1;
+        if (defaultRunning) setImmediate(tickDefault);
+      };
+      setImmediate(tickDefault);
+      const byProc = await defaultListeningPortsByProcess(pids);
+      defaultRunning = false;
+      assert.ok(defaultTicks >= 20, `expected chunked event-loop yields, saw ${defaultTicks}`);
+      assert.equal(byProc.size, count);
+      for (const [pid, port] of expectedPorts) {
+        assert.deepEqual(byProc.get(pid), [port]);
+      }
+
+      let designTicks = 0;
+      let designRunning = true;
+      const tickDesign = () => {
+        designTicks += 1;
+        if (designRunning) setImmediate(tickDesign);
+      };
+      setImmediate(tickDesign);
+      const deps = defaultSocketReaderDeps();
+      const design = await listeningSocketsByProcess(pids, deps);
+      designRunning = false;
+      assert.ok(designTicks >= 20, `expected chunked event-loop yields, saw ${designTicks}`);
+      assert.equal(design.ok, true);
+      if (design.ok) {
+        for (const [pid, port] of expectedPorts) {
+          assert.deepEqual(design.byPid.get(pid), [{ address: "127.0.0.1", port }]);
+        }
+      }
+
+      const uid = process.getuid!();
+      const markedPid = children[0]!.pid!;
+      const firstPid = pids[0]!;
+      const firstPort = expectedPorts.get(firstPid)!;
+      const holders = await portHolders(firstPort, uid, deps);
+      assert.deepEqual(holders, { ok: true, pids: [firstPid] });
+
+      const folders = await processFolders(pids, deps, { uid, maxPids: MAX_SCAN_PIDS });
+      assert.equal(folders.ok, true);
+      if (folders.ok) {
+        assert.equal(folders.incomplete, false);
+        assert.equal(folders.byPid.size, count);
+      }
+
+      const envMarks = await processEnvironmentMarks(pids, `${markerKey}=`, deps);
+      assert.equal(envMarks.ok, true);
+      if (envMarks.ok) {
+        assert.deepEqual([...envMarks.marked], [markedPid]);
+        assert.equal(envMarks.unreadable.size, 0);
+      }
+
+      // A process that exits before scanning produces empty sockets (not an error) and partial-incomplete folders.
+      const exitedChild = children[count - 1]!;
+      const exitedPid = exitedChild.pid!;
+      exitedChild.kill("SIGKILL");
+      await new Promise<void>((resolve) => {
+        if (exitedChild.exitCode !== null || exitedChild.signalCode !== null) resolve();
+        else exitedChild.once("exit", () => resolve());
+      });
+      const exitedSockets = await listeningSocketsByProcess([exitedPid], deps);
+      assert.deepEqual(exitedSockets, { ok: true, byPid: new Map([[exitedPid, []]]) });
+      const exitedFolders = await processFolders([exitedPid], deps, {
+        uid,
+        maxPids: MAX_SCAN_PIDS,
+        partial: true,
+      });
+      assert.deepEqual(exitedFolders, { ok: true, incomplete: true, byPid: new Map() });
+    } finally {
+      for (const child of children) child.kill("SIGKILL");
+      await Promise.all(
+        children.map(
+          (child) =>
+            new Promise<void>((resolve) => {
+              if (child.exitCode !== null || child.signalCode !== null) resolve();
+              else child.once("exit", () => resolve());
+            }),
+        ),
+      );
+    }
+  },
+);

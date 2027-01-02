@@ -337,6 +337,128 @@ describe("findTurnCardMatches", () => {
     assert.equal(settledCards.length, 1);
     assert.deepEqual(settledCards[0]?.steeredUserMessages, [u2]);
   });
+
+  it("maintains exact live streaming find parity across monotonic growth, non-monotonic edits, and markdown boundary constructs", () => {
+    const prompt = userMsg("u-live-cache", "Explain the rollout");
+    const makeLiveCard = (
+      id: string,
+      liveContent: string,
+      extra?: {
+        liveTimeline?: ChatMessage["timeline"];
+        liveUiVisuals?: ChatMessage["uiVisuals"];
+      },
+    ) => {
+      const card = buildTurnCards([prompt], {
+        liveActive: true,
+        liveSearch: {
+          content: liveContent,
+          timeline: extra?.liveTimeline ?? null,
+          uiVisuals: extra?.liveUiVisuals,
+        },
+      })[0]!;
+      return { ...card, id };
+    };
+
+    const assertParity = (
+      streamCardId: string,
+      freshCardId: string,
+      liveContent: string,
+      queries: string[],
+      extra?: {
+        liveTimeline?: ChatMessage["timeline"];
+        liveUiVisuals?: ChatMessage["uiVisuals"];
+      },
+    ) => {
+      const cachedCard = makeLiveCard(streamCardId, liveContent, extra);
+      const freshCard = makeLiveCard(freshCardId, liveContent, extra);
+      for (const q of queries) {
+        assert.deepEqual(
+          findTurnCardMatches([cachedCard], q),
+          findTurnCardMatches([freshCard], q),
+          `parity mismatch for query "${q}"`,
+        );
+      }
+    };
+
+    const streamId = "turn:stream-parity";
+    let freshSeq = 0;
+    const nextFresh = () => `turn:fresh-parity-${++freshSeq}`;
+
+    // 1. Monotonic paragraph growth + unchanged repeat hit
+    const p1 = "First paragraph with **needle** and [Visible](https://hidden.example/needle).";
+    const p2 = "Second paragraph mentioning Needle again.";
+    const p3 = "```ts\nconst raw = '**needle**';\n```";
+    const p4 = "Fourth paragraph after closed code fence with needle.";
+    assertParity(streamId, nextFresh(), p1, ["needle", "hidden.example", "visible"]);
+    assertParity(streamId, nextFresh(), p1, ["needle", "hidden.example", "visible"]);
+    assertParity(streamId, nextFresh(), `${p1}\n\n${p2}`, ["needle", "hidden.example"]);
+    assertParity(streamId, nextFresh(), `${p1}\n\n${p2}\n\n${p3}`, ["needle", "**needle**"]);
+    assertParity(streamId, nextFresh(), `${p1}\n\n${p2}\n\n${p3}\n\n${p4}`, [
+      "needle",
+      "**needle**",
+    ]);
+
+    // 2. Unclosed code fence spanning paragraphs, then closing
+    const unclosedFence = `${p1}\n\n\`\`\`md\nstill **needle** inside\n\nsecond line inside fence`;
+    assertParity(streamId, nextFresh(), unclosedFence, ["**needle**", "needle"]);
+    const closedFence = `${unclosedFence}\n\`\`\`\n\nAfter fence **needle** bold.`;
+    assertParity(streamId, nextFresh(), closedFence, ["**needle**", "needle"]);
+
+    // 3. HTML comment spanning multiple paragraphs
+    const unclosedComment = `${p1}\n\n<!-- hidden-comment needle\n\nstill hidden needle`;
+    assertParity(streamId, nextFresh(), unclosedComment, ["hidden-comment", "needle"]);
+    const closedComment = `${unclosedComment} -->\n\nVisible after comment needle.`;
+    assertParity(streamId, nextFresh(), closedComment, ["hidden-comment", "needle"]);
+
+    // 4. Reference link definition at paragraph boundary
+    const withRefDef = `${p1}\n\nSee [Doc Label][ref-1].\n\n[ref-1]: https://secret-ref.example/needle`;
+    assertParity(streamId, nextFresh(), withRefDef, ["Doc Label", "secret-ref.example", "needle"]);
+
+    // 5. Non-monotonic edit (earlier paragraph mutated/shortened)
+    const edited = "Rewritten first paragraph without match.\n\nSecond paragraph has needle.";
+    assertParity(streamId, nextFresh(), edited, ["needle", "visible"]);
+
+    // 6. Live timeline change (suppressing pre-tool narration)
+    const narration = "Let me check needle first.";
+    const withTimeline = `${narration}\n\nFinal answer with needle.`;
+    const timeline: NonNullable<ChatMessage["timeline"]> = {
+      version: 3,
+      generationId: "gen-live-cache",
+      status: "running",
+      startedAt: 1,
+      steps: [
+        {
+          id: "step-1",
+          order: 0,
+          kind: "tool",
+          toolCallId: "tc-1",
+          toolName: "read",
+          label: "Read",
+          status: "completed",
+          startedAt: 1,
+          updatedAt: 2,
+          finishedAt: 2,
+          contentOffset: narration.length,
+        },
+      ],
+    };
+    assertParity(streamId, nextFresh(), withTimeline, ["needle"], { liveTimeline: timeline });
+
+    // 7. Live visual title update while liveContent stays identical
+    assertParity(streamId, nextFresh(), edited, ["needle", "Visual Title"], {
+      liveUiVisuals: [
+        {
+          version: 1,
+          kind: "ui",
+          catalogVersion: 1,
+          id: "vis-live",
+          title: "Visual Title needle",
+          tree: { k: "root", t: "Stack" },
+          fallbackText: "Visual Title needle",
+        },
+      ],
+    });
+  });
 });
 
 describe("decideWheelTurnStep", () => {

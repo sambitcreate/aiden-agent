@@ -262,6 +262,9 @@ export const BOT_SESSION_COALESCE_WINDOW_MS = BOT_LIVE_DEFAULT_COALESCE_WINDOW_M
 /** Bounded SSE replay journal limits for `Last-Event-ID` reconnects (revision 73). */
 export const BOT_SESSION_REPLAY_MAX_FRAMES = 128;
 export const BOT_SESSION_REPLAY_MAX_BYTES = 512 * 1_024;
+/** Bounded LRU limits for decoded shared-image bytes cached per projector. */
+const MAX_SHARED_IMAGE_BYTES_CACHE_BYTES = 16 * 1_024 * 1_024;
+const MAX_SHARED_IMAGE_BYTES_CACHE_ENTRIES = 32;
 const PROJECTOR_IDLE_MS = 60_000;
 /** Pause before a failed queued-input classification is tried again (the desktop's throttle). */
 const CLASSIFY_RETRY_MS = 1_000;
@@ -1368,6 +1371,7 @@ class BotLiveProjector {
     string,
     { bytes: Buffer; mimeType: AidenRemoteBotSharedImageMimeType } | null
   >();
+  private sharedImageBytesCacheBytes = 0;
   private readonly coalescer: BotLiveEventCoalescer<
     string | undefined,
     AidenRemoteBotSessionActivity | null
@@ -2052,9 +2056,40 @@ class BotLiveProjector {
     );
     this.sharedImagesEntriesRef = entries;
     this.sharedImagesByWireId = projected.sharedImages;
-    this.sharedImageBytesCache.clear();
+    this.clearSharedImageBytesCache();
     const resolved = await this.resolveEntries(projected.entries);
     return { entries: resolved, unchanged: false };
+  }
+
+  private clearSharedImageBytesCache(): void {
+    this.sharedImageBytesCache.clear();
+    this.sharedImageBytesCacheBytes = 0;
+  }
+
+  private cacheSharedImageBytes(
+    entryId: string,
+    value: { bytes: Buffer; mimeType: AidenRemoteBotSharedImageMimeType } | null,
+  ): void {
+    const entryBytes = value ? value.bytes.byteLength : 0;
+    if (entryBytes > MAX_SHARED_IMAGE_BYTES_CACHE_BYTES) return;
+    const existing = this.sharedImageBytesCache.get(entryId);
+    if (existing !== undefined) {
+      this.sharedImageBytesCache.delete(entryId);
+      if (existing) this.sharedImageBytesCacheBytes -= existing.bytes.byteLength;
+    }
+    while (
+      this.sharedImageBytesCache.size >= MAX_SHARED_IMAGE_BYTES_CACHE_ENTRIES ||
+      (this.sharedImageBytesCache.size > 0 &&
+        this.sharedImageBytesCacheBytes + entryBytes > MAX_SHARED_IMAGE_BYTES_CACHE_BYTES)
+    ) {
+      const oldest = this.sharedImageBytesCache.entries().next();
+      if (oldest.done) break;
+      const [oldestKey, oldestValue] = oldest.value;
+      this.sharedImageBytesCache.delete(oldestKey);
+      if (oldestValue) this.sharedImageBytesCacheBytes -= oldestValue.bytes.byteLength;
+    }
+    this.sharedImageBytesCache.set(entryId, value);
+    this.sharedImageBytesCacheBytes += entryBytes;
   }
 
   /**
@@ -2073,32 +2108,36 @@ class BotLiveProjector {
       }
       this.sharedImagesEntriesRef = this.view.entries;
       this.sharedImagesByWireId = nextImages;
-      this.sharedImageBytesCache.clear();
+      this.clearSharedImageBytesCache();
     }
     if (this.sharedImageBytesCache.has(entryId)) {
-      return this.sharedImageBytesCache.get(entryId) ?? null;
+      const cached = this.sharedImageBytesCache.get(entryId) ?? null;
+      // Refresh LRU recency on hit without altering total cached byte count.
+      this.sharedImageBytesCache.delete(entryId);
+      this.sharedImageBytesCache.set(entryId, cached);
+      return cached;
     }
     const entry = this.sharedImagesByWireId.get(entryId);
     if (!entry) {
-      this.sharedImageBytesCache.set(entryId, null);
+      // Missing ids are already an O(1) map miss; never populate the cache with them.
       return null;
     }
     const wire = sharedImageWireOf(entry);
     if (!wire) {
-      this.sharedImageBytesCache.set(entryId, null);
+      this.cacheSharedImageBytes(entryId, null);
       return null;
     }
     const bytes = Buffer.from(entry.data, "base64");
     if (bytes.length !== entry.size || bytes.length > AIDEN_REMOTE_BOT_SHARED_IMAGE_MAX_BYTES) {
-      this.sharedImageBytesCache.set(entryId, null);
+      this.cacheSharedImageBytes(entryId, null);
       return null;
     }
     if (!imageBytesMatchMime(bytes, wire.mimeType)) {
-      this.sharedImageBytesCache.set(entryId, null);
+      this.cacheSharedImageBytes(entryId, null);
       return null;
     }
     const result = { bytes, mimeType: wire.mimeType };
-    this.sharedImageBytesCache.set(entryId, result);
+    this.cacheSharedImageBytes(entryId, result);
     return result;
   }
 
@@ -2300,6 +2339,7 @@ class BotLiveProjector {
     this.classifier?.close();
     this.frame({ type: "closed", payload: {} });
     this.clearJournal();
+    this.clearSharedImageBytesCache();
     this.lastAudienceByDevice.clear();
     this.onClosed();
     await this.stopWatch?.().catch(() => undefined);

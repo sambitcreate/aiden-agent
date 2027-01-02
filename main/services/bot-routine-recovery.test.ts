@@ -471,10 +471,11 @@ test("a success resolves the routine's open cards", async () => {
 test("a one-time routine's temporary failure still retries while disabled", async (t) => {
   const h = harness();
   t.after(() => h.scheduler.stop());
+  const futureDate = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
   const routine = await h.routines.create({
     botId: "bot-1",
     name: "Reminder",
-    schedule: { kind: "once", date: "2027-01-02", time: "09:00" },
+    schedule: { kind: "once", date: futureDate, time: "09:00" },
     prompt: "Remind me.",
   });
   h.replies.push(TIMEOUT);

@@ -78,6 +78,7 @@ import {
   type ChatRunInputGenerationRef,
 } from "./chat-run-input-admission.js";
 import { createRunInputContexts, createWorkspaceChatHooks } from "./workspace-chat-hooks.js";
+import { createPromptCacheTelemetry, withPromptCacheTelemetry } from "./pi-cache-telemetry.js";
 import type { HookDispatcher } from "./hooks/hook-types.js";
 import type { Chat, ChatMessage } from "./types.js";
 
@@ -5938,4 +5939,525 @@ test("successful stop continuations do not consume the provider retry budget", a
   assert.equal(messageText(outcome.finalMessage), "Final answer");
   assert.equal(core.state.callCount, 10);
   assert.deepEqual(retries, [[2, 6]], "the late transient failure is still retried");
+});
+
+test("transformContext preserves host message references for prompt-cache WeakMap reuse with and without extensions", async () => {
+  for (const withExtensions of [false, true]) {
+    const core = createFauxCore({
+      provider: `aiden-weakmap-reuse-${withExtensions ? "ext" : "host"}-${Math.random().toString(36).slice(2)}`,
+    });
+    const model = core.getModel();
+    const readTool: AgentTool = {
+      name: "read_file",
+      label: "Read file",
+      description: "Read a file",
+      parameters: Type.Object({ path: Type.String() }),
+      execute: async (_id, args) => ({
+        content: [{ type: "text", text: `contents of ${(args as { path: string }).path}` }],
+        details: { lines: [{ line: 1, text: "line 1" }] },
+      }),
+    };
+    const history: AgentMessage[] = [];
+    let ts = 1_700_000_000_000;
+    for (let i = 0; i < 20; i += 1) {
+      history.push(
+        { role: "user", content: `Inspect module ${i}`, timestamp: ts++ },
+        fauxAssistantMessage(`Checked module ${i}`, { timestamp: ts++ }),
+      );
+    }
+    const steps = 6;
+    core.setResponses([
+      ...Array.from({ length: steps - 1 }, (_, index) =>
+        fauxAssistantMessage([fauxToolCall(readTool.name, { path: `src/file_${index}.ts` })], {
+          stopReason: "toolUse",
+        }),
+      ),
+      fauxAssistantMessage("All steps done."),
+    ]);
+
+    const firstStepRefs = new Set<object>();
+    let stepIndex = 0;
+    let checked = 0;
+    let reused = 0;
+    const telemetry = createPromptCacheTelemetry();
+    const streamWithReuseCheck = withPromptCacheTelemetry(
+      (reqModel, context, streamOptions) => {
+        if (stepIndex === 0) {
+          for (const msg of context.messages) firstStepRefs.add(msg);
+        } else {
+          for (let i = 0; i < Math.min(context.messages.length, firstStepRefs.size); i += 1) {
+            checked += 1;
+            if (firstStepRefs.has(context.messages[i]!)) reused += 1;
+          }
+        }
+        stepIndex += 1;
+        return core.streamSimple(reqModel, context, streamOptions);
+      },
+      { telemetry, chatKey: `reuse-${withExtensions}` },
+    );
+
+    const extensions: PiAgentRuntimeExtension[] = withExtensions
+      ? [
+          {
+            id: "aiden.hooks",
+            transformContext: async (messages) => [...messages],
+            finishTurn: () => undefined,
+          },
+          {
+            id: "aiden.mcp-apps",
+            afterToolCall: async (ctx) => {
+              void (ctx.result?.details as Record<string, unknown> | undefined)?.mcpAppCapture;
+              return undefined;
+            },
+          },
+        ]
+      : [
+          {
+            id: "aiden.mcp-apps",
+            afterToolCall: async (ctx) => {
+              void (ctx.result?.details as Record<string, unknown> | undefined)?.mcpAppCapture;
+              return undefined;
+            },
+          },
+        ];
+
+    const harness = new PiAgentRuntimeHarness({
+      convertToLlm,
+      streamFn: streamWithReuseCheck,
+      extensions,
+      transformContext: createGenerationContextTransform({
+        contextWindow: 200_000,
+        systemPrompt: "Base prompt",
+        tools: [readTool],
+        providerId: model.provider,
+        modelId: model.id,
+        supportsImages: true,
+      }),
+      initialState: {
+        systemPrompt: "Base prompt",
+        thinkingLevel: "off",
+        tools: [readTool],
+        messages: history,
+        model,
+      },
+    });
+
+    await harness.prompt("Run multi-step check");
+    assert.equal(stepIndex, steps);
+    assert.ok(checked > 0);
+    assert.equal(
+      reused,
+      checked,
+      `expected 100% unchanged message reference reuse (withExtensions=${withExtensions})`,
+    );
+  }
+});
+
+test("transformContext, afterToolCall, and finishTurn enforce deep immutability and isolate late mutations across chained extensions", async () => {
+  const hostHistoryMessage: AgentMessage = {
+    role: "user",
+    content: [{ type: "text", text: "immutable-prefix" }],
+    timestamp: 100,
+  };
+  const nestedDetailsLines = [{ line: 1, text: "original-line" }];
+  const toolResultContent = [{ type: "text" as const, text: "original-tool-text" }];
+  let ext1LateMessage: AgentMessage | undefined;
+  let ext1LatePatch: AfterToolCallResult | undefined;
+  let providerSawInjectedText = "";
+  let ext2SawUpdatedAfterToolText = "";
+  let ext2SawOriginalAfterToolSnapshot = false;
+  const rejectedMutations: string[] = [];
+
+  const expectRejected = (label: string, fn: () => void) => {
+    let threw = false;
+    try {
+      fn();
+    } catch {
+      threw = true;
+    }
+    if (threw) rejectedMutations.push(label);
+  };
+
+  const inspectTool: AgentTool = {
+    name: "inspect_nested",
+    label: "Inspect",
+    description: "Returns nested result content and details.",
+    parameters: Type.Object({ target: Type.String() }),
+    execute: async () => ({
+      content: toolResultContent,
+      details: {
+        ok: true,
+        lines: nestedDetailsLines,
+      },
+    }),
+  };
+
+  const core = createFauxCore({
+    provider: `aiden-deep-isolation-${Math.random().toString(36).slice(2)}`,
+  });
+  core.setResponses([
+    fauxAssistantMessage([fauxToolCall(inspectTool.name, { target: "file.ts" })], {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage("done"),
+  ]);
+
+  let requestCount = 0;
+  const harness = new PiAgentRuntimeHarness({
+    convertToLlm,
+    streamFn: (reqModel, context, streamOptions) => {
+      requestCount += 1;
+      // Mutate ext1's previously returned message object after transformContext resolved.
+      if (ext1LateMessage && ext1LateMessage.role === "user") {
+        (ext1LateMessage.content as Array<{ type: "text"; text: string }>)[0]!.text =
+          "LATE_EXT1_MUTATION";
+      }
+      if (requestCount === 1) {
+        const injected = context.messages.find(
+          (msg) =>
+            msg.role === "user" &&
+            Array.isArray(msg.content) &&
+            msg.content[0]?.type === "text" &&
+            msg.content[0].text.startsWith("ext1-"),
+        );
+        providerSawInjectedText =
+          injected?.role === "user" &&
+          Array.isArray(injected.content) &&
+          injected.content[0]?.type === "text"
+            ? injected.content[0].text
+            : "";
+      }
+      return core.streamSimple(reqModel, context, streamOptions);
+    },
+    initialState: {
+      systemPrompt: "Base prompt",
+      thinkingLevel: "off",
+      tools: [inspectTool],
+      messages: [hostHistoryMessage],
+      model: core.getModel(),
+    },
+    extensions: [
+      {
+        id: "ext-first",
+        transformContext: async (messages) => {
+          assert.equal(Object.isFrozen(messages), true);
+          const userMsg = messages.find((message) => message.role === "user");
+          assert.ok(userMsg && userMsg.role === "user");
+          assert.equal(Object.isFrozen(userMsg), true);
+          expectRejected("transform.array.push", () => {
+            (messages as AgentMessage[]).push({ role: "user", content: "tamper", timestamp: 9 });
+          });
+          expectRejected("transform.msg.content", () => {
+            userMsg.content = "tamper";
+          });
+          expectRejected("transform.nested.text", () => {
+            assert.ok(Array.isArray(userMsg.content));
+            const part = userMsg.content[0];
+            assert.ok(part && part.type === "text");
+            part.text = "tamper";
+          });
+          // Inject a mutable message to verify host clones extension-created entries.
+          ext1LateMessage = {
+            role: "user",
+            content: [{ type: "text", text: "ext1-clean" }],
+            timestamp: 150,
+          };
+          return [...messages, ext1LateMessage];
+        },
+        afterToolCall: async (ctx) => {
+          // Only probe a missing key on details (like mcp-apps) without mutating or reading lines.
+          assert.equal(Object.isFrozen(ctx), true);
+          assert.equal(Object.isFrozen(ctx.result), true);
+          assert.equal(Object.isFrozen(ctx.result.details), true);
+          const details = ctx.result.details as Record<string, unknown>;
+          assert.equal(details.mcpAppCapture, undefined);
+          // Mutate attempts on top-level and nested properties must all fail.
+          expectRejected("after.result.content.assign", () => {
+            ctx.result.content = [];
+          });
+          expectRejected("after.result.content.nested", () => {
+            const part = ctx.result.content[0];
+            if (part?.type === "text") part.text = "tamper";
+          });
+          expectRejected("after.result.details.nested", () => {
+            const lines = (ctx.result.details as { lines: Array<{ text: string }> }).lines;
+            assert.equal(Object.isFrozen(lines), true);
+            assert.equal(Object.isFrozen(lines[0]), true);
+            lines[0]!.text = "tamper";
+          });
+          expectRejected("after.toolCall.name", () => {
+            ctx.toolCall.name = "tamper";
+          });
+          expectRejected("after.args.target", () => {
+            (ctx.args as { target: string }).target = "tamper";
+          });
+          ext1LatePatch = {
+            content: [{ type: "text", text: "patched-by-ext1" }],
+            details: { ok: true, patched: true },
+          };
+          return ext1LatePatch;
+        },
+        finishTurn: (turn) => {
+          assert.equal(Object.isFrozen(turn), true);
+          assert.equal(Object.isFrozen(turn.message), true);
+          assert.equal(Object.isFrozen(turn.toolResults), true);
+          expectRejected("finishTurn.message.content", () => {
+            (turn.message as { content: unknown }).content = [];
+          });
+          if (turn.toolResults.length > 0) {
+            expectRejected("finishTurn.toolResults.push", () => {
+              (turn.toolResults as unknown[]).push({});
+            });
+            expectRejected("finishTurn.toolResults.nested", () => {
+              const part = turn.toolResults[0]?.content[0];
+              if (part?.type === "text") part.text = "tamper";
+            });
+          }
+          return undefined;
+        },
+      },
+      {
+        id: "ext-second",
+        transformContext: async (messages) => {
+          // Prefix message remains frozen and uncorrupted; injected message is also frozen.
+          assert.equal(Object.isFrozen(messages[0]), true);
+          const injected = messages[messages.length - 1];
+          assert.equal(Object.isFrozen(injected), true);
+          return messages;
+        },
+        afterToolCall: async (ctx) => {
+          // Late mutation of ext1's patch object after ext1 returned must not leak here.
+          if (ext1LatePatch?.content?.[0]?.type === "text") {
+            ext1LatePatch.content[0].text = "LATE_PATCH_MUTATION";
+          }
+          ext2SawOriginalAfterToolSnapshot = Object.isFrozen(ctx.result);
+          ext2SawUpdatedAfterToolText =
+            ctx.result.content[0]?.type === "text" ? ctx.result.content[0].text : "";
+          return undefined;
+        },
+      },
+    ],
+  });
+
+  await harness.prompt("check isolation");
+  assert.equal(providerSawInjectedText, "ext1-clean");
+  assert.equal(ext2SawOriginalAfterToolSnapshot, true);
+  assert.equal(ext2SawUpdatedAfterToolText, "patched-by-ext1");
+  assert.equal(
+    hostHistoryMessage.role === "user" &&
+      Array.isArray(hostHistoryMessage.content) &&
+      hostHistoryMessage.content[0]?.type === "text"
+      ? hostHistoryMessage.content[0].text
+      : undefined,
+    "immutable-prefix",
+  );
+  assert.equal(toolResultContent[0]?.text, "original-tool-text");
+  assert.equal(nestedDetailsLines[0]?.text, "original-line");
+  for (const label of [
+    "transform.array.push",
+    "transform.msg.content",
+    "transform.nested.text",
+    "after.result.content.assign",
+    "after.result.content.nested",
+    "after.result.details.nested",
+    "after.toolCall.name",
+    "after.args.target",
+    "finishTurn.message.content",
+    "finishTurn.toolResults.push",
+    "finishTurn.toolResults.nested",
+  ]) {
+    assert.ok(rejectedMutations.includes(label), `expected mutation rejected: ${label}`);
+  }
+
+  // Invalid message lists or entries returned from transformContext must fail closed.
+  for (const badReturn of [null, [null], [{ content: "missing role" }]]) {
+    const faults: PiHarnessFault[] = [];
+    const invalid = testHarness([fauxAssistantMessage("must not run")], {
+      extensions: [
+        {
+          id: "invalid-context-ext",
+          transformContext: async () => badReturn as unknown as AgentMessage[],
+        },
+      ],
+      onFault: (fault) => faults.push(fault),
+    });
+    await assert.rejects(
+      invalid.harness.prompt("reject invalid"),
+      (error: unknown) => error instanceof PiAgentRuntimeHostError,
+    );
+    assert.equal(invalid.core.state.callCount, 0);
+    assert.equal(faults[0]?.source, "extension_context");
+  }
+});
+
+test("bad conditions: 150-turn multi-MB image history, 500KB tool outputs, active hooks, and mid-turn abort preserve cache reuse and state integrity", async () => {
+  const core = createFauxCore({
+    provider: `aiden-bad-conditions-${Math.random().toString(36).slice(2)}`,
+    models: [
+      {
+        id: "large-context-vision",
+        input: ["text", "image"],
+        contextWindow: 1_000_000,
+        maxTokens: 16_384,
+      },
+    ],
+  });
+  const model = core.getModel();
+  const fakeScreenshot = "B".repeat(250_000);
+  const largeToolText = "Z".repeat(500_000);
+  const history: AgentMessage[] = [];
+  let ts = 1_700_000_000_000;
+  for (let i = 0; i < 150; i += 1) {
+    history.push(
+      {
+        role: "user",
+        content:
+          i < 10
+            ? [
+                { type: "text", text: `Turn ${i} with screenshot` },
+                { type: "image", data: fakeScreenshot, mimeType: "image/png" },
+              ]
+            : `Turn ${i} prompt`,
+        timestamp: ts++,
+      },
+      fauxAssistantMessage(`Turn ${i} reply`, { timestamp: ts++ }),
+    );
+  }
+
+  let toolExecutions = 0;
+  const bigReadTool: AgentTool = {
+    name: "read_large_file",
+    label: "Read large file",
+    description: "Returns a 500KB output with nested details.",
+    parameters: Type.Object({ idx: Type.Number() }),
+    execute: async () => {
+      toolExecutions += 1;
+      return {
+        content: [{ type: "text", text: largeToolText }],
+        details: {
+          lines: Array.from({ length: 100 }, (_, i) => ({ line: i, text: `line ${i}` })),
+        },
+      };
+    },
+  };
+
+  core.setResponses([
+    fauxAssistantMessage([fauxToolCall(bigReadTool.name, { idx: 0 })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall(bigReadTool.name, { idx: 1 })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall(bigReadTool.name, { idx: 2 })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Completed large loop."),
+  ]);
+
+  const firstRefs = new Set<object>();
+  let step = 0;
+  let checked = 0;
+  let reused = 0;
+  const telemetry = createPromptCacheTelemetry();
+  const streamFn = withPromptCacheTelemetry(
+    (reqModel, context, streamOptions) => {
+      if (step === 0) {
+        for (const msg of context.messages) firstRefs.add(msg);
+      } else {
+        for (let i = 0; i < Math.min(context.messages.length, firstRefs.size); i += 1) {
+          checked += 1;
+          if (firstRefs.has(context.messages[i]!)) reused += 1;
+        }
+      }
+      step += 1;
+      return core.streamSimple(reqModel, context, streamOptions);
+    },
+    { telemetry, chatKey: "bad-conditions-chat" },
+  );
+
+  const harness = new PiAgentRuntimeHarness({
+    convertToLlm,
+    streamFn,
+    extensions: [
+      {
+        id: "aiden.hooks",
+        transformContext: async (messages) => [...messages],
+        finishTurn: () => undefined,
+      },
+      {
+        id: "aiden.mcp-apps",
+        afterToolCall: async (ctx) => {
+          void (ctx.result?.details as Record<string, unknown> | undefined)?.mcpAppCapture;
+          return undefined;
+        },
+      },
+    ],
+    transformContext: createGenerationContextTransform({
+      contextWindow: 1_000_000,
+      systemPrompt: "Base prompt",
+      tools: [bigReadTool],
+      providerId: model.provider,
+      modelId: model.id,
+      supportsImages: true,
+    }),
+    initialState: {
+      systemPrompt: "Base prompt",
+      thinkingLevel: "off",
+      tools: [bigReadTool],
+      messages: history,
+      model,
+    },
+  });
+
+  await harness.prompt("Process 150-turn history with large tool results");
+  assert.equal(toolExecutions, 3);
+  const reuseRatio = checked > 0 ? reused / checked : 0;
+  assert.ok(
+    reuseRatio >= 0.95,
+    `expected >=95% unchanged message ref reuse on 150-turn multi-MB history, got ${(reuseRatio * 100).toFixed(1)}% (${reused}/${checked})`,
+  );
+
+  // Verify mid-turn abort under the same active extensions leaves state clean and fails/aborts cleanly.
+  core.setResponses([
+    fauxAssistantMessage([fauxToolCall(bigReadTool.name, { idx: 99 })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("should not run after abort"),
+  ]);
+  const abortingHarness = new PiAgentRuntimeHarness({
+    convertToLlm,
+    streamFn: core.streamSimple,
+    extensions: [
+      {
+        id: "aiden.hooks",
+        transformContext: async (messages) => [...messages],
+        finishTurn: () => undefined,
+      },
+      {
+        id: "aiden.mcp-apps",
+        afterToolCall: async (ctx) => {
+          void (ctx.result?.details as Record<string, unknown> | undefined)?.mcpAppCapture;
+          abortingHarness.abort();
+          return undefined;
+        },
+      },
+    ],
+    transformContext: createGenerationContextTransform({
+      contextWindow: 1_000_000,
+      systemPrompt: "Base prompt",
+      tools: [bigReadTool],
+      providerId: model.provider,
+      modelId: model.id,
+      supportsImages: true,
+    }),
+    initialState: {
+      systemPrompt: "Base prompt",
+      thinkingLevel: "off",
+      tools: [bigReadTool],
+      messages: history.slice(0, 10),
+      model,
+    },
+  });
+
+  await abortingHarness.prompt("Abort after first tool call").catch(() => undefined);
+  assert.equal(
+    abortingHarness.state.messages.some(
+      (msg) => msg.role === "assistant" && messageText(msg) === "should not run after abort",
+    ),
+    false,
+  );
+  await harness.dispose();
+  await abortingHarness.dispose();
 });

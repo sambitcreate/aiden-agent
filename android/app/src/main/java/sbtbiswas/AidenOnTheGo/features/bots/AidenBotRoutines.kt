@@ -358,6 +358,7 @@ private fun AidenBotRoutineEditorDialog(
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var confirmingDelete by remember(routine?.id) { mutableStateOf(false) }
     // A retried Add of the same routine reuses its key, so it never makes two; a changed
     // routine is a new request with a new key.
     val createKeys = remember { AidenBotActionKeys() }
@@ -441,23 +442,7 @@ private fun AidenBotRoutineEditorDialog(
                         text = stringResource(R.string.bot_routine_delete),
                         destructive = true,
                         enabled = !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                try {
-                                    client.deleteBotRoutine(botId, routine.id, routine.revision)
-                                    onDeleted(routine.id)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    val failure = aidenBotRoutineWriteFailure(e, resources.getString(R.string.bot_routine_delete_failed))
-                                    error = failure.message
-                                    if (failure.reload) onStale()
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        }
+                        onClick = { confirmingDelete = true }
                     )
                 }
                 error?.let { Text(it, color = aidenBotErrorTextColor(), style = MaterialTheme.typography.bodySmall) }
@@ -506,6 +491,42 @@ private fun AidenBotRoutineEditorDialog(
         shape = AidenShape.Dialog,
         containerColor = palette.raised
     )
+
+    if (confirmingDelete && routine != null) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) confirmingDelete = false },
+            title = { Text(stringResource(R.string.bot_routine_delete_confirm_title, routine.name)) },
+            text = { Text(stringResource(R.string.bot_routine_delete_confirm_body)) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.bot_routine_delete),
+                    destructive = true,
+                    enabled = !busy,
+                    onClick = {
+                        confirmingDelete = false
+                        busy = true
+                        scope.launch {
+                            try {
+                                client.deleteBotRoutine(botId, routine.id, routine.revision)
+                                onDeleted(routine.id)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                val failure = aidenBotRoutineWriteFailure(e, resources.getString(R.string.bot_routine_delete_failed))
+                                error = failure.message
+                                if (failure.reload) onStale()
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                )
+            },
+            dismissButton = { AidenDialogDismissButton(onClick = { if (!busy) confirmingDelete = false }) },
+            shape = AidenShape.Dialog,
+            containerColor = palette.raised
+        )
+    }
 }
 
 @Composable

@@ -167,6 +167,7 @@ export function WebPageSettingsView({
                 </>
               }
               orientation="vertical"
+              error={!draftValid ? "An account ID is 32 letters and digits (0–9, a–f)." : undefined}
             >
               <form
                 className="grid gap-2 @[540px]:grid-flow-col @[540px]:grid-cols-[minmax(0,1fr)]"
@@ -185,7 +186,6 @@ export function WebPageSettingsView({
                   spellCheck={false}
                   maxLength={64}
                   aria-label={model.accountIdLabel}
-                  aria-invalid={!draftValid || undefined}
                   disabled={busy}
                   className="w-full font-mono"
                 />
@@ -208,11 +208,6 @@ export function WebPageSettingsView({
                   </Button>
                 )}
               </form>
-              {!draftValid ? (
-                <Text as="p" variant="small" color="red">
-                  An account ID is 32 letters and digits (0–9, a–f).
-                </Text>
-              ) : null}
             </Field>
 
             <div className="relative after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator">

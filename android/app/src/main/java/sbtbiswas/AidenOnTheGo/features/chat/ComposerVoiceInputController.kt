@@ -14,7 +14,6 @@ import android.speech.SpeechRecognizer
 import android.util.Base64
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +21,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputMode
@@ -57,14 +61,105 @@ internal class ComposerVoiceSessionFence {
     fun accepts(session: Long): Boolean = generation.get() == session
 }
 
+/**
+ * Tells a tap from a hold on the composer's mic button and recognizes slide-to-cancel.
+ * A press that lasts past [HOLD_DELAY_MS] begins a hold; releasing ends it, and dragging
+ * past the cancel threshold discards it. Pure state transitions so JVM tests can pin them.
+ */
+class AidenHoldToTalkTracker {
+    enum class Event { TAP, HOLD_BEGAN, HOLD_ENDED, SLIDE_TO_CANCEL }
+
+    var isPressed: Boolean = false
+        private set
+    var isHolding: Boolean = false
+        private set
+    private var didCancel = false
+
+    fun press() {
+        isPressed = true
+        isHolding = false
+        didCancel = false
+    }
+
+    fun holdTimerFired(): Event? {
+        if (!isPressed || isHolding || didCancel) return null
+        isHolding = true
+        return Event.HOLD_BEGAN
+    }
+
+    /** The finger left the button or moved past touch slop before a hold began. */
+    fun cancelBeforeHold(): Boolean {
+        if (!isPressed || isHolding || didCancel) return false
+        didCancel = true
+        return true
+    }
+
+    /** The finger moved past the slide-to-cancel threshold while pressed. */
+    fun slideCancelled(): Event? {
+        if (!isPressed || didCancel) return null
+        didCancel = true
+        val wasHolding = isHolding
+        isHolding = false
+        return if (wasHolding) Event.SLIDE_TO_CANCEL else null
+    }
+
+    /** The finger lifted: a short press is a tap, a held press ends its hold, a cancel does nothing. */
+    fun release(): Event? {
+        if (!isPressed) return null
+        isPressed = false
+        val cancelled = didCancel
+        didCancel = false
+        if (cancelled) {
+            isHolding = false
+            return null
+        }
+        if (isHolding) {
+            isHolding = false
+            return Event.HOLD_ENDED
+        }
+        return Event.TAP
+    }
+
+    fun reset() {
+        isPressed = false
+        isHolding = false
+        didCancel = false
+    }
+
+    companion object {
+        const val HOLD_DELAY_MS = 300L
+    }
+}
+
+/** The state-dependent action when a hold-to-talk press ends. */
+internal enum class ComposerVoiceHoldEndAction { NONE, STOP, PENDING_END }
+
+internal fun composerVoiceHoldEndAction(
+    state: ComposerVoiceInputState,
+    hasRecognizer: Boolean
+): ComposerVoiceHoldEndAction = when (state) {
+    ComposerVoiceInputState.LISTENING -> ComposerVoiceHoldEndAction.STOP
+    ComposerVoiceInputState.PREPARING ->
+        if (hasRecognizer) ComposerVoiceHoldEndAction.STOP else ComposerVoiceHoldEndAction.PENDING_END
+    ComposerVoiceInputState.TRANSCRIBING,
+    ComposerVoiceInputState.IDLE -> ComposerVoiceHoldEndAction.NONE
+}
+
 @Stable
 class ComposerVoiceInputController(private val context: Context) {
     var state by mutableStateOf(ComposerVoiceInputState.IDLE)
         private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
-    var rms by mutableFloatStateOf(0f)
-        private set
+
+    private val meter = ComposerVoiceMeter()
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+    private val _levelHistory = MutableStateFlow<List<Float>>(emptyList())
+    val levelHistory: StateFlow<List<Float>> = _levelHistory.asStateFlow()
+
+    /** Compatibility read of the live normalized level. */
+    val rms: Float get() = meter.snapshot.value.level
 
     val isListening: Boolean get() = state == ComposerVoiceInputState.LISTENING
     val isBusy: Boolean get() = state != ComposerVoiceInputState.IDLE
@@ -75,6 +170,10 @@ class ComposerVoiceInputController(private val context: Context) {
     private var preparationJob: Job? = null
     private var recordingJob: Job? = null
     private var transcriptionJob: Job? = null
+    private var meterJob: Job? = null
+    private var holdIsDown = false
+    private var pendingHoldEnd = false
+    private var destroyed = false
     private val sessionFence = ComposerVoiceSessionFence()
     private var nativeStopRequestedSession: Long? = null
     private var baseDraft = ""
@@ -82,6 +181,14 @@ class ComposerVoiceInputController(private val context: Context) {
     private var activeClient: AidenRemoteClient? = null
     private var activeModelId: String? = null
     @Volatile private var shouldTranscribeMacRecording = false
+
+    internal val isDestroyed: Boolean get() = destroyed
+
+    init {
+        ComposerVoiceMeterBus.attach(this)
+    }
+
+    internal fun currentMeterSnapshot(): AidenVoiceMeterSnapshot = meter.snapshot.value
 
     fun start(
         mode: AidenVoiceInputMode,
@@ -98,11 +205,36 @@ class ComposerVoiceInputController(private val context: Context) {
         val session = sessionFence.current
         when {
             recognizer != null -> {
+                stopMeter()
                 nativeStopRequestedSession = session
                 state = ComposerVoiceInputState.TRANSCRIBING
                 recognizer?.stopListening()
             }
-            audioRecord != null -> stopMacRecording(transcribe = true, session = session)
+            audioRecord != null -> {
+                stopMeter()
+                stopMacRecording(transcribe = true, session = session)
+            }
+        }
+    }
+
+    /**
+     * Hold-to-talk began. The call starts the recording through the screen's usual
+     * permission/start path; this marks that the release should end it, even if the
+     * microphone is still preparing when the finger lifts.
+     */
+    fun beginHoldToTalk() {
+        holdIsDown = true
+        pendingHoldEnd = false
+    }
+
+    /** Hold-to-talk ended: release keeps the transcript; a still-starting mic ends once ready. */
+    fun endHoldToTalk() {
+        if (!holdIsDown) return
+        holdIsDown = false
+        when (composerVoiceHoldEndAction(state, recognizer != null)) {
+            ComposerVoiceHoldEndAction.STOP -> stopKeepingTranscript()
+            ComposerVoiceHoldEndAction.PENDING_END -> pendingHoldEnd = true
+            ComposerVoiceHoldEndAction.NONE -> Unit
         }
     }
 
@@ -118,11 +250,16 @@ class ComposerVoiceInputController(private val context: Context) {
 
     fun reportPermissionDenied() {
         AidenDiagnostics.record(AidenDiagnosticArea.SPEECH, AidenDiagnosticEvent.SPEECH_FAILED, AidenDiagnosticOutcome.FAILED, AidenDiagnosticCode.UNAUTHORIZED)
+        holdIsDown = false
+        pendingHoldEnd = false
+        stopMeter()
         errorMessage = "Microphone access is disabled. Enable it in Settings to use voice input."
     }
 
     fun destroy() {
+        destroyed = true
         cancelDiscardingRecording()
+        ComposerVoiceMeterBus.detach(this)
         scope.cancel()
     }
 
@@ -134,7 +271,35 @@ class ComposerVoiceInputController(private val context: Context) {
         errorMessage = null
         baseDraft = currentDraft
         this.updateDraft = updateDraft
+        startMeter()
         return session
+    }
+
+    private fun startMeter() {
+        meter.reset()
+        publishMeter()
+        meterJob?.cancel()
+        meterJob = scope.launch {
+            while (isActive) {
+                delay(METER_TICK_MS)
+                meter.tick()
+                publishMeter()
+            }
+        }
+    }
+
+    private fun stopMeter() {
+        meterJob?.cancel()
+        meterJob = null
+        meter.reset()
+        publishMeter()
+    }
+
+    private fun publishMeter() {
+        val snapshot = meter.snapshot.value
+        if (_audioLevel.value != snapshot.level) _audioLevel.value = snapshot.level
+        if (_levelHistory.value != snapshot.levels) _levelHistory.value = snapshot.levels
+        ComposerVoiceMeterBus.publish(this, snapshot)
     }
 
     private fun invalidateSession() {
@@ -173,9 +338,22 @@ class ComposerVoiceInputController(private val context: Context) {
     }
 
     private fun nativeListener(session: Long) = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) { if (isCurrent(session)) state = ComposerVoiceInputState.LISTENING }
-        override fun onBeginningOfSpeech() { if (isCurrent(session)) state = ComposerVoiceInputState.LISTENING }
-        override fun onRmsChanged(rmsdB: Float) { if (isCurrent(session)) rms = rmsdB }
+        override fun onReadyForSpeech(params: Bundle?) {
+            if (!isCurrent(session)) return
+            state = ComposerVoiceInputState.LISTENING
+            finishPendingHold(session)
+        }
+        override fun onBeginningOfSpeech() {
+            if (!isCurrent(session)) return
+            state = ComposerVoiceInputState.LISTENING
+            finishPendingHold(session)
+        }
+        override fun onRmsChanged(rmsdB: Float) {
+            if (!isCurrent(session)) return
+            if (state != ComposerVoiceInputState.PREPARING && state != ComposerVoiceInputState.LISTENING) return
+            meter.onSpeechRecognizerRms(rmsdB)
+            publishMeter()
+        }
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() { if (isCurrent(session)) state = ComposerVoiceInputState.TRANSCRIBING }
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -194,6 +372,12 @@ class ComposerVoiceInputController(private val context: Context) {
             if (nativeStopRequestedSession == session || error == SpeechRecognizer.ERROR_CLIENT) clearSession(session)
             else fail(nativeErrorMessage(error), session, nativeDiagnosticCode(error))
         }
+    }
+
+    private fun finishPendingHold(session: Long) {
+        if (!pendingHoldEnd || !isCurrent(session)) return
+        pendingHoldEnd = false
+        if (state == ComposerVoiceInputState.LISTENING) stopKeepingTranscript()
     }
 
     private fun startMac(client: AidenRemoteClient?, session: Long) {
@@ -254,17 +438,30 @@ class ComposerVoiceInputController(private val context: Context) {
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(4_096)
             while (isCurrent(session) && audioRecord === recorder && output.size() < MAX_PCM_BYTES) {
-                val read = recorder.read(buffer, 0, minOf(buffer.size, MAX_PCM_BYTES - output.size()))
-                if (read > 0) output.write(buffer, 0, read) else if (read < 0) break
+                val read = runCatching {
+                    recorder.read(buffer, 0, minOf(buffer.size, MAX_PCM_BYTES - output.size()))
+                }.getOrDefault(0)
+                if (read > 0) {
+                    output.write(buffer, 0, read)
+                    meter.onPcm16Le(buffer, read)
+                    publishMeter()
+                } else if (read < 0) break else if (audioRecord !== recorder) break
             }
             val pcm = output.toByteArray()
             withContext(Dispatchers.Main.immediate) {
                 if (!isCurrent(session)) return@withContext
                 if (audioRecord === recorder) stopMacRecorderOnly(recorder)
-                if (shouldTranscribeMacRecording && pcm.isNotEmpty()) transcribeMac(pcm, session)
-                else if (state != ComposerVoiceInputState.TRANSCRIBING) clearSession(session)
+                when {
+                    pcm.isEmpty() -> {
+                        if (shouldTranscribeMacRecording) errorMessage = "No speech was recorded."
+                        clearSession(session)
+                    }
+                    shouldTranscribeMacRecording -> transcribeMac(pcm, session)
+                    state != ComposerVoiceInputState.TRANSCRIBING -> clearSession(session)
+                }
             }
         }
+        finishPendingHold(session)
     }
 
     private fun stopMacRecording(transcribe: Boolean, session: Long?) {
@@ -338,8 +535,10 @@ class ComposerVoiceInputController(private val context: Context) {
 
     private fun clearSession(expectedSession: Long? = null) {
         if (expectedSession != null && !isCurrent(expectedSession)) return
+        stopMeter()
         state = ComposerVoiceInputState.IDLE
-        rms = 0f
+        holdIsDown = false
+        pendingHoldEnd = false
         baseDraft = ""
         updateDraft = null
         activeClient = null
@@ -369,5 +568,6 @@ class ComposerVoiceInputController(private val context: Context) {
     private companion object {
         const val SAMPLE_RATE = 16_000
         const val MAX_PCM_BYTES = SAMPLE_RATE * 2 * 60
+        const val METER_TICK_MS = 50L
     }
 }

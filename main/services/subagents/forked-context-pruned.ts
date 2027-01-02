@@ -118,32 +118,53 @@ function sliceUtf8Bytes(text: string, maxBytes: number): string {
   return text.slice(0, end);
 }
 
+const TRUSTED_REDACTED_OVERFLOW_ENTRIES = new WeakSet<PrunedForkOverflowEntry>();
+
+function buildForbiddenLineSet(excludedLines?: readonly string[]): ReadonlySet<string> | undefined {
+  if (!excludedLines || excludedLines.length === 0) return undefined;
+  const forbidden = new Set<string>();
+  for (const line of excludedLines) {
+    const trimmed = line.trim();
+    if (trimmed) forbidden.add(trimmed);
+  }
+  return forbidden.size > 0 ? forbidden : undefined;
+}
+
+function redactPrunedForkTextWithSet(value: string, forbiddenLines?: ReadonlySet<string>): string {
+  // Strip hidden state/memory envelopes (paired AND unclosed), stray frame tags,
+  // and explicitly excluded lines BEFORE path sanitization so closing XML tags
+  // (`</state_update>`) are never rewritten into path placeholders before removal.
+  let stripped = value.includes("<")
+    ? value
+        .replace(/<state_update\b[^>]*>[\s\S]*?<\/state_update>/giu, "")
+        .replace(/<aiden_memory\b[^>]*>[\s\S]*?<\/aiden_memory>/giu, "")
+        .replace(/<(?:state_update|aiden_memory)\b[^\r\n]*/giu, "")
+        .replace(/<(\/?(?:state_update|aiden_memory|aiden_subagent_fork_frame)\b)/giu, "&lt;$1")
+    : value;
+  if (forbiddenLines && forbiddenLines.size > 0) {
+    stripped = stripped
+      .split(/\r\n|\n/u)
+      .filter((line) => !forbiddenLines.has(line.trim()))
+      .join("\n");
+  }
+  const credentialSafe = redactCredentialTokens(
+    sanitizeSubagentText(stripped),
+    "[credential redacted]",
+  );
+  return credentialSafe.includes("/")
+    ? credentialSafe.replace(
+        /\/(?:Users|home)\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@+,:=-]+)+/gu,
+        "[private path redacted]",
+      )
+    : credentialSafe;
+}
+
 /**
  * Redact credentials, control characters, private absolute home paths, and
  * hidden state/memory envelopes before any text enters a pruned fork or overflow sidecar.
  */
 export function redactPrunedForkText(value: string, excludedLines?: readonly string[]): string {
-  // Strip hidden state/memory envelopes (paired AND unclosed), stray frame tags,
-  // and explicitly excluded lines BEFORE path sanitization so closing XML tags
-  // (`</state_update>`) are never rewritten into path placeholders before removal.
-  let stripped = value
-    .replace(/<state_update\b[^>]*>[\s\S]*?<\/state_update>/giu, "")
-    .replace(/<aiden_memory\b[^>]*>[\s\S]*?<\/aiden_memory>/giu, "")
-    .replace(/<(?:state_update|aiden_memory)\b[^\r\n]*/giu, "")
-    .replace(/<(\/?(?:state_update|aiden_memory|aiden_subagent_fork_frame)\b)/giu, "&lt;$1");
-  if (excludedLines && excludedLines.length > 0) {
-    const forbidden = new Set(excludedLines.map((line) => line.trim()).filter(Boolean));
-    if (forbidden.size > 0) {
-      stripped = stripped
-        .split(/\r\n|\n/u)
-        .filter((line) => !forbidden.has(line.trim()))
-        .join("\n");
-    }
-  }
-  return redactCredentialTokens(sanitizeSubagentText(stripped), "[credential redacted]").replace(
-    /\/(?:Users|home)\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@+,:=-]+)+/gu,
-    "[private path redacted]",
-  );
+  return redactPrunedForkTextWithSet(value, buildForbiddenLineSet(excludedLines));
 }
 
 function assertPrivateIdentity(value: unknown, field: string): string {
@@ -182,15 +203,15 @@ function isUnreadableStoredImage(value: unknown): boolean {
 
 function parsePrunedAttachment(
   value: unknown,
-  excludedLines?: readonly string[],
+  forbiddenLines?: ReadonlySet<string>,
 ): ForkContextAttachment {
   if (!isRecord(value)) {
     throw new Error("Forked subagent context contains an invalid attachment.");
   }
   const id = boundedString(value.id, MAX_ATTACHMENT_ID_CHARS, "attachment id");
-  const name = redactPrunedForkText(
+  const name = redactPrunedForkTextWithSet(
     boundedString(value.name, MAX_ATTACHMENT_NAME_CHARS, "attachment name"),
-    excludedLines,
+    forbiddenLines,
   );
   const mimeType = boundedString(value.mimeType, MAX_MIME_TYPE_CHARS, "attachment MIME type");
   if (
@@ -205,9 +226,9 @@ function parsePrunedAttachment(
     if (mimeType !== "text/plain") {
       throw new Error("Forked subagent context contains an unsupported text attachment.");
     }
-    const text = redactPrunedForkText(
+    const text = redactPrunedForkTextWithSet(
       boundedString(value.text, MAX_LEGACY_TEXT_CHARS, "text attachment", true),
-      excludedLines,
+      forbiddenLines,
     );
     return Object.freeze({ id, name, mimeType, kind: "text", size, text });
   }
@@ -230,7 +251,7 @@ function parsePrunedAttachment(
 
 function parsePrunedAttachments(
   value: unknown,
-  excludedLines?: readonly string[],
+  forbiddenLines?: ReadonlySet<string>,
 ): ForkContextAttachment[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > MAX_ATTACHMENTS_PER_MESSAGE) {
@@ -238,7 +259,7 @@ function parsePrunedAttachments(
   }
   return value
     .filter((item) => !isUnreadableStoredImage(item))
-    .map((item) => parsePrunedAttachment(item, excludedLines));
+    .map((item) => parsePrunedAttachment(item, forbiddenLines));
 }
 
 function clipSingleLine(value: string, maxChars: number): string {
@@ -255,7 +276,7 @@ function clipSingleLine(value: string, maxChars: number): string {
  */
 function extractRedactedToolSummaries(
   candidate: Record<string, unknown>,
-  excludedLines?: readonly string[],
+  forbiddenLines?: ReadonlySet<string>,
 ): string[] {
   if (candidate.role !== "assistant") return [];
   const timeline = candidate.timeline;
@@ -268,20 +289,24 @@ function extractRedactedToolSummaries(
     if (typeof step.status !== "string" || !ALLOWED_TOOL_SUMMARY_STATUSES.has(step.status)) {
       continue;
     }
-    const toolName = clipSingleLine(redactPrunedForkText(step.toolName, excludedLines), 80);
+    const toolName = clipSingleLine(redactPrunedForkTextWithSet(step.toolName, forbiddenLines), 80);
     if (!toolName) continue;
     const parts: string[] = [`[tool: ${toolName} | ${step.status}]`];
     if (typeof step.target === "string" && step.target.trim().length > 0) {
-      parts.push(`target=${clipSingleLine(redactPrunedForkText(step.target, excludedLines), 120)}`);
+      parts.push(
+        `target=${clipSingleLine(redactPrunedForkTextWithSet(step.target, forbiddenLines), 120)}`,
+      );
     }
     if (typeof step.detail === "string" && step.detail.trim().length > 0) {
-      parts.push(`detail=${clipSingleLine(redactPrunedForkText(step.detail, excludedLines), 160)}`);
+      parts.push(
+        `detail=${clipSingleLine(redactPrunedForkTextWithSet(step.detail, forbiddenLines), 160)}`,
+      );
     } else if (
       typeof step.label === "string" &&
       step.label.trim().length > 0 &&
       parts.length === 1
     ) {
-      parts.push(clipSingleLine(redactPrunedForkText(step.label, excludedLines), 120));
+      parts.push(clipSingleLine(redactPrunedForkTextWithSet(step.label, forbiddenLines), 120));
     }
     if (
       isRecord(step.lineChanges) &&
@@ -302,10 +327,13 @@ interface MutablePrunedMessage {
   readonly role: "user" | "assistant";
   readonly createdAt: number;
   prose: string;
+  /** True while `prose` is an unmodified return value of `redactPrunedForkTextWithSet`. */
+  proseAlreadyRedacted: boolean;
   toolSummaries: string[];
   spilledToolHashes: string[];
   attachments?: ForkContextAttachment[];
   dropped?: boolean;
+  cachedBytes: number;
 }
 
 function renderMessageContent(msg: MutablePrunedMessage): string {
@@ -334,12 +362,6 @@ function measureMessageBytes(msg: MutablePrunedMessage): number {
     }
   }
   return bytes;
-}
-
-function measureAllBytes(messages: readonly MutablePrunedMessage[]): number {
-  let total = 0;
-  for (const msg of messages) total += measureMessageBytes(msg);
-  return total;
 }
 
 /**
@@ -378,8 +400,9 @@ export function capturePrunedSubagentContext(
     throw new Error("Forked subagent context exceeds the persisted message limit.");
   }
 
-  const excludedLines = options.excludedLines;
+  const forbiddenLines = buildForbiddenLineSet(options.excludedLines);
   const working: MutablePrunedMessage[] = [];
+  let totalBytes = 0;
   let textChars = 0;
   let attachmentBytes = 0;
 
@@ -390,9 +413,9 @@ export function capturePrunedSubagentContext(
     }
     if (candidate.role !== "user" && candidate.role !== "assistant") continue;
     if (isHookBlockedPrompt(candidate)) continue;
-    const prose = redactPrunedForkText(
+    const prose = redactPrunedForkTextWithSet(
       boundedString(candidate.content, MAX_FORK_CONTEXT_TEXT_CHARS, "message content", true),
-      excludedLines,
+      forbiddenLines,
     );
     if (
       typeof candidate.createdAt !== "number" ||
@@ -403,9 +426,9 @@ export function capturePrunedSubagentContext(
     }
     const attachments =
       candidate.role === "user"
-        ? parsePrunedAttachments(candidate.attachments, excludedLines)
+        ? parsePrunedAttachments(candidate.attachments, forbiddenLines)
         : undefined;
-    const toolSummaries = extractRedactedToolSummaries(candidate, excludedLines);
+    const toolSummaries = extractRedactedToolSummaries(candidate, forbiddenLines);
     if (
       prose.length === 0 &&
       toolSummaries.length === 0 &&
@@ -424,118 +447,162 @@ export function capturePrunedSubagentContext(
     if (attachmentBytes > MAX_FORK_CONTEXT_ATTACHMENT_BYTES) {
       throw new Error("Forked subagent context exceeds the attachment limit.");
     }
-    working.push({
+    const entry: MutablePrunedMessage = {
       messageIndex: index,
       role: candidate.role,
       createdAt: candidate.createdAt,
       prose,
+      proseAlreadyRedacted: true,
       toolSummaries,
       spilledToolHashes: [],
       ...(attachments === undefined ? {} : { attachments }),
-    });
+      cachedBytes: 0,
+    };
+    entry.cachedBytes = measureMessageBytes(entry);
+    totalBytes += entry.cachedBytes;
+    working.push(entry);
   }
+
+  const refreshMessageBytes = (msg: MutablePrunedMessage): void => {
+    const nextBytes = measureMessageBytes(msg);
+    totalBytes += nextBytes - msg.cachedBytes;
+    msg.cachedBytes = nextBytes;
+  };
 
   const spilledEntries: PrunedForkOverflowEntry[] = [];
   const spill = (
     kind: PrunedForkOverflowKind,
     msg: MutablePrunedMessage,
     content: string,
+    alreadyRedacted: boolean,
   ): string => {
-    // Re-run redaction defensively so raw secrets can never enter overflow.
-    const safeContent = redactPrunedForkText(content, excludedLines);
+    // Only skip defensive re-redaction when `content` is an unmodified return
+    // value of `redactPrunedForkTextWithSet` with no newly joined boundaries.
+    const safeContent = alreadyRedacted
+      ? content
+      : redactPrunedForkTextWithSet(content, forbiddenLines);
     const digest = sha256Hex(safeContent);
-    spilledEntries.push(
-      Object.freeze({
-        kind,
-        messageIndex: msg.messageIndex,
-        role: msg.role,
-        createdAt: msg.createdAt,
-        sha256: digest,
-        bytes: utf8Bytes(safeContent),
-        content: safeContent,
-      }),
-    );
+    const entry = Object.freeze({
+      kind,
+      messageIndex: msg.messageIndex,
+      role: msg.role,
+      createdAt: msg.createdAt,
+      sha256: digest,
+      bytes: utf8Bytes(safeContent),
+      content: safeContent,
+    });
+    TRUSTED_REDACTED_OVERFLOW_ENTRIES.add(entry);
+    spilledEntries.push(entry);
     return digest;
   };
 
   // Pass 1: Spill oldest tool-activity summaries first.
-  if (measureAllBytes(working) > maxBytes) {
+  if (totalBytes > maxBytes) {
     for (const msg of working) {
-      while (msg.toolSummaries.length > 0 && measureAllBytes(working) > maxBytes) {
+      while (msg.toolSummaries.length > 0 && totalBytes > maxBytes) {
         const oldestTool = msg.toolSummaries.shift()!;
-        const digest = spill("tool_summary", msg, oldestTool);
+        const digest = spill("tool_summary", msg, oldestTool, false);
         msg.spilledToolHashes.push(digest);
+        refreshMessageBytes(msg);
       }
-      if (measureAllBytes(working) <= maxBytes) break;
+      if (totalBytes <= maxBytes) break;
     }
   }
 
+  const canSkipRenderedBodyRedaction = (msg: MutablePrunedMessage): boolean =>
+    msg.proseAlreadyRedacted &&
+    msg.toolSummaries.length === 0 &&
+    (msg.spilledToolHashes.length === 0 || forbiddenLines === undefined);
+
   // Pass 2: Spill older assistant turns next (oldest to newest).
-  if (measureAllBytes(working) > maxBytes) {
+  if (totalBytes > maxBytes) {
     for (const msg of working) {
       if (msg.role !== "assistant" || msg.dropped) continue;
-      if (measureAllBytes(working) <= maxBytes) break;
+      if (totalBytes <= maxBytes) break;
       const body = renderMessageContent(msg);
       if (body.length > 0) {
-        const digest = spill("assistant_turn", msg, body);
+        const digest = spill("assistant_turn", msg, body, canSkipRenderedBodyRedaction(msg));
         msg.toolSummaries = [];
         msg.spilledToolHashes = [];
         msg.prose = `[assistant turn spilled to overflow: sha256=${digest.slice(0, 12)}]`;
+        msg.proseAlreadyRedacted = false;
+        refreshMessageBytes(msg);
       }
     }
   }
 
   // Pass 3: Spill older user text attachments and user prose last (oldest first).
-  if (measureAllBytes(working) > maxBytes) {
+  if (totalBytes > maxBytes) {
     for (let i = 0; i < working.length; i += 1) {
       const msg = working[i]!;
       if (msg.dropped || msg.role !== "user") continue;
-      if (measureAllBytes(working) <= maxBytes) break;
+      if (totalBytes <= maxBytes) break;
       if (msg.attachments && msg.attachments.length > 0) {
+        const remaining = msg.attachments;
         const kept: ForkContextAttachment[] = [];
-        for (const attachment of msg.attachments) {
-          if (attachment.kind === "text" && measureAllBytes(working) > maxBytes) {
-            const digest = spill("text_attachment", msg, `${attachment.name}\n${attachment.text}`);
+        for (let a = 0; a < remaining.length; a += 1) {
+          const attachment = remaining[a]!;
+          if (attachment.kind === "text" && totalBytes > maxBytes) {
+            const digest = spill(
+              "text_attachment",
+              msg,
+              `${attachment.name}\n${attachment.text}`,
+              false,
+            );
             const note = `[attachment ${attachment.name} spilled to overflow: sha256=${digest.slice(0, 12)}]`;
             msg.prose = msg.prose ? `${msg.prose}\n${note}` : note;
+            msg.proseAlreadyRedacted = false;
+            msg.attachments = [...kept, ...remaining.slice(a + 1)];
+            refreshMessageBytes(msg);
           } else {
             kept.push(attachment);
           }
         }
         msg.attachments = kept;
+        refreshMessageBytes(msg);
       }
       const isLastMessage = i === working.length - 1;
-      if (!isLastMessage && msg.prose.length > 0 && measureAllBytes(working) > maxBytes) {
-        const digest = spill("user_text", msg, msg.prose);
+      if (!isLastMessage && msg.prose.length > 0 && totalBytes > maxBytes) {
+        const digest = spill("user_text", msg, msg.prose, msg.proseAlreadyRedacted);
         msg.prose = `[user turn spilled to overflow: sha256=${digest.slice(0, 12)}]`;
+        msg.proseAlreadyRedacted = false;
+        refreshMessageBytes(msg);
       }
     }
   }
 
   // Pass 4: If placeholder markers alone still exceed budget (e.g., hundreds of turns),
   // drop oldest already-spilled placeholder turns while keeping the newest turns.
-  if (measureAllBytes(working) > maxBytes) {
+  if (totalBytes > maxBytes) {
     for (let i = 0; i < working.length - 1; i += 1) {
-      if (measureAllBytes(working) <= maxBytes) break;
+      if (totalBytes <= maxBytes) break;
       const msg = working[i]!;
       if (msg.dropped) continue;
       if (msg.role === "assistant" && msg.prose.startsWith("[assistant turn spilled")) {
         msg.dropped = true;
+        refreshMessageBytes(msg);
       } else if (msg.role === "user" && msg.prose.startsWith("[user turn spilled")) {
         msg.dropped = true;
+        refreshMessageBytes(msg);
       } else {
         const body = renderMessageContent(msg);
         if (body.length > 0) {
-          spill(msg.role === "assistant" ? "assistant_turn" : "user_text", msg, body);
+          spill(
+            msg.role === "assistant" ? "assistant_turn" : "user_text",
+            msg,
+            body,
+            canSkipRenderedBodyRedaction(msg),
+          );
         }
         msg.dropped = true;
+        refreshMessageBytes(msg);
       }
     }
   }
 
   // Pass 5: If the single remaining newest message still exceeds maxBytes,
   // spill its full redacted body and truncate inline strictly under maxBytes.
-  if (measureAllBytes(working) > maxBytes) {
+  if (totalBytes > maxBytes) {
     let newest: MutablePrunedMessage | undefined;
     for (let i = working.length - 1; i >= 0; i -= 1) {
       if (!working[i]!.dropped) {
@@ -548,12 +615,13 @@ export function capturePrunedSubagentContext(
         const kept: ForkContextAttachment[] = [];
         for (const attachment of newest.attachments) {
           if (attachment.kind === "text") {
-            spill("text_attachment", newest, `${attachment.name}\n${attachment.text}`);
+            spill("text_attachment", newest, `${attachment.name}\n${attachment.text}`, false);
           } else {
             kept.push(attachment);
           }
         }
         newest.attachments = kept;
+        refreshMessageBytes(newest);
       }
       const fullBody = renderMessageContent(newest);
       if (utf8Bytes(fullBody) > maxBytes) {
@@ -561,12 +629,15 @@ export function capturePrunedSubagentContext(
           newest.role === "assistant" ? "assistant_turn" : "user_text",
           newest,
           fullBody,
+          canSkipRenderedBodyRedaction(newest),
         );
         newest.toolSummaries = [];
         newest.spilledToolHashes = [];
         const suffix = `\n… [truncated; full redacted content spilled to overflow: sha256=${digest.slice(0, 12)}]`;
         const allowedPrefixBytes = Math.max(0, maxBytes - utf8Bytes(suffix));
         newest.prose = `${sliceUtf8Bytes(fullBody, allowedPrefixBytes)}${suffix}`;
+        newest.proseAlreadyRedacted = false;
+        refreshMessageBytes(newest);
       }
     }
   }
@@ -706,6 +777,29 @@ export async function writePrunedForkOverflowSidecar(input: {
 
   // Defensively ensure every stored entry is redacted and digest-verified.
   const sanitizedEntries: PrunedForkOverflowEntry[] = input.entries.map((entry) => {
+    if (TRUSTED_REDACTED_OVERFLOW_ENTRIES.has(entry)) {
+      const runtimeSafe = redactCredentialTokens(entry.content, "[credential redacted]");
+      if (runtimeSafe === entry.content) {
+        return {
+          kind: entry.kind,
+          messageIndex: entry.messageIndex,
+          role: entry.role,
+          createdAt: entry.createdAt,
+          sha256: entry.sha256,
+          bytes: entry.bytes,
+          content: entry.content,
+        };
+      }
+      return {
+        kind: entry.kind,
+        messageIndex: entry.messageIndex,
+        role: entry.role,
+        createdAt: entry.createdAt,
+        sha256: sha256Hex(runtimeSafe),
+        bytes: utf8Bytes(runtimeSafe),
+        content: runtimeSafe,
+      };
+    }
     const safeContent = redactPrunedForkText(entry.content);
     const digest = sha256Hex(safeContent);
     return {

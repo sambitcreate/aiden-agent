@@ -9,9 +9,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 @Serializable
@@ -56,6 +65,30 @@ enum class AidenFontSize(val title: String, val scaleFactor: Float) {
     EXTRA_LARGE("Extra Large", 1.3f)
 }
 
+/** Strength of Home's bottom ambient light, matching iOS `AidenAuroraLevel`. */
+@Serializable
+enum class AidenAuroraLevel(val title: String) {
+    OFF("Off"),
+    SUBTLE("Subtle"),
+    VIVID("Vivid");
+
+    /** Nominal opacity cap before WCAG contrast clamping. */
+    val nominalOpacity: Double
+        get() = when (this) {
+            OFF -> 0.0
+            SUBTLE -> 0.35
+            VIVID -> 0.60
+        }
+
+    /** How far the ambient radial wash spreads across the bottom band. */
+    val spread: Double
+        get() = when (this) {
+            OFF -> 0.0
+            SUBTLE -> 0.70
+            VIVID -> 1.00
+        }
+}
+
 data class AidenPalette(
     val canvasHex: String,
     val sidebarHex: String,
@@ -67,7 +100,13 @@ data class AidenPalette(
     val warningHex: String,
     val dangerHex: String,
     /** True for a dark-scheme palette; it sets the pressed step of a black-content solid fill. */
-    val isDark: Boolean = false
+    val isDark: Boolean = false,
+    /**
+     * The hue of live work (a run, a listening mic) in the ambient background. A blue, kept at
+     * least 30° of hue away from the status colours so "working" never reads as done, waiting or
+     * failed. Matches iOS's default unless a preset overrides it.
+     */
+    val activityHex: String = defaultActivityHex(canvasHex)
 ) {
     // Parsed once per palette: these are read on every recomposition across the app.
     val canvas: Color = hexToColor(canvasHex)
@@ -79,6 +118,37 @@ data class AidenPalette(
     val success: Color = hexToColor(successHex)
     val warning: Color = hexToColor(warningHex)
     val danger: Color = hexToColor(dangerHex)
+    val activity: Color = hexToColor(activityHex)
+
+    /**
+     * Status colours safe for text, worked out once here so rows only read them. The raw
+     * [success], [warning], [danger] and [accent] stay as they are for fills, dots and icons;
+     * text moves each one away from the ground only as far as WCAG AA needs on the canvas, the
+     * raised surface and a 12% status chip tint over each. Same rule as iOS.
+     */
+    val successTextHex: String = textSafeHex(successHex, canvasHex, raisedHex)
+    val warningTextHex: String = textSafeHex(warningHex, canvasHex, raisedHex)
+    val dangerTextHex: String = textSafeHex(dangerHex, canvasHex, raisedHex)
+    val accentTextHex: String = textSafeHex(accentHex, canvasHex, raisedHex)
+    val successText: Color = hexToColor(successTextHex)
+    val warningText: Color = hexToColor(warningTextHex)
+    val dangerText: Color = hexToColor(dangerTextHex)
+    val accentText: Color = hexToColor(accentTextHex)
+
+    /**
+     * A switch's on-track. The accent, unless the accent is so close to the switch's white
+     * thumb that the thumb vanishes into it (the near-white accents of Aiden and Monochrome in
+     * dark); then the success green, as the system's own switch uses.
+     */
+    val switchOnTrackHex: String =
+        if (contrastRatio(accentHex, SwitchThumbHex) >= MinimumSwitchThumbContrast) accentHex else successHex
+    val switchOnTrack: Color = hexToColor(switchOnTrackHex)
+
+    /** Dims what's under a modal surface that lays over it, such as the drawer. */
+    val scrim: Color = Color.Black.copy(alpha = 0.32f)
+
+    /** The neutral keyboard focus ring for non-text controls: primary text, never an accent. */
+    val focusRing: Color = foreground
 
     /**
      * Readable text and icon color on an accent fill: white or black, whichever has the
@@ -96,17 +166,32 @@ data class AidenPalette(
     val accentFill: AidenSolidFill = solidFill(accent, isDark)
     val dangerFill: AidenSolidFill = solidFill(danger, isDark)
 
+    /**
+     * The neutral point of the contrast slider for this scheme, matching iOS
+     * `AidenAppearance.swift`: 45 in light and 60 in dark. The slider value itself
+     * stays centered at 50 in [AidenAppearanceConfig]; callers applying it move
+     * from this per-scheme baseline.
+     */
+    val defaultContrastBaseline: Int get() = if (isDark) 60 else 45
+
     fun applyingContrast(contrast: Int, baseline: Int = 50): AidenPalette {
         if (contrast == baseline) return this
-        val delta = contrast - baseline
+        val delta = (contrast - baseline).toDouble()
         val secondaryTarget = if (delta > 0) foregroundHex else canvasHex
-        val fraction = min(abs(delta).toFloat() / 100f * (if (delta > 0) 0.7f else 0.25f), 0.7f)
+        val fraction = min(abs(delta) / 100.0 * (if (delta > 0) 0.7 else 0.25), 0.7)
         return copy(
             secondaryHex = mixHex(secondaryHex, secondaryTarget, fraction)
         )
     }
 
     companion object {
+        const val DefaultLightActivityHex = "#006AD6"
+        const val DefaultDarkActivityHex = "#3E97F6"
+        const val StatusChipFillOpacity = 0.12
+        const val MinimumTextContrast = 4.5
+        const val SwitchThumbHex = "#FFFFFF"
+        const val MinimumSwitchThumbContrast = 1.5
+
         fun hexToColor(hex: String): Color {
             val cleanHex = hex.removePrefix("#")
             val colorInt = cleanHex.toLong(16)
@@ -122,6 +207,49 @@ data class AidenPalette(
             val la = a.luminance()
             val lb = b.luminance()
             return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+        }
+
+        /** WCAG 2.x relative luminance of an sRGB hex color, matching iOS and desktop. */
+        fun relativeLuminance(hex: String): Double {
+            val clean = hex.removePrefix("#")
+            val value = clean.toLongOrNull(16) ?: 0L
+            fun channel(shift: Int): Double {
+                val c = ((value shr shift) and 0xFF).toDouble() / 255.0
+                return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+            }
+            return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+
+        /** WCAG 2.x contrast ratio between two sRGB hex colors. */
+        fun contrastRatio(firstHex: String, secondHex: String): Double {
+            val a = relativeLuminance(firstHex)
+            val b = relativeLuminance(secondHex)
+            return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+        }
+
+        /** The default live-work hue for a ground: light blue on light, brighter blue on dark. */
+        fun defaultActivityHex(canvasHex: String): String =
+            if (relativeLuminance(canvasHex) > 0.179) DefaultLightActivityHex else DefaultDarkActivityHex
+
+        /** Where status text is drawn: canvas, raised, and a 12% status chip tint over each. */
+        fun statusTextGrounds(statusHex: String, canvasHex: String, raisedHex: String): List<String> {
+            val plain = listOf(canvasHex, raisedHex)
+            return plain + plain.map { mixHex(it, statusHex, StatusChipFillOpacity) }
+        }
+
+        /** Moves [statusHex] toward black or white only as far as WCAG AA needs on every ground. */
+        fun textSafeHex(statusHex: String, canvasHex: String, raisedHex: String): String {
+            val grounds = statusTextGrounds(statusHex, canvasHex, raisedHex)
+            fun passes(hex: String): Boolean =
+                grounds.all { contrastRatio(hex, it) >= MinimumTextContrast }
+            val base = mixHex(statusHex, statusHex, 0f)
+            if (passes(base)) return base
+            val target = if (relativeLuminance(grounds[0]) > 0.179) "#000000" else "#FFFFFF"
+            for (step in 1..100) {
+                val moved = mixHex(base, target, step / 100.0)
+                if (passes(moved)) return moved
+            }
+            return target
         }
 
         /** White or black, whichever reads better on [fill]. */
@@ -176,16 +304,24 @@ data class AidenPalette(
             return Color(channel(a.red, b.red), channel(a.green, b.green), channel(a.blue, b.blue))
         }
 
-        fun mixHex(hexA: String, hexB: String, fraction: Float): String {
-            val a = hexToColor(hexA)
-            val b = hexToColor(hexB)
-            val r = (a.red + (b.red - a.red) * fraction).coerceIn(0f, 1f)
-            val g = (a.green + (b.green - a.green) * fraction).coerceIn(0f, 1f)
-            val bl = (a.blue + (b.blue - a.blue) * fraction).coerceIn(0f, 1f)
-            val rInt = (r * 255).roundToInt()
-            val gInt = (g * 255).roundToInt()
-            val bInt = (bl * 255).roundToInt()
-            return String.format("#%02X%02X%02X", rInt, gInt, bInt)
+        fun mixHex(hexA: String, hexB: String, fraction: Float): String =
+            mixHex(hexA, hexB, fraction.toDouble())
+
+        fun mixHex(hexA: String, hexB: String, fraction: Double): String {
+            val a = hexChannels(hexA)
+            val b = hexChannels(hexB)
+            val t = fraction.coerceIn(0.0, 1.0)
+            fun mix(i: Int): Int = floor(a[i] + (b[i] - a[i]) * t + 0.5).toInt().coerceIn(0, 255)
+            return String.format(Locale.US, "#%02X%02X%02X", mix(0), mix(1), mix(2))
+        }
+
+        private fun hexChannels(hex: String): IntArray {
+            val value = hex.removePrefix("#").toLongOrNull(16) ?: 0L
+            return intArrayOf(
+                ((value shr 16) and 0xFF).toInt(),
+                ((value shr 8) and 0xFF).toInt(),
+                (value and 0xFF).toInt()
+            )
         }
     }
 }
@@ -200,8 +336,8 @@ data class AidenSolidFill(
 object AidenThemeCatalog {
     val palettes: Map<AidenThemePresetID, List<AidenPalette>> = mapOf(
         AidenThemePresetID.AIDEN to listOf(
-            AidenPalette(canvasHex = "#FBFBFA", sidebarHex = "#F3F3F1", raisedHex = "#FFFFFF", foregroundHex = "#181817", secondaryHex = "#686866", accentHex = "#0B7DE5", successHex = "#087C58", warningHex = "#9A6700", dangerHex = "#C3322B"),
-            AidenPalette(canvasHex = "#111110", sidebarHex = "#171716", raisedHex = "#1B1B1A", foregroundHex = "#F5F5F3", secondaryHex = "#A7A7A2", accentHex = "#4B9CF2", successHex = "#55C99B", warningHex = "#E6B750", dangerHex = "#E25750", isDark = true)
+            AidenPalette(canvasHex = "#F6F7F9", sidebarHex = "#EEF0F3", raisedHex = "#FFFFFF", foregroundHex = "#3D3F41", secondaryHex = "#6B7280", accentHex = "#1F2228", successHex = "#30D158", warningHex = "#FF9F0A", dangerHex = "#FF453A"),
+            AidenPalette(canvasHex = "#181B21", sidebarHex = "#20242C", raisedHex = "#292E37", foregroundHex = "#D1D4DA", secondaryHex = "#9AA3AE", accentHex = "#E4E7EC", successHex = "#32D17A", warningHex = "#FFB020", dangerHex = "#FF5E57", isDark = true)
         ),
         AidenThemePresetID.SLATE to listOf(
             AidenPalette(canvasHex = "#F2F5F9", sidebarHex = "#E6EBF2", raisedHex = "#FFFFFF", foregroundHex = "#3A434E", secondaryHex = "#637083", accentHex = "#087581", successHex = "#2DB67D", warningHex = "#E0A72E", dangerHex = "#E24D5B"),
@@ -236,8 +372,8 @@ object AidenThemeCatalog {
             AidenPalette(canvasHex = "#141826", sidebarHex = "#1B2133", raisedHex = "#262D42", foregroundHex = "#D2D8E6", secondaryHex = "#94A0BC", accentHex = "#7FA0F0", successHex = "#32D17A", warningHex = "#FFB020", dangerHex = "#FF5E57", isDark = true)
         ),
         AidenThemePresetID.MONOCHROME to listOf(
-            AidenPalette(canvasHex = "#FFFFFF", sidebarHex = "#F5F5F5", raisedHex = "#FFFFFF", foregroundHex = "#000000", secondaryHex = "#525252", accentHex = "#000000", successHex = "#00906C", warningHex = "#B58A00", dangerHex = "#D70022"),
-            AidenPalette(canvasHex = "#0A0A0A", sidebarHex = "#141414", raisedHex = "#1F1F1F", foregroundHex = "#FFFFFF", secondaryHex = "#A3A3A3", accentHex = "#FFFFFF", successHex = "#2FBF8F", warningHex = "#FFD60A", dangerHex = "#FF4D5E", isDark = true)
+            AidenPalette(canvasHex = "#FFFFFF", sidebarHex = "#F5F5F5", raisedHex = "#FFFFFF", foregroundHex = "#000000", secondaryHex = "#525252", accentHex = "#000000", successHex = "#00906C", warningHex = "#B58A00", dangerHex = "#D70022", activityHex = "#525252"),
+            AidenPalette(canvasHex = "#0A0A0A", sidebarHex = "#141414", raisedHex = "#1F1F1F", foregroundHex = "#FFFFFF", secondaryHex = "#A3A3A3", accentHex = "#FFFFFF", successHex = "#2FBF8F", warningHex = "#FFD60A", dangerHex = "#FF4D5E", isDark = true, activityHex = "#A3A3A3")
         )
     )
 
@@ -258,11 +394,36 @@ data class AidenAppearanceConfig(
      * Revision 61: Show tool activity in Bot chats on this phone. Off by default, as on the Mac
      * and iPhone; it applies only on a Mac that offers the new cards.
      */
-    val showToolActivity: Boolean = false
-)
+    val showToolActivity: Boolean = false,
+    /** Haptic feedback for Aiden-owned interactions; native controls keep system feedback. */
+    val hapticsEnabled: Boolean = true,
+    /** Ambient background intensity behind Home (Off / Subtle / Vivid). */
+    val auroraLevel: AidenAuroraLevel = AidenAuroraLevel.SUBTLE,
+    /** Whether Home's ambient light shifts with active work (off keeps it idle except listening). */
+    val auroraFollowsActivity: Boolean = true,
+    /** Device-local greeting name shown on Home (trimmed, max 40 characters). */
+    val homeGreetingName: String = "",
+    /** Diff markers show +/- symbols as well as color. Color only is the default. */
+    val diffMarkersSymbols: Boolean = false
+) {
+    /** Backward-compatible flag derived from [auroraLevel]. */
+    val auroraEnabled: Boolean
+        get() = auroraLevel != AidenAuroraLevel.OFF
+
+    companion object {
+        const val HOME_GREETING_NAME_MAX_LENGTH = 40
+
+        fun normalizeHomeGreetingName(raw: String): String =
+            raw.trim().take(HOME_GREETING_NAME_MAX_LENGTH)
+    }
+}
 
 class AidenAppearanceStore(private val storageDir: File) {
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+        encodeDefaults = true
+    }
     private val configFile = File(storageDir, "appearance_config.json")
 
     private val _config = MutableStateFlow(AidenAppearanceConfig())
@@ -276,7 +437,23 @@ class AidenAppearanceStore(private val storageDir: File) {
     private fun load() {
         if (!configFile.exists()) return
         try {
-            _config.value = json.decodeFromString(configFile.readText(Charsets.UTF_8))
+            val rawText = configFile.readText(Charsets.UTF_8)
+            val rawObject = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull()
+            val loaded = json.decodeFromString<AidenAppearanceConfig>(rawText)
+            val migratedLevel = if (
+                rawObject != null &&
+                "auroraLevel" !in rawObject &&
+                rawObject["auroraEnabled"]?.jsonPrimitive?.booleanOrNull == false
+            ) {
+                AidenAuroraLevel.OFF
+            } else {
+                loaded.auroraLevel
+            }
+            _config.value = loaded.copy(
+                contrast = loaded.contrast.coerceIn(0, 100),
+                auroraLevel = migratedLevel,
+                homeGreetingName = AidenAppearanceConfig.normalizeHomeGreetingName(loaded.homeGreetingName)
+            )
         } catch (_: Exception) {}
     }
 
@@ -284,7 +461,27 @@ class AidenAppearanceStore(private val storageDir: File) {
     private fun save() {
         try {
             storageDir.mkdirs()
-            configFile.writeText(json.encodeToString(_config.value), Charsets.UTF_8)
+            val encoded = json.encodeToString(_config.value)
+            val temporary = File.createTempFile("appearance_config.", ".tmp", storageDir)
+            try {
+                temporary.writeText(encoded, Charsets.UTF_8)
+                try {
+                    Files.move(
+                        temporary.toPath(),
+                        configFile.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        temporary.toPath(),
+                        configFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } finally {
+                if (temporary.exists()) temporary.delete()
+            }
         } catch (_: Exception) {}
     }
 
@@ -310,6 +507,47 @@ class AidenAppearanceStore(private val storageDir: File) {
 
     fun updateShowToolActivity(show: Boolean) {
         _config.value = _config.value.copy(showToolActivity = show)
+        save()
+    }
+
+    fun updateContrast(contrast: Int) {
+        _config.value = _config.value.copy(contrast = contrast.coerceIn(0, 100))
+        save()
+    }
+
+    fun updateHapticsEnabled(enabled: Boolean) {
+        _config.value = _config.value.copy(hapticsEnabled = enabled)
+        save()
+    }
+
+    fun updateAuroraLevel(level: AidenAuroraLevel) {
+        _config.value = _config.value.copy(auroraLevel = level)
+        save()
+    }
+
+    fun updateAuroraFollowsActivity(follows: Boolean) {
+        _config.value = _config.value.copy(auroraFollowsActivity = follows)
+        save()
+    }
+
+    fun updateHomeGreetingName(name: String) {
+        val normalized = AidenAppearanceConfig.normalizeHomeGreetingName(name)
+        if (_config.value.homeGreetingName == normalized) return
+        _config.value = _config.value.copy(homeGreetingName = normalized)
+        save()
+    }
+
+    fun updateAuroraEnabled(enabled: Boolean) {
+        val target = if (enabled) {
+            if (_config.value.auroraLevel == AidenAuroraLevel.OFF) AidenAuroraLevel.SUBTLE else _config.value.auroraLevel
+        } else {
+            AidenAuroraLevel.OFF
+        }
+        updateAuroraLevel(target)
+    }
+
+    fun updateDiffMarkersSymbols(symbols: Boolean) {
+        _config.value = _config.value.copy(diffMarkersSymbols = symbols)
         save()
     }
 }

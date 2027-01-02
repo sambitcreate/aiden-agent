@@ -94,7 +94,10 @@ object AidenLiveVoiceWire {
         val input = format(body["input"], "Live voice input", INPUT_SAMPLE_RATE, "chunkMs", "maxBytesPerPost")
         val chunkMs = input["chunkMs"].positive("Live voice input chunkMs")
         val maxBytesPerPost = input["maxBytesPerPost"].positive("Live voice input maxBytesPerPost")
-        if (maxBytesPerPost % (chunkMs * 32) != 0) fail("Live voice maxBytesPerPost must hold whole chunks.")
+        val chunkBytes = chunkMs.toLong() * INPUT_SAMPLE_RATE.toLong() / 1_000L * 2L
+        if (chunkBytes !in 1L..maxBytesPerPost.toLong() || maxBytesPerPost.toLong() % chunkBytes != 0L) {
+            fail("Live voice maxBytesPerPost must hold whole chunks.")
+        }
         format(body["output"], "Live voice output", OUTPUT_SAMPLE_RATE)
         return AidenLiveVoiceSession(
             sessionId = sessionId,

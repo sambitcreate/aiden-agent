@@ -1,12 +1,13 @@
-import { entryLabel, sessionName } from "./pi-legacy-harness.js";
 import type { JsonValue } from "./pi-legacy-harness.js";
-import { JsonlSessionRepo, TODO_CONTEXT } from "./pi-legacy-harness.js";
-import { NodeExecutionEnv } from "./pi-legacy-harness.js";
 import { constants as fsConstants } from "node:fs";
 import { open, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
+
+const PI_SESSION_NAME_NAMESPACE = "pi.session.name";
+const PI_SESSION_NAME_KEY = "";
+const PI_ENTRY_LABEL_NAMESPACE = "pi.entry.label";
 
 interface OldHeader {
   kind: "header";
@@ -174,8 +175,8 @@ export function convertOldPiV4Journal(source: string): {
         append({
           kind: "value",
           op: mutation.name === undefined ? "delete" : "set",
-          namespace: sessionName.namespace,
-          key: sessionName.key,
+          namespace: PI_SESSION_NAME_NAMESPACE,
+          key: PI_SESSION_NAME_KEY,
           ...(mutation.name === undefined ? {} : { value: mutation.name }),
         });
       } else if (
@@ -183,12 +184,11 @@ export function convertOldPiV4Journal(source: string): {
         typeof mutation.targetId === "string" &&
         ids.has(mutation.targetId)
       ) {
-        const address = entryLabel(mutation.targetId);
         append({
           kind: "value",
           op: mutation.label === undefined ? "delete" : "set",
-          namespace: address.namespace,
-          key: address.key,
+          namespace: PI_ENTRY_LABEL_NAMESPACE,
+          key: mutation.targetId,
           ...(mutation.label === undefined ? {} : { value: mutation.label }),
         });
       } else throw new Error("The legacy Pi v4 journal has an invalid fact.");
@@ -342,6 +342,8 @@ export async function upgradeOldPiV4File(filePath: string): Promise<void> {
   await writePrivateBackup(backupPath, source);
   try {
     await writeFile(stagedPath, journal, { mode: 0o600, flag: "wx" });
+    const { JsonlSessionRepo, NodeExecutionEnv, TODO_CONTEXT } =
+      await import("./pi-legacy-harness.js");
     const repository = new JsonlSessionRepo({
       fileSystem: new NodeExecutionEnv({ cwd: path.dirname(filePath) }),
       sessionsRoot: path.dirname(path.dirname(filePath)),

@@ -1,6 +1,10 @@
 import path from "node:path";
 import { scheduledTaskScriptName, SCRIPT_REVIEW_REQUIRED } from "./schedule-script-policy.js";
-import { nextScheduledRun, type ScheduleStore } from "./schedule-store-core.js";
+import {
+  nextScheduledRun,
+  type ScheduledTaskRuntimeBatchEntry,
+  type ScheduleStore,
+} from "./schedule-store-core.js";
 import type { ScheduledRun, ScheduledTask, ScheduledTaskInput } from "./types.js";
 
 /**
@@ -423,6 +427,7 @@ export interface ScheduleServiceDependencies {
 export function createScheduleServiceCore(dependencies: ScheduleServiceDependencies) {
   const { store, execution } = dependencies;
   const taskTokens = new Map<string, symbol>();
+  const pendingPlanTokens = new Map<string, symbol>();
   const dueQueued = new Map<string, symbol>();
   const dueRetryAt = new Map<string, { at: number; failures: number }>();
   const runningTasks = new Map<string, RunningTask>();
@@ -473,12 +478,14 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
 
   function stopJob(taskId: string): void {
     taskTokens.delete(taskId);
+    pendingPlanTokens.delete(taskId);
     dueQueued.delete(taskId);
     dueRetryAt.delete(taskId);
   }
 
   function stopAllJobs(): void {
     taskTokens.clear();
+    pendingPlanTokens.clear();
     dueQueued.clear();
     dueRetryAt.clear();
     scanFailures = 0;
@@ -1018,64 +1025,190 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     await Promise.allSettled(selected.map(([, state]) => state.promise));
   }
 
+  interface PlannedScheduleUpdate {
+    taskId: string;
+    planToken: symbol;
+    broadcastOnCommit: boolean;
+    stillOwnsPlan(): boolean;
+    entry: ScheduledTaskRuntimeBatchEntry;
+  }
+
+  function planSchedule(
+    task: ScheduledTask,
+    isCurrent: () => boolean,
+    preserveNextRunAt: boolean,
+  ): { armed: boolean; update?: PlannedScheduleUpdate } {
+    stopJob(task.id);
+    if (
+      !isCurrent() ||
+      !started ||
+      !globallyEnabled ||
+      !task.enabled ||
+      (task.workspaceId !== undefined && blockedWorkspaces.has(task.workspaceId))
+    ) {
+      return { armed: false };
+    }
+    // A trigger task has no clock schedule: its watch or link starts it (runEvent).
+    if (task.trigger) return { armed: false };
+    const nowMs = Date.now();
+    const nextRunAt = computeNextRun(task, nowMs);
+    const makePendingUpdate = (
+      patch: ScheduledTaskRuntimeBatchEntry["patch"],
+      broadcastOnCommit: boolean,
+    ): PlannedScheduleUpdate => {
+      const planToken = Symbol(`${broadcastOnCommit ? "expire" : "scheduled"}:${task.id}`);
+      pendingPlanTokens.set(task.id, planToken);
+      const stillOwnsPlan = () =>
+        isCurrent() &&
+        started &&
+        globallyEnabled &&
+        pendingPlanTokens.get(task.id) === planToken &&
+        !(task.workspaceId !== undefined && blockedWorkspaces.has(task.workspaceId));
+      return {
+        taskId: task.id,
+        planToken,
+        broadcastOnCommit,
+        stillOwnsPlan,
+        entry: {
+          id: task.id,
+          patch,
+          expectedUpdatedAt: task.updatedAt,
+          isCurrent: stillOwnsPlan,
+        },
+      };
+    };
+
+    if (task.runAt !== undefined) {
+      if (!preserveNextRunAt) {
+        if (nextRunAt === undefined) {
+          return {
+            armed: false,
+            update: makePendingUpdate(
+              { enabled: false, completedAt: nowMs, nextRunAt: undefined },
+              true,
+            ),
+          };
+        }
+        if (nextRunAt !== task.nextRunAt) {
+          return {
+            armed: true,
+            update: makePendingUpdate({ nextRunAt }, false),
+          };
+        }
+      }
+      if (!isCurrent() || !started || !globallyEnabled) return { armed: false };
+      taskTokens.set(task.id, Symbol(`scheduled:${task.id}`));
+      return { armed: true };
+    }
+
+    if (!preserveNextRunAt && task.expiresAt !== undefined && nowMs > task.expiresAt) {
+      return {
+        armed: false,
+        update: makePendingUpdate(
+          { enabled: false, completedAt: nowMs, nextRunAt: undefined },
+          true,
+        ),
+      };
+    }
+
+    // An overdue task stays due until dispatch publishes its claim.
+    if (!preserveNextRunAt && nextRunAt !== task.nextRunAt) {
+      return {
+        armed: true,
+        update: makePendingUpdate({ nextRunAt }, false),
+      };
+    }
+
+    if (!isCurrent() || !started || !globallyEnabled) return { armed: false };
+    taskTokens.set(task.id, Symbol(`scheduled:${task.id}`));
+    return { armed: true };
+  }
+
+  function clearPendingPlanTokens(plannedUpdates: readonly PlannedScheduleUpdate[]): void {
+    for (const planned of plannedUpdates) {
+      if (pendingPlanTokens.get(planned.taskId) === planned.planToken) {
+        pendingPlanTokens.delete(planned.taskId);
+      }
+    }
+  }
+
+  async function commitPlannedUpdates(
+    plannedUpdates: readonly PlannedScheduleUpdate[],
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    if (plannedUpdates.length === 0 || !isCurrent()) {
+      clearPendingPlanTokens(plannedUpdates);
+      return;
+    }
+    let committed: ScheduledTask[];
+    try {
+      committed = await store.updateRuntimeBatch(
+        plannedUpdates.map((planned) => planned.entry),
+        isCurrent,
+      );
+    } catch (error) {
+      clearPendingPlanTokens(plannedUpdates);
+      throw error;
+    }
+    const committedIds = new Set(committed.map((task) => task.id));
+    const retryRearmIds: string[] = [];
+    for (const planned of plannedUpdates) {
+      const stillOwns = planned.stillOwnsPlan();
+      if (pendingPlanTokens.get(planned.taskId) === planned.planToken) {
+        pendingPlanTokens.delete(planned.taskId);
+      }
+      if (planned.broadcastOnCommit) {
+        if (committedIds.has(planned.taskId) && isCurrent()) {
+          dependencies.broadcast({ taskId: planned.taskId });
+        }
+        continue;
+      }
+      if (!stillOwns) continue;
+      if (committedIds.has(planned.taskId)) {
+        taskTokens.set(planned.taskId, planned.planToken);
+      } else {
+        // A concurrent non-lifecycle runtime write (e.g. chat claim or run record) bumped
+        // updatedAt without stopping this task; re-read and re-arm just this task.
+        retryRearmIds.push(planned.taskId);
+      }
+    }
+    for (const taskId of retryRearmIds) {
+      if (!isCurrent()) return;
+      await withTaskLifecycle(taskId, async () => {
+        if (!isCurrent()) return;
+        const latest = await store.get(taskId);
+        if (latest?.enabled && isCurrent()) {
+          await schedule(latest, isCurrent, false, true);
+        }
+      });
+    }
+  }
+
   async function schedule(
     task: ScheduledTask,
     isCurrent: () => boolean = () => true,
     preserveNextRunAt = false,
     skipSync = false,
   ): Promise<void> {
-    stopJob(task.id);
-    if (
-      !started ||
-      !globallyEnabled ||
-      !task.enabled ||
-      (task.workspaceId !== undefined && blockedWorkspaces.has(task.workspaceId))
-    ) {
-      return;
-    }
-    // A trigger task has no clock schedule: its watch or link starts it (runEvent).
-    if (task.trigger) return;
-    const token = Symbol(`scheduled:${task.id}`);
-    const ownsTask = () =>
-      isCurrent() && started && globallyEnabled && taskTokens.get(task.id) === token;
-    taskTokens.set(task.id, token);
-    const nowMs = Date.now();
-    const nextRunAt = computeNextRun(task, nowMs);
-    if (task.runAt !== undefined) {
-      if (!preserveNextRunAt) {
-        if (nextRunAt === undefined) {
-          stopJob(task.id);
-          await store.updateRuntime(
-            task.id,
-            { enabled: false, completedAt: nowMs, nextRunAt: undefined },
-            isCurrent,
-          );
-          dependencies.broadcast({ taskId: task.id });
-          return;
-        }
-        await store.updateRuntime(task.id, { nextRunAt }, isCurrent);
-        if (!ownsTask()) {
-          if (taskTokens.get(task.id) === token) taskTokens.delete(task.id);
-          return;
+    const planned = planSchedule(task, isCurrent, preserveNextRunAt);
+    if (planned.update) {
+      const { update } = planned;
+      let stillOwns = false;
+      try {
+        await store.updateRuntime(update.taskId, update.entry.patch, isCurrent);
+        stillOwns = update.stillOwnsPlan();
+      } finally {
+        if (pendingPlanTokens.get(update.taskId) === update.planToken) {
+          pendingPlanTokens.delete(update.taskId);
         }
       }
-      if (!skipSync && !wallClockTimer.isSuspended) await requestProcessDue();
-      return;
-    }
-    if (!preserveNextRunAt && task.expiresAt !== undefined && nowMs > task.expiresAt) {
-      stopJob(task.id);
-      await store.updateRuntime(
-        task.id,
-        { enabled: false, completedAt: nowMs, nextRunAt: undefined },
-        isCurrent,
-      );
-      dependencies.broadcast({ taskId: task.id });
-      return;
-    }
-    // An overdue task stays due until dispatch publishes its claim.
-    if (!preserveNextRunAt) await store.updateRuntime(task.id, { nextRunAt }, isCurrent);
-    if (!ownsTask()) {
-      if (taskTokens.get(task.id) === token) taskTokens.delete(task.id);
+      if (update.broadcastOnCommit) {
+        dependencies.broadcast({ taskId: update.taskId });
+        return;
+      }
+      if (!stillOwns) return;
+      taskTokens.set(update.taskId, update.planToken);
+    } else if (!planned.armed) {
       return;
     }
     if (!skipSync && !wallClockTimer.isSuspended) await requestProcessDue();
@@ -1084,14 +1217,31 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
   async function rescheduleAll(): Promise<void> {
     stopAllJobs();
     if (!started || !globallyEnabled) return;
+    const revision = startupRevision;
+    const isCurrent = () => started && globallyEnabled && startupRevision === revision;
+    const plannedUpdates: PlannedScheduleUpdate[] = [];
     for (const task of await store.list()) {
+      if (!isCurrent()) {
+        clearPendingPlanTokens(plannedUpdates);
+        return;
+      }
       if (!task.enabled) continue;
       await withTaskLifecycle(task.id, async () => {
+        if (!isCurrent()) return;
         const latest = await store.get(task.id);
-        if (latest?.enabled) await schedule(latest, () => true, false, true);
+        if (!isCurrent() || !latest?.enabled) return;
+        const planned = planSchedule(latest, isCurrent, false);
+        if (planned.update) plannedUpdates.push(planned.update);
       });
     }
-    if (started && globallyEnabled && !wallClockTimer.isSuspended) {
+    if (!isCurrent()) {
+      clearPendingPlanTokens(plannedUpdates);
+      return;
+    }
+    if (plannedUpdates.length > 0) {
+      await commitPlannedUpdates(plannedUpdates, isCurrent);
+    }
+    if (isCurrent() && !wallClockTimer.isSuspended) {
       await requestProcessDue();
     }
   }
@@ -1323,15 +1473,17 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
       return processDuePromise;
     }
     processDuePromise = (async () => {
-      do {
-        const runCatchUp = processDueCatchUp;
-        processDueCatchUp = false;
-        processDuePending = false;
-        await processDue(Date.now(), runCatchUp);
-      } while (processDuePending && started && globallyEnabled && !wallClockTimer.isSuspended);
-    })().finally(() => {
-      processDuePromise = undefined;
-    });
+      try {
+        do {
+          const runCatchUp = processDueCatchUp;
+          processDueCatchUp = false;
+          processDuePending = false;
+          await processDue(Date.now(), runCatchUp);
+        } while (processDuePending && started && globallyEnabled && !wallClockTimer.isSuspended);
+      } finally {
+        processDuePromise = undefined;
+      }
+    })();
     return processDuePromise;
   }
 
@@ -1442,6 +1594,24 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
         const now = Date.now();
         const tasks = await store.list();
         if (!isCurrent()) return;
+        const plannedUpdates: PlannedScheduleUpdate[] = [];
+        const quarantineTask = async (taskId: string, error: unknown) => {
+          if (!isCurrent()) return;
+          stopJob(taskId);
+          const message = error instanceof Error ? error.message : String(error);
+          await store.updateRuntime(
+            taskId,
+            {
+              enabled: false,
+              nextRunAt: undefined,
+              lastResult: "error",
+              lastError: `Needs attention: ${message}`,
+            },
+            isCurrent,
+          );
+          if (!isCurrent()) return;
+          dependencies.error(`Could not schedule task ${taskId}; it was disabled.`, error);
+        };
         for (const task of tasks) {
           if (!task.enabled && !task.pendingRoutineFires?.length) continue;
           await withTaskLifecycle(task.id, async () => {
@@ -1463,28 +1633,38 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
                 (current.nextRunAt === undefined &&
                   current.expiresAt !== undefined &&
                   now > current.expiresAt);
-              await schedule(current, isCurrent, missed, true);
+              const planned = planSchedule(current, isCurrent, missed);
+              if (planned.update) plannedUpdates.push(planned.update);
               return current;
             } catch (error) {
-              if (!isCurrent()) return undefined;
-              stopJob(task.id);
-              const message = error instanceof Error ? error.message : String(error);
-              await store.updateRuntime(
-                task.id,
-                {
-                  enabled: false,
-                  nextRunAt: undefined,
-                  lastResult: "error",
-                  lastError: `Needs attention: ${message}`,
-                },
-                isCurrent,
-              );
-              if (!isCurrent()) return undefined;
-              dependencies.error(`Could not schedule task ${task.id}; it was disabled.`, error);
+              await quarantineTask(task.id, error);
               return undefined;
             }
           });
-          if (!isCurrent()) return;
+          if (!isCurrent()) {
+            clearPendingPlanTokens(plannedUpdates);
+            return;
+          }
+        }
+        if (plannedUpdates.length > 0 && isCurrent()) {
+          try {
+            await commitPlannedUpdates(plannedUpdates, isCurrent);
+          } catch {
+            if (!isCurrent()) return;
+            for (const planned of plannedUpdates) {
+              if (!isCurrent()) return;
+              await withTaskLifecycle(planned.taskId, async () => {
+                if (!isCurrent()) return;
+                try {
+                  const current = await store.get(planned.taskId);
+                  if (!isCurrent() || !current?.enabled) return;
+                  await schedule(current, isCurrent, false, true);
+                } catch (taskError) {
+                  await quarantineTask(planned.taskId, taskError);
+                }
+              });
+            }
+          }
         }
         if (isCurrent()) {
           await requestProcessDue(true);
@@ -1811,12 +1991,38 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     async resumeWorkspace(workspaceId: string): Promise<void> {
       blockedWorkspaces.delete(workspaceId);
       if (!started || !globallyEnabled) return;
+      const revision = startupRevision;
+      const isCurrent = () =>
+        started &&
+        globallyEnabled &&
+        startupRevision === revision &&
+        !blockedWorkspaces.has(workspaceId);
+      const plannedUpdates: PlannedScheduleUpdate[] = [];
+      let scheduledAny = false;
       for (const task of await store.list()) {
+        if (!isCurrent()) {
+          clearPendingPlanTokens(plannedUpdates);
+          return;
+        }
         if (task.workspaceId !== workspaceId || !task.enabled) continue;
         await withTaskLifecycle(task.id, async () => {
+          if (!isCurrent()) return;
           const latest = await store.get(task.id);
-          if (latest?.enabled && latest.workspaceId === workspaceId) await schedule(latest);
+          if (!isCurrent() || !latest?.enabled || latest.workspaceId !== workspaceId) return;
+          const planned = planSchedule(latest, isCurrent, false);
+          if (planned.armed) scheduledAny = true;
+          if (planned.update) plannedUpdates.push(planned.update);
         });
+      }
+      if (!isCurrent()) {
+        clearPendingPlanTokens(plannedUpdates);
+        return;
+      }
+      if (plannedUpdates.length > 0) {
+        await commitPlannedUpdates(plannedUpdates, isCurrent);
+      }
+      if (scheduledAny && isCurrent() && !wallClockTimer.isSuspended) {
+        await requestProcessDue();
       }
     },
   };

@@ -251,3 +251,166 @@ test("createSecretRedactor handles lone surrogates without throwing URIError", (
     assert.ok(output.includes(MARK));
   }
 });
+
+test("redactUrlCredentials matches the legacy URL userinfo regex across tricky and fuzzed inputs", () => {
+  const legacyUrlUserinfo = /([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/giu;
+  const legacyUrlSecretQuery =
+    /([?&](?:access_token|auth|client_id|code|code_challenge|code_verifier|key|password|private_token|signature|state|token)=)[^&\s"'<>]+/giu;
+  const legacyRedactUrlCredentials = (text: string, placeholder = "***"): string =>
+    text
+      .replace(legacyUrlUserinfo, (_match, scheme: string) => `${scheme}${placeholder}@`)
+      .replace(legacyUrlSecretQuery, (_match, prefix: string) => `${prefix}${placeholder}`);
+
+  const trickyCases = [
+    "",
+    "plain text without urls",
+    "https://alice:secret@example.com/path",
+    "HTTP://USER:PASS@EXAMPLE.COM/path",
+    "http://user@host/foo?token=abc&ref=main",
+    "123https://alice:pw@host.com",
+    "a123https://alice:pw@host.com",
+    "0+.-a1://alice:pw@host.com",
+    "foo_https://alice:pw@host.com",
+    ".https://alice:pw@host.com",
+    "postgres+psycopg://u:p@db.internal:5432/app",
+    "A-Z.0+9://u:p@h",
+    "://u:p@host",
+    "123://u:p@host",
+    ".-+9://u:p@host",
+    "a_1://u:p@host",
+    "a 1://u:p@host",
+    "https:/u:p@host",
+    "https://@host",
+    "a://@b",
+    "https://a@b@host.com",
+    "https://a/b@host.com",
+    "https://a b@host.com",
+    "https://a\tb@host.com",
+    "https://a\nb@host.com",
+    "https://a\rb@host.com",
+    "https://a\vb@host.com",
+    "https://a\fb@host.com",
+    "https://a\u00a0b@host.com",
+    "https://a\u1680b@host.com",
+    "https://a\u2000b@host.com",
+    "https://a\u2028b@host.com",
+    "https://a\u2029b@host.com",
+    "https://a\u202fb@host.com",
+    "https://a\u3000b@host.com",
+    "https://a\ufeffb@host.com",
+    "\u017f://u:p@host.com",
+    "\u212a://u:p@host.com",
+    "http\u017f://u:p@host.com",
+    "123\u212a://u:p@host.com",
+    "https://😀:pass@host.com",
+    "https://user\uD800:pass@host.com",
+    "a://b://c@d",
+    "https://a/b://c@d",
+    "http://:://u@h",
+    "http://:::://u@h",
+    "a://u@b://v@h",
+    "a://u@123://v@h",
+    "a://u@a://v@h",
+    "https://noat/path https://u:p@h",
+    "foo://u1:p1@h1 bar://u2:p2@h2",
+    "https://host/path?token=abc&password=def&monkey=1",
+    "https://host/path?token=abc",
+    "no-query token=abc",
+    "only-question?token",
+    `{"url":"https://alice:secret@example.com/api","blob":"${"abcdef0123456789".repeat(200)}"}`,
+  ];
+
+  for (const placeholder of ["***", "[REDACTED]", "$&$1$$"]) {
+    for (const input of trickyCases) {
+      assert.equal(
+        redactUrlCredentials(input, placeholder),
+        legacyRedactUrlCredentials(input, placeholder),
+        `mismatch for placeholder=${placeholder} input=${JSON.stringify(input)}`,
+      );
+    }
+  }
+
+  // Deterministic fuzz over combinations of scheme chars, separators, whitespace, and query tokens.
+  const alphabet = [
+    "a",
+    "Z",
+    "0",
+    "+",
+    ".",
+    "-",
+    "_",
+    ":",
+    "/",
+    "://",
+    "@",
+    " ",
+    "\t",
+    "\u00a0",
+    "?",
+    "&",
+    "=",
+    "token",
+    "\u017f",
+    "\u212a",
+  ];
+  let seed = 0x12345678;
+  const nextInt = (max: number): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % max;
+  };
+  for (let i = 0; i < 500; i += 1) {
+    const len = 1 + nextInt(18);
+    let sample = "";
+    for (let j = 0; j < len; j += 1) {
+      sample += alphabet[nextInt(alphabet.length)]!;
+    }
+    assert.equal(
+      redactUrlCredentials(sample, "***"),
+      legacyRedactUrlCredentials(sample, "***"),
+      `fuzz mismatch on ${JSON.stringify(sample)}`,
+    );
+  }
+});
+
+test("redactUrlCredentials stays strictly linear on large scheme-valid blobs and repeated delimiters", () => {
+  const blob64k = "abcdef0123456789".repeat(4096);
+  const blob100k = "abcdef0123456789".repeat(6250);
+  const payloads = [
+    {
+      label: "64KB minified JSON without URL",
+      input: `{"data":"${blob64k}"}`,
+      expected: `{"data":"${blob64k}"}`,
+    },
+    {
+      label: "64KB minified JSON with embedded URL credentials",
+      input: `{"url":"https://alice:secret@example.com/api","data":"${blob64k}"}`,
+      expected: `{"url":"https://***@example.com/api","data":"${blob64k}"}`,
+    },
+    {
+      label: "100KB single-line minified JS/base64",
+      input: `const bundle="${blob100k}";`,
+      expected: `const bundle="${blob100k}";`,
+    },
+    {
+      label: "100KB single-line with trailing @ and no userinfo match",
+      input: `@https://${blob100k}`,
+      expected: `@https://${blob100k}`,
+    },
+    {
+      label: "repeated scheme delimiters",
+      input: `${"a://".repeat(10_000)}u:p@host`,
+      expected: `${"a://".repeat(10_000)}***@host`,
+    },
+  ];
+
+  for (const { label, input, expected } of payloads) {
+    const start = performance.now();
+    const actual = redactUrlCredentials(input);
+    const elapsedMs = performance.now() - start;
+    assert.equal(actual, expected, `${label}: output mismatch`);
+    assert.ok(
+      elapsedMs < 100,
+      `${label}: expected linear-time redaction (< 100 ms), took ${elapsedMs.toFixed(2)} ms`,
+    );
+  }
+});

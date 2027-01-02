@@ -1,0 +1,18 @@
+<resources>
+    <!-- Phase 3 multi-host registry: connection status and machine presentation labels. -->
+    <string name="host_registry_status_online">Online</string>
+    <string name="host_registry_status_connecting">Connecting…</string>
+    <string name="host_registry_status_offline">Offline</string>
+    <string name="host_registry_status_needs_pairing">Needs pairing</string>
+    <string name="host_registry_status_revoked">Access revoked</string>
+    <plurals name="host_registry_status_online_running">
+        <item quantity="one">Online · %1$d running</item>
+        <item quantity="other">Online · %1$d running</item>
+    </plurals>
+    <string name="host_registry_status_offline_last_seen">Offline · last seen %1$s</string>
+    <string name="host_registry_default_computer">Default computer</string>
+    <string name="host_registry_machine_nickname">Nickname</string>
+    <string name="host_registry_hidden_from_inbox">Hidden from Inbox, still paired</string>
+    <string name="host_registry_run_on_title">Run on</string>
+    <string name="host_registry_pair_again">Pair again</string>
+</resources>

@@ -109,11 +109,8 @@ async function openConnector(name: string) {
 /** Opens a saved connector's page and its Advanced SettingsDisclosure (model access, Edit or Manage). */
 async function openAdvanced(name: string) {
   await openConnector(name);
-  const summary = screen.getByText("Advanced").closest("summary");
-  assert.ok(summary, "Advanced should render as a SettingsDisclosure summary");
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  if (!details.open) fireEvent.click(summary);
+  const trigger = screen.getByRole("button", { name: /^Advanced/u });
+  if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
 }
 
 test("the directory starts with a few connectors, shows all on request, and searching narrows it", async () => {
@@ -218,27 +215,31 @@ test("a connector's page names the server its controls act on", async () => {
 test("connector detail folds Advanced in SettingsDisclosure with live summary, opens when hidden, and keeps Remove outside", async () => {
   mount();
   await openConnector("Files");
-  const summary = screen.getByText("Advanced").closest("summary");
-  assert.ok(summary);
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  assert.equal(details.open, false);
-  assert.match(summary.textContent ?? "", /On demand · Command, arguments and environment/u);
+  const trigger = screen.getByRole("button", { name: /^Advanced/u });
+  const disclosure = trigger.closest("[data-state]") as HTMLElement | null;
+  assert.ok(disclosure);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.match(trigger.textContent ?? "", /On demand · Command, arguments and environment/u);
   const removeButton = screen.getByRole("button", { name: "Remove Files" });
-  assert.equal(details.contains(removeButton), false, "Remove must stay outside the Advanced fold");
+  assert.equal(
+    disclosure.contains(removeButton),
+    false,
+    "Remove must stay outside the Advanced fold",
+  );
   cleanup();
 
   mount({
     "mcp:list": () => [{ ...localServer, exposure: "hidden" }],
   });
   await openConnector("Files");
-  const hiddenSummary = screen.getByText("Advanced").closest("summary");
-  assert.ok(hiddenSummary);
-  const hiddenDetails = hiddenSummary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(hiddenDetails);
-  assert.equal(hiddenDetails.open, true, "Advanced opens automatically when Off for the model");
+  const hiddenTrigger = screen.getByRole("button", { name: /^Advanced/u });
+  assert.equal(
+    hiddenTrigger.getAttribute("aria-expanded"),
+    "true",
+    "Advanced opens automatically when Off for the model",
+  );
   assert.match(
-    hiddenSummary.textContent ?? "",
+    hiddenTrigger.textContent ?? "",
     /Off for the model · Command, arguments and environment/u,
   );
 });
@@ -925,16 +926,13 @@ test("iMCP setup leads from download to Open, then saves a connection that runs 
   app = { supported: true, installed: true, open: false, command: IMCP_SERVER };
   fireEvent.click(within(dialog).getByRole("button", { name: "Check again" }));
   await within(dialog).findByText("Installed");
-  const detailsSummary = within(dialog).getByText("Connection details").closest("summary");
-  assert.ok(detailsSummary);
-  const details = detailsSummary.closest("details");
-  assert.ok(details);
-  assert.equal(details.open, false);
-  assert.equal(detailsSummary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
-  fireEvent.click(detailsSummary);
-  assert.equal(details.open, true);
-  fireEvent.click(detailsSummary);
-  assert.equal(details.open, false);
+  const detailsTrigger = within(dialog).getByRole("button", { name: /^Connection details/u });
+  assert.equal(detailsTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(detailsTrigger.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+  fireEvent.click(detailsTrigger);
+  assert.equal(detailsTrigger.getAttribute("aria-expanded"), "true");
+  fireEvent.click(detailsTrigger);
+  assert.equal(detailsTrigger.getAttribute("aria-expanded"), "false");
   assert.ok(within(dialog).getByText(IMCP_SERVER), "Connection details show exactly what runs");
   fireEvent.click(within(dialog).getByRole("button", { name: "Open iMCP" }));
   await within(dialog).findByText("Open");
@@ -1913,9 +1911,8 @@ test("a pending connector keeps values masked and requires the explicit launch r
     assert.match((await findTile("Files")).textContent ?? "", /Needs approval/u),
   );
   await openConnector("Files");
-  const advancedSummary = screen.getByText("Advanced").closest("summary");
-  assert.ok(advancedSummary);
-  fireEvent.click(advancedSummary);
+  const advancedTrigger = screen.getByRole("button", { name: /^Advanced/u });
+  fireEvent.click(advancedTrigger);
   const group = await screen.findByRole("group", { name: "Files needs approval" });
   assert.match(group.textContent ?? "", /Added outside Aiden — Approve to run/u);
   assert.match(
@@ -2308,17 +2305,17 @@ test("preset setup dialogs never trap initial focus inside collapsed Connection 
     const dialog = await screen.findByRole("dialog", {
       name: new RegExp(`Set up ${state.preset.name}`, "u"),
     });
-    const summary = within(dialog).getByText("Connection details").closest("summary");
-    assert.ok(summary, `${state.preset.id} renders Connection details summary`);
-    assert.equal(summary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
-    const details = summary.closest("details");
-    assert.ok(details);
-    assert.equal(details.open, false);
+    const trigger = within(dialog).getByRole("button", { name: /^Connection details/u });
+    assert.equal(trigger.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    const panel = document.getElementById(trigger.getAttribute("aria-controls")!);
+    assert.ok(panel);
+    assert.equal(panel.hidden, true);
 
     const active = document.activeElement as HTMLElement | null;
     assert.ok(active && dialog.contains(active), `${state.preset.id} focuses a dialog control`);
     assert.equal(
-      active.closest("details:not([open])") !== null && active.tagName !== "SUMMARY",
+      panel.contains(active),
       false,
       `${state.preset.id} does not trap focus inside collapsed Connection details`,
     );
@@ -2334,12 +2331,12 @@ test("preset setup dialogs never trap initial focus inside collapsed Connection 
     );
 
     if (state === nonePreset) {
-      fireEvent.click(summary);
-      assert.equal(details.open, true);
+      fireEvent.click(trigger);
+      assert.equal(trigger.getAttribute("aria-expanded"), "true");
       const nameInput = within(dialog).getByPlaceholderText(state.preset.name);
       fireEvent.change(nameInput, { target: { value: "Custom Local Name" } });
-      fireEvent.click(summary);
-      assert.equal(details.open, false);
+      fireEvent.click(trigger);
+      assert.equal(trigger.getAttribute("aria-expanded"), "false");
       fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
       await waitFor(() => assert.equal(savedServers(calls).length, 1));
       assert.equal(savedServers(calls)[0]?.name, "Custom Local Name");

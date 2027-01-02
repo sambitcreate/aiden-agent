@@ -5,9 +5,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
-import { createDefaultAppearanceConfig, type AppearanceMode } from "../../shared/appearance";
+import { manualFrames } from "../../lib/frames-test-support";
+import {
+  createDefaultAppearanceConfig,
+  type AppearanceConfig,
+  type AppearanceMode,
+} from "../../shared/appearance";
+import {
+  applyKeybindingMutation,
+  effectiveBindings,
+  prettyAccelerator,
+} from "../../shared/keybindings";
 import { TooltipProvider } from "../ui";
 import { AppearanceSettings } from "./appearance-settings";
+import { SettingsAnchorContext } from "./settings-page";
 
 afterEach(cleanup);
 
@@ -28,7 +39,10 @@ async function mount() {
   });
   const api = window.aidenAPI as unknown as Record<string, unknown>;
   api.nativeTheme = {
-    getInfo: async () => ({ themeSource, shouldUseDarkColors: themeSource === "dark" }),
+    getInfo: async () => ({
+      themeSource,
+      shouldUseDarkColors: themeSource === "dark",
+    }),
     onChanged: () => () => undefined,
     setThemeSource: (mode: AppearanceMode) =>
       new Promise<void>((resolve, reject) => {
@@ -158,13 +172,13 @@ test("every theme tile previews the light or dark look the chosen mode gives it"
 
 test("ChatPreferenceField renders accessible InfoHint triggers for secondary caveats", async () => {
   await mount();
-  const chatDetailsSummary = screen.getByText("Chat details").closest("summary");
-  assert.ok(chatDetailsSummary);
-  fireEvent.click(chatDetailsSummary);
+  const chatDetailsTrigger = screen.getByRole("button", { name: /^Chat details/u });
+  fireEvent.click(chatDetailsTrigger);
   const hints: Array<[string, RegExp]> = [
     ["About work details", /Verbose keeps tool activity open in history/u],
     ["About collapsing work details", /manual choices always take priority/u],
     ["About send behavior while busy", /Steer accepts text only/u],
+    ["About Chat bubbles", /left scrubber rail, calm working bubble/u],
   ];
   for (const [name, expected] of hints) {
     const trigger = screen.getByRole("button", { name });
@@ -176,13 +190,12 @@ test("ChatPreferenceField renders accessible InfoHint triggers for secondary cav
 
 test("secondary chat tuning and Quick Chat fold into SettingsDisclosure cards with live summaries", async () => {
   await mount();
-  const chatDetailsSummary = screen.getByText("Chat details").closest("summary");
-  assert.ok(chatDetailsSummary);
-  const chatDetails = chatDetailsSummary.closest("details") as HTMLDetailsElement | null;
+  const chatDetailsTrigger = screen.getByRole("button", { name: /^Chat details/u });
+  const chatDetails = chatDetailsTrigger.closest("[data-state]") as HTMLElement | null;
   assert.ok(chatDetails);
-  assert.equal(chatDetails.open, false);
+  assert.equal(chatDetailsTrigger.getAttribute("aria-expanded"), "false");
   assert.match(
-    chatDetailsSummary.textContent ?? "",
+    chatDetailsTrigger.textContent ?? "",
     /On completion · Tool activity off · Context usage shown/u,
   );
 
@@ -190,12 +203,9 @@ test("secondary chat tuning and Quick Chat fold into SettingsDisclosure cards wi
   const workDetails = screen.getByRole("combobox", { name: "Work details" });
   assert.equal(chatDetails.contains(workDetails), false);
 
-  const quickChatSummary = screen.getByText("Quick Chat").closest("summary");
-  assert.ok(quickChatSummary);
-  const quickChatDetails = quickChatSummary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(quickChatDetails);
-  assert.equal(quickChatDetails.open, false);
-  assert.match(quickChatSummary.textContent ?? "", /Temporary · Stays open/u);
+  const quickChatTrigger = screen.getByRole("button", { name: /^Quick Chat/u });
+  assert.equal(quickChatTrigger.getAttribute("aria-expanded"), "false");
+  assert.match(quickChatTrigger.textContent ?? "", /Temporary · Stays open/u);
 });
 
 async function mountForDebouncedSave(waitForSave?: Promise<void>) {
@@ -215,7 +225,10 @@ async function mountForDebouncedSave(waitForSave?: Promise<void>) {
   });
   const api = window.aidenAPI as unknown as Record<string, unknown>;
   api.nativeTheme = {
-    getInfo: async () => ({ themeSource: "system", shouldUseDarkColors: false }),
+    getInfo: async () => ({
+      themeSource: "system",
+      shouldUseDarkColors: false,
+    }),
     onChanged: () => () => undefined,
     setThemeSource: async () => undefined,
   };
@@ -226,6 +239,7 @@ async function mountForDebouncedSave(waitForSave?: Promise<void>) {
       </QueryClientProvider>
     </TooltipProvider>,
   );
+  fireEvent.click(await screen.findByRole("button", { name: /^Chat details/u }));
   const toggle = await screen.findByRole("switch", { name: "Show tool activity" });
   await waitFor(() => assert.equal(toggle.hasAttribute("aria-busy"), false));
   return { patches, toggle };
@@ -252,4 +266,356 @@ test("unmounting after the timer fired does not enqueue a duplicate in-flight ap
   releaseSave();
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(patches.length, 1, "an already-enqueued write must not be flushed twice on unmount");
+});
+
+function installChatBubblesAppearanceIpc(options?: {
+  getAppearanceState?: () =>
+    | { appearance: AppearanceConfig; pending: boolean }
+    | Promise<{ appearance: AppearanceConfig; pending: boolean }>;
+  onSet?: (patch: unknown) => unknown;
+  nativeTheme?: Record<string, unknown>;
+}) {
+  const defaults = createDefaultAppearanceConfig();
+  installBotTestIpc({
+    "settings:getAppearanceState":
+      options?.getAppearanceState ?? (() => ({ appearance: defaults, pending: false })),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": options?.onSet ?? ((patch: unknown) => patch),
+    "bots:list": () => [],
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = options?.nativeTheme ?? {
+    getInfo: async () => ({
+      themeSource: "system",
+      shouldUseDarkColors: false,
+      shouldUseHighContrastColors: false,
+    }),
+    onChanged: () => () => undefined,
+    setThemeSource: async () => undefined,
+  };
+}
+
+function renderAppearance(anchor: { section: "experiments"; request: number } | null = null) {
+  return render(
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <SettingsAnchorContext.Provider value={anchor}>
+          <AppearanceSettings />
+        </SettingsAnchorContext.Provider>
+      </QueryClientProvider>
+    </TooltipProvider>,
+  );
+}
+
+test("Chat bubbles renders with Experimental badge in Chat group and toggles chatViewStyle between cards and classic", async () => {
+  const saved: AppearanceConfig[] = [];
+  installChatBubblesAppearanceIpc({
+    onSet: (patch) => {
+      const appearance = (patch as { appearance?: AppearanceConfig }).appearance;
+      if (appearance) saved.push(appearance);
+      return patch;
+    },
+  });
+
+  renderAppearance();
+
+  const toggle = (await screen.findByRole("switch", { name: "Chat bubbles" })) as HTMLButtonElement;
+  await waitFor(() => assert.equal(toggle.disabled, false));
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  assert.ok(screen.getByText("Experimental"));
+
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    assert.equal(toggle.getAttribute("aria-checked"), "true");
+    assert.equal(saved[saved.length - 1]?.chatViewStyle, "cards");
+  });
+
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    assert.equal(toggle.getAttribute("aria-checked"), "false");
+    assert.equal(saved[saved.length - 1]?.chatViewStyle, "classic");
+  });
+});
+
+test("Chat bubbles blocks toggles until hydrated so persisted AppearanceConfig is never clobbered", async () => {
+  const saved: AppearanceConfig[] = [];
+  let resolveHydration!: (value: { appearance: AppearanceConfig; pending: boolean }) => void;
+  const customAppearance: AppearanceConfig = {
+    ...createDefaultAppearanceConfig(),
+    mode: "dark",
+    uiFontSize: 16,
+    chatWidth: "wide",
+  };
+  installChatBubblesAppearanceIpc({
+    getAppearanceState: () =>
+      new Promise<{ appearance: AppearanceConfig; pending: boolean }>((resolve) => {
+        resolveHydration = resolve;
+      }),
+    onSet: (patch) => {
+      const appearance = (patch as { appearance?: AppearanceConfig }).appearance;
+      if (appearance) saved.push(appearance);
+      return patch;
+    },
+  });
+
+  renderAppearance();
+  const toggle = (await screen.findByRole("switch", { name: "Chat bubbles" })) as HTMLButtonElement;
+  assert.equal(toggle.disabled, true, "disabled before hydration completes");
+  fireEvent.click(toggle);
+  assert.equal(saved.length, 0, "clicking before hydration must not save defaults");
+
+  resolveHydration({ appearance: customAppearance, pending: false });
+  await waitFor(() => assert.equal(toggle.disabled, false));
+
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0]?.chatViewStyle, "cards");
+    assert.equal(saved[0]?.mode, "dark");
+    assert.equal(saved[0]?.uiFontSize, 16);
+    assert.equal(saved[0]?.chatWidth, "wide");
+  });
+});
+
+test("Chat bubbles save failures surface in SettingsSaveBanner with Retry and Dismiss", async () => {
+  const saved: AppearanceConfig[] = [];
+  let attempts = 0;
+  installChatBubblesAppearanceIpc({
+    onSet: (patch) => {
+      attempts += 1;
+      if (attempts === 1) return Promise.reject(new Error("Disk full"));
+      const appearance = (patch as { appearance?: AppearanceConfig }).appearance;
+      if (appearance) saved.push(appearance);
+      return patch;
+    },
+  });
+
+  renderAppearance();
+  const toggle = (await screen.findByRole("switch", { name: "Chat bubbles" })) as HTMLButtonElement;
+  await waitFor(() => assert.equal(toggle.disabled, false));
+
+  fireEvent.click(toggle);
+  await waitFor(() => assert.ok(document.querySelector('[role="alert"]')));
+  const banner = screen.getByRole("alert");
+  assert.match(banner.textContent ?? "", /Appearance changes are not saved/u);
+  assert.match(banner.textContent ?? "", /Disk full/u);
+  assert.ok(within(banner).getByRole("button", { name: "Dismiss" }));
+
+  const retryButton = within(banner).getByRole("button", { name: "Retry" }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(retryButton.disabled, false));
+  fireEvent.click(retryButton);
+  await waitFor(() => {
+    assert.equal(document.querySelector('[role="alert"]') === null, true);
+    assert.equal(saved[saved.length - 1]?.chatViewStyle, "cards");
+  });
+});
+
+test("Chat bubbles preserves native dark mode and high contrast when toggled", async () => {
+  type NativeThemePayload = {
+    themeSource: "system" | "light" | "dark";
+    shouldUseDarkColors: boolean;
+    shouldUseHighContrastColors?: boolean;
+  };
+  const nativeListener: { current: ((info: NativeThemePayload) => void) | null } = {
+    current: null,
+  };
+  installChatBubblesAppearanceIpc({
+    nativeTheme: {
+      getInfo: async () => ({
+        themeSource: "system",
+        shouldUseDarkColors: true,
+        shouldUseHighContrastColors: true,
+      }),
+      onChanged: (listener: (info: NativeThemePayload) => void) => {
+        nativeListener.current = listener;
+        return () => {
+          nativeListener.current = null;
+        };
+      },
+      setThemeSource: async () => undefined,
+    },
+  });
+
+  const events: Array<{ scheme?: string; systemHighContrast?: boolean }> = [];
+  const onAppearanceChange = (event: Event) => {
+    const detail = (event as CustomEvent<{ scheme?: string; systemHighContrast?: boolean }>).detail;
+    if (detail) events.push(detail);
+  };
+  window.addEventListener("aiden:appearance-changed", onAppearanceChange);
+
+  try {
+    renderAppearance();
+    const toggle = (await screen.findByRole("switch", {
+      name: "Chat bubbles",
+    })) as HTMLButtonElement;
+    await waitFor(() => assert.equal(toggle.disabled, false));
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      assert.ok(events.length > 0);
+      const last = events[events.length - 1];
+      assert.equal(last?.scheme, "dark");
+      assert.equal(last?.systemHighContrast, true);
+    });
+
+    nativeListener.current?.({
+      themeSource: "system",
+      shouldUseDarkColors: false,
+      shouldUseHighContrastColors: false,
+    });
+    await waitFor(() => {
+      const last = events[events.length - 1];
+      assert.equal(last?.scheme, "light");
+      assert.equal(last?.systemHighContrast, false);
+    });
+  } finally {
+    window.removeEventListener("aiden:appearance-changed", onAppearanceChange);
+  }
+});
+
+function anchorScrollport(middle: number) {
+  const port = document.createElement("div");
+  port.style.overflowY = "auto";
+  document.body.append(port);
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = function () {
+    port.scrollTop = middle;
+  };
+  return {
+    port,
+    restore: () => {
+      HTMLElement.prototype.scrollIntoView = original;
+    },
+  };
+}
+
+test("opening the experiments anchor glides the Chat bubbles row into view, or jumps under Reduce Motion", async () => {
+  installChatBubblesAppearanceIpc();
+  const frames = manualFrames();
+  const { port, restore } = anchorScrollport(520);
+  const anchored = (
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <SettingsAnchorContext.Provider value={{ section: "experiments", request: 1 }}>
+          <AppearanceSettings />
+        </SettingsAnchorContext.Provider>
+      </QueryClientProvider>
+    </TooltipProvider>
+  );
+  try {
+    render(anchored, { container: port });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    assert.equal(port.scrollTop, 0);
+    for (let frame = 0; frame < 10 && frames.pending() > 0; frame += 1) frames.advance(60);
+    assert.equal(port.scrollTop, 520);
+    cleanup();
+
+    port.scrollTop = 0;
+    document.documentElement.dataset.reduceMotion = "true";
+    render(anchored, { container: port });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    assert.equal(port.scrollTop, 520);
+    assert.equal(frames.pending(), 0);
+  } finally {
+    delete document.documentElement.dataset.reduceMotion;
+    frames.restore();
+    restore();
+    port.remove();
+  }
+});
+
+test("Send behavior while busy shows the active submit and alternate busy-send shortcuts", async () => {
+  let overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+Shift+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.submit",
+    binding: "Command+Return",
+  });
+  installBotTestIpc({
+    "settings:getAppearanceState": () => ({
+      appearance: { ...createDefaultAppearanceConfig(), mode: "system" },
+      pending: false,
+    }),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": (patch: unknown) => patch,
+    "bots:list": () => [],
+    "shortcut:get": () => ({ overrides, effective: effectiveBindings(overrides), global: [] }),
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = {
+    getInfo: async () => ({ themeSource: "system", shouldUseDarkColors: false }),
+    onChanged: () => () => undefined,
+    setThemeSource: async () => undefined,
+  };
+  render(
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <AppearanceSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
+  );
+
+  const submitLabel = prettyAccelerator("Command+Return");
+  const alternateLabel = prettyAccelerator("Command+Shift+Return");
+  await screen.findByText(
+    `${submitLabel} and the Send button use this default while a response runs.`,
+  );
+  const infoTrigger = screen.getByRole("button", { name: "About send behavior while busy" });
+  fireEvent.click(infoTrigger);
+  await screen.findByText(`${alternateLabel} uses the other action. Steer accepts text only.`);
+});
+
+test("embedded LinksSettings failures route into AppearanceSettings sticky SettingsSaveBanner with Retry and Dismiss", async () => {
+  let shouldFail = true;
+  installBotTestIpc({
+    "settings:getAppearanceState": () => ({
+      appearance: { ...createDefaultAppearanceConfig(), mode: "system" },
+      pending: false,
+    }),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": (patch: unknown) => patch,
+    "bots:list": () => [],
+    "browser:link-preference": () => "browser",
+    "browser:set-link-preference": (value: unknown) => {
+      if (shouldFail) throw new Error("IPC channel closed");
+      return value;
+    },
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = {
+    getInfo: async () => ({
+      themeSource: "system",
+      shouldUseDarkColors: false,
+      shouldUseHighContrastColors: false,
+    }),
+    onChanged: () => () => undefined,
+    setThemeSource: async () => undefined,
+  };
+  render(
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <AppearanceSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
+  );
+  const trigger = await screen.findByRole("combobox", {
+    name: "Open chat links in",
+  });
+  await waitFor(() => assert.match(trigger.textContent ?? "", /Aiden browser/u));
+
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("option", { name: "System browser" }));
+
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Could not save Open chat links in\./u);
+  assert.match(alert.textContent ?? "", /IPC channel closed/u);
+  assert.ok(alert.closest("[data-settings-save-banner]"));
+  assert.equal((trigger as HTMLButtonElement).disabled, false);
+
+  shouldFail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
+  await waitFor(() => assert.match(trigger.textContent ?? "", /System browser/u));
 });

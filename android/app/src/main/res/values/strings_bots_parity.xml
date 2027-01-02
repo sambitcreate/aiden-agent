@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Bots tab & templates -->
+    <string name="bots_browse_templates">Browse templates</string>
+    <string name="bot_templates_title">Templates</string>
+    <string name="bot_templates_use">Use template</string>
+    <string name="bot_templates_sample_quote">“%1$s”</string>
+    <string name="bots_loading_grid">Loading Bots</string>
+
+    <!-- Hatch flow -->
+    <string name="bot_hatch_step_progress">Step %1$d of %2$d</string>
+    <string name="bot_hatch_colors_label">Color</string>
+    <string name="bot_hatch_shapes_label">Shape</string>
+
+    <!-- Bot profile -->
+    <string name="bot_profile_more_title">More</string>
+    <string name="bot_profile_photo_preview_cd">New photo preview</string>
+    <string name="bot_profile_use_photo">Use this photo</string>
+    <string name="bot_profile_remove_photo_title">Remove photo?</string>
+    <string name="bot_profile_remove_photo_body">The Bot goes back to its character.</string>
+
+    <!-- Bot advanced -->
+    <string name="bot_advanced_photos_model">Photos</string>
+    <string name="bot_advanced_photos_unavailable">To look at photos, add an AI that can see images on your computer.</string>
+    <string name="bot_advanced_skills">Skills</string>
+    <string name="bot_advanced_other">Other</string>
+    <string name="bot_advanced_schedules_turn_on">%1$s — Turn on Scheduled tasks</string>
+    <string name="bot_advanced_option_unavailable">%1$s — Unavailable</string>
+    <string name="bot_advanced_discard_title">Discard changes?</string>
+    <string name="bot_advanced_discard_body">Your unsaved changes to this Bot’s settings will be lost.</string>
+    <string name="bot_advanced_discard_confirm">Discard changes</string>
+    <string name="bot_advanced_keep_editing">Keep editing</string>
+
+    <!-- Destructive / high-impact confirmations -->
+    <string name="bot_routine_delete_confirm_title">Delete “%1$s”?</string>
+    <string name="bot_routine_delete_confirm_body">This routine will stop running on your computer. This can’t be undone.</string>
+    <string name="bot_watch_run_confirm_title">Run “%1$s” now?</string>
+    <string name="bot_watch_run_confirm_body">This checks the watch immediately on your computer and may start a Bot turn.</string>
+    <string name="bot_open_work_dismiss_confirm_title">Dismiss “%1$s”?</string>
+    <string name="bot_open_work_dismiss_confirm_body">This marks the open work item as dismissed.</string>
+    <string name="bot_open_work_stop_confirm_title">Stop “%1$s”?</string>
+    <string name="bot_open_work_stop_confirm_body">This asks your computer to stop the running work.</string>
+    <string name="bot_open_work_stop_dismiss_confirm_title">Stop and dismiss “%1$s”?</string>
+    <string name="bot_open_work_stop_dismiss_confirm_body">This asks your computer to stop the running work and dismiss the item.</string>
+
+    <!-- Routine models -->
+    <string name="bot_routine_models_loading">Loading routine models</string>
+    <string name="bot_thinking_level_off">Off</string>
+    <string name="bot_thinking_level_minimal">Minimal</string>
+    <string name="bot_thinking_level_low">Low</string>
+    <string name="bot_thinking_level_medium">Medium</string>
+    <string name="bot_thinking_level_high">High</string>
+    <string name="bot_thinking_level_xhigh">Extra high</string>
+    <string name="bot_thinking_level_max">Max</string>
+
+    <!-- Bot peers formatted labels -->
+    <string name="bot_peers_kind_request">Request</string>
+    <string name="bot_peers_kind_question">Question</string>
+    <string name="bot_peers_kind_status">Status</string>
+    <string name="bot_peers_kind_fyi">FYI</string>
+    <string name="bot_peers_kind_result">Result</string>
+    <string name="bot_peers_state_waiting">Waiting</string>
+    <string name="bot_peers_state_queued">Queued</string>
+    <string name="bot_peers_state_running">Running</string>
+    <string name="bot_peers_state_interrupted">Interrupted</string>
+    <string name="bot_peers_state_stopping">Stopping</string>
+    <string name="bot_peers_state_completed">Completed</string>
+    <string name="bot_peers_state_failed">Failed</string>
+    <string name="bot_peers_state_cancelled">Cancelled</string>
+    <string name="bot_peers_state_expired">Expired</string>
+    <string name="bot_peers_state_uncertain">Uncertain</string>
+    <string name="bot_peers_return_reserved">Reserved</string>
+    <string name="bot_peers_return_waiting">Waiting</string>
+    <string name="bot_peers_return_queued">Queued</string>
+    <string name="bot_peers_return_delivered">Delivered</string>
+    <string name="bot_peers_return_not_applicable">Not applicable</string>
+
+    <!-- Allowed without asking -->
+    <string name="bot_allowed_no_access">This Mac hasn’t granted access to this list.</string>
+    <string name="bot_allowed_loading">Loading allowed actions…</string>
+    <string name="bot_allowed_empty">Choose Always allow on a Bot’s approval card to stop a question you keep answering.</string>
+    <string name="bot_allowed_added_date">Added %1$s</string>
+    <string name="bot_allowed_not_used">Not used yet</string>
+    <plurals name="bot_allowed_used_times">
+        <item quantity="one">Used %1$d time</item>
+        <item quantity="other">Used %1$d times</item>
+    </plurals>
+    <string name="bot_allowed_removing">Removing…</string>
+    <string name="bot_allowed_load_failed">Allowed without asking couldn’t be loaded. Please try again.</string>
+    <string name="bot_allowed_remove_failed">That entry wasn’t removed. Please try again.</string>
+</resources>

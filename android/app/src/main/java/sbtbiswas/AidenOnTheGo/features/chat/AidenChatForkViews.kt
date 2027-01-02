@@ -11,12 +11,14 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -31,16 +34,15 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import sbtbiswas.AidenOnTheGo.features.shared.AidenStillBottomSheet
 import sbtbiswas.AidenOnTheGo.models.AidenChatForkSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatForkSummaryState
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenActivityDot
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
@@ -174,7 +176,18 @@ fun AidenForkSummaryCard(
                     FocusLine(summary.focus, palette)
                 }
                 AidenChatForkSummaryState.FAILED -> {
-                    SummaryTitle(palette)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = palette.warning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        SummaryTitle(palette)
+                    }
                     Text(
                         text = stringResource(
                             R.string.chat_fork_summary_failed,
@@ -242,11 +255,6 @@ private fun ReadySummary(
         Spacer(modifier = Modifier.width(4.dp))
         SummaryTitle(palette)
     }
-    Text(
-        text = stringResource(R.string.chat_fork_summary_note),
-        style = MaterialTheme.typography.bodySmall,
-        color = palette.secondary
-    )
     AnimatedVisibility(
         visible = expanded,
         enter = if (reduceMotion) EnterTransition.None else {
@@ -259,6 +267,11 @@ private fun ReadySummary(
         }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+            Text(
+                text = stringResource(R.string.chat_fork_summary_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary
+            )
             FocusLine(summary.focus, palette)
             summary.text?.let { body(it) }
         }
@@ -285,7 +298,8 @@ private fun FocusLine(focus: String?, palette: AidenPalette) {
     )
 }
 
-/** Confirms "Fork with summary…" with an optional focus for the summary. */
+/** Confirms "Fork with summary…" with an optional focus for the summary in a bottom sheet. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AidenForkSummaryDialog(
     palette: AidenPalette,
@@ -293,43 +307,87 @@ fun AidenForkSummaryDialog(
     onDismiss: () -> Unit,
     onConfirm: (String?) -> Unit
 ) {
+    val reduceMotion = aidenReduceMotion()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
     var focus by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.chat_fork_dialog_title), fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    stringResource(R.string.chat_fork_dialog_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondary
+
+    val closeSheet: () -> Unit = {
+        if (reduceMotion) {
+            onDismiss()
+        } else {
+            scope.launch { sheetState.hide() }.invokeOnCompletion {
+                if (!sheetState.isVisible) onDismiss()
+            }
+        }
+    }
+
+    val sheetContent: @Composable () -> Unit = {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.chat_fork_dialog_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.foreground,
+                modifier = Modifier.semantics { heading() }
+            )
+            Text(
+                text = stringResource(R.string.chat_fork_dialog_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary
+            )
+            TextField(
+                value = focus,
+                onValueChange = {
+                    focus = it.take(AidenRemoteProtocol.MAX_FORK_SUMMARY_FOCUS_LENGTH)
+                },
+                label = { Text(stringResource(R.string.chat_fork_focus_label)) },
+                placeholder = { Text(stringResource(R.string.chat_fork_focus_placeholder)) },
+                supportingText = {
+                    Text("${focus.length} / ${AidenRemoteProtocol.MAX_FORK_SUMMARY_FOCUS_LENGTH}")
+                },
+                colors = aidenTextFieldColors(),
+                minLines = 2,
+                maxLines = 5,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                AidenTonalButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = closeSheet
                 )
-                TextField(
-                    value = focus,
-                    onValueChange = {
-                        focus = it.take(AidenRemoteProtocol.MAX_FORK_SUMMARY_FOCUS_LENGTH)
-                    },
-                    label = { Text(stringResource(R.string.chat_fork_focus_label)) },
-                    placeholder = { Text(stringResource(R.string.chat_fork_focus_placeholder)) },
-                    supportingText = {
-                        Text("${focus.length} / ${AidenRemoteProtocol.MAX_FORK_SUMMARY_FOCUS_LENGTH}")
-                    },
-                    colors = aidenTextFieldColors(),
-                    minLines = 2,
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
+                AidenPrimaryButton(
+                    text = stringResource(R.string.chat_fork_confirm),
+                    onClick = { onConfirm(focus.trim().ifEmpty { null }) },
+                    enabled = !busy
                 )
             }
-        },
-        confirmButton = {
-            AidenDialogConfirmButton(
-                text = stringResource(R.string.chat_fork_confirm),
-                onClick = { onConfirm(focus.trim().ifEmpty { null }) },
-                enabled = !busy
-            )
-        },
-        dismissButton = { AidenDialogDismissButton(onClick = onDismiss) },
-        shape = AidenShape.Dialog,
-        containerColor = palette.raised
-    )
+        }
+    }
+
+    if (reduceMotion) {
+        AidenStillBottomSheet(
+            onDismiss = onDismiss,
+            containerColor = palette.raised,
+            showsDragHandle = true
+        ) { sheetContent() }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = palette.raised,
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) { sheetContent() }
+    }
 }
