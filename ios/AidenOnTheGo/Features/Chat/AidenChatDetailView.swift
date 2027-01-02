@@ -274,6 +274,7 @@ final class AidenChatScreen {
 struct AidenChatDetailView: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: AidenChatViewModel
     /// What a Bot chat's header avatar shows, spoken by the title capsule.
@@ -307,6 +308,11 @@ struct AidenChatDetailView: View {
     @State private var reconnectGraceEpoch = 0
     @State private var showsPairing = false
     @State private var showsModelPickerFromRecovery = false
+    /// Prevents immediate non-animated `followLatest` callbacks (message count
+    /// or composer inset collapse in the same send turn) from cancelling an
+    /// active `scheduleSendScroll` glide.
+    @State private var sendScrollToken: UInt64 = 0
+    @State private var isSendScrollInFlight = false
     @State private var coordinator: AidenRemoteCoordinator?
     @State private var forkSummaryRequest: AidenForkSummaryRequest?
     @State private var simulators = AidenChatSimulatorsModel()
@@ -454,12 +460,14 @@ struct AidenChatDetailView: View {
             reconnectGrace.update(for: state)
         }
         .task(id: reconnectGraceTaskKey) {
-            guard let state = model.ownerConnectionState,
-                  let remaining = reconnectGrace.remainingGrace(for: state),
-                  remaining > 0 else { return }
-            try? await Task.sleep(for: .seconds(remaining))
-            guard !Task.isCancelled else { return }
-            reconnectGraceEpoch &+= 1
+            guard let state = model.ownerConnectionState else { return }
+            if let remaining = reconnectGrace.remainingGrace(for: state), remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+                guard !Task.isCancelled else { return }
+            }
+            if reconnectGrace.shouldShowBanner(for: state) {
+                reconnectGraceEpoch &+= 1
+            }
         }
         .onChange(of: reduceMotion, initial: true) { _, reduce in
             model.setPacesStreamingReveal(!reduce)
@@ -560,15 +568,18 @@ struct AidenChatDetailView: View {
         ZStack(alignment: .top) {
             palette.canvas
             if let botColor = botToolsModel?.bot?.avatar.semantic.recipe.color {
-                AidenBotTintWash(color: botColor)
-                    .frame(height: 180)
-                    .mask(
-                        LinearGradient(
-                            colors: [.black, .clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+                LinearGradient(
+                    colors: [
+                        AidenBotTint.wash(botColor, palette: palette, isDark: colorScheme == .dark),
+                        palette.canvas,
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 180)
+                .aidenAnimation(.change, value: botColor)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .ignoresSafeArea()
@@ -866,7 +877,15 @@ struct AidenChatDetailView: View {
                     .coordinateSpace(.named(AidenTranscriptRowSpace.name))
                     .background {
                         AidenChatScrollObserver(
-                            onFollowEvent: { follow.handle($0) },
+                            onFollowEvent: { event in
+                                switch event {
+                                case .userScrollBegin, .userDragBegan:
+                                    isSendScrollInFlight = false
+                                default:
+                                    break
+                                }
+                                follow.handle(event)
+                            },
                             onMetrics: { follow.updateMetrics($0) }
                         )
                         AidenBackSwipeGate()
@@ -959,7 +978,7 @@ struct AidenChatDetailView: View {
                         jumpToLatest(proxy)
                     }
                     .padding(.bottom, 10)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
                 }
             }
             .animation(
@@ -985,7 +1004,12 @@ struct AidenChatDetailView: View {
     }
 
     private var newestIdleAssistantID: String? {
-        guard !model.isStreaming, !model.isStarting, !model.isReadOnlyPresentation else { return nil }
+        guard !model.isStreaming,
+              !model.isStarting,
+              !model.isRestoringStream,
+              model.activeStreamID == nil,
+              !model.foreignRunIsLive,
+              !model.isReadOnlyPresentation else { return nil }
         guard let last = model.chat.messages.last, last.role == .assistant else { return nil }
         return last.id
     }
@@ -1045,7 +1069,12 @@ struct AidenChatDetailView: View {
                 renderIDs: model.messageRenderIDs,
                 imageArrivalRevealIDs: model.imageArrivalRevealGenerationIDs,
                 sentArrivalIDs: model.sendArrival.activeIDs,
-                onSendArrivalCompleted: { model.sendArrival.complete($0) },
+                onSendArrivalCompleted: { id in
+                    model.scheduleSendArrivalCompletion(
+                        id,
+                        delay: reduceMotion ? .milliseconds(180) : .milliseconds(350)
+                    )
+                },
                 newestIdleAssistantID: newestIdleAssistantID,
                 onTryAgain: model.canSendRecoveryContinue ? { Task { await model.sendRecoveryContinue() } } : nil,
                 onSwitchModel: canSwitchModelFromRecovery ? { openModelSwitcherForRecovery() } : nil,
@@ -1181,7 +1210,7 @@ struct AidenChatDetailView: View {
     private var dockContent: AidenDockContent { .resolve(model.dockInput) }
 
     private var reconnectGraceTaskKey: String {
-        "\(String(describing: model.ownerConnectionState))|\(reconnectGrace.connectingSince ?? -1)|\(reconnectGrace.isManualRetry)"
+        "\(String(describing: model.ownerConnectionState))|\(reconnectGrace.connectingSince ?? -1)|\(reconnectGrace.isManualRetry)|\(scenePhase == .active)"
     }
 
     private var dockBanner: AidenDockBannerModel? {
@@ -1797,15 +1826,21 @@ struct AidenChatDetailView: View {
     /// Jump to latest: re-arms follow, then snaps (while streaming) or animates
     /// (when idle) to the bottom sentinel.
     private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        isSendScrollInFlight = false
         follow.scheduleFollowScroll(isUserInitiated: true, animated: true) { animated in
             scrollToBottom(proxy, animated: animated)
         }
     }
 
     /// Smooth velocity-preserving scroll-to-bottom glide when the user sends a
-    /// message (including steering/queued sends while streaming).
+    /// message (including steering/queued sends while streaming). Marks a send
+    /// glide in flight so synchronous message-count and composer-inset follow
+    /// triggers in the same turn don't cancel the glide and teleport.
     private func sendScrollToLatest(_ proxy: ScrollViewProxy) {
-        follow.scheduleSendScroll(reduceMotion: reduceMotion) { animation in
+        sendScrollToken &+= 1
+        let token = sendScrollToken
+        isSendScrollInFlight = true
+        let task = follow.scheduleSendScroll(reduceMotion: reduceMotion) { animation in
             if let animation {
                 withAnimation(animation) {
                     proxy.scrollTo(AidenChatScrollPolicy.transcriptBottomAnchorID, anchor: .bottom)
@@ -1814,10 +1849,18 @@ struct AidenChatDetailView: View {
                 proxy.scrollTo(AidenChatScrollPolicy.transcriptBottomAnchorID, anchor: .bottom)
             }
         }
+        Task { @MainActor in
+            await task.value
+            if sendScrollToken == token {
+                isSendScrollInFlight = false
+            }
+        }
     }
 
-    /// An automatic follow; it does nothing unless follow is latched on.
+    /// An automatic follow; it does nothing unless follow is latched on and no
+    /// send glide is currently in flight.
     private func followLatest(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard !isSendScrollInFlight else { return }
         follow.scheduleFollowScroll(isUserInitiated: false, animated: animated) { animated in
             scrollToBottom(proxy, animated: animated)
         }
@@ -1900,6 +1943,7 @@ enum AidenHistoryPagingPolicy {
 /// a calm spinner if slow, and offers a Retry fallback if paging failed.
 private struct AidenEarlierMessagesHeader: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let isLoading: Bool
     let errorMessage: String?
     let onLoadEarlier: () -> Void
@@ -1908,14 +1952,18 @@ private struct AidenEarlierMessagesHeader: View {
     var body: some View {
         Group {
             if errorMessage != nil {
-                HStack(spacing: AidenSpacing.s) {
-                    Text("Couldn’t load earlier messages")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                    Button("Retry", action: onLoadEarlier)
-                        .font(.footnote.weight(.semibold))
-                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
-                        .accessibilityIdentifier("aiden.history.retry")
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(spacing: AidenSpacing.s) {
+                            errorLabel
+                            retryButton
+                        }
+                    } else {
+                        HStack(spacing: AidenSpacing.s) {
+                            errorLabel
+                            retryButton
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
                 .transition(.opacity)
@@ -1928,6 +1976,8 @@ private struct AidenEarlierMessagesHeader: View {
                             Text("Loading earlier messages")
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(palette.secondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("aiden.history.loading")
@@ -1944,15 +1994,17 @@ private struct AidenEarlierMessagesHeader: View {
                             .font(.caption2.weight(.semibold))
                         Text("Load earlier messages")
                             .font(.footnote.weight(.medium))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(palette.secondary)
                     .padding(.horizontal, 14)
                     .frame(minHeight: 32)
                     .background(palette.raised, in: Capsule())
-                    .contentShape(Capsule())
+                    .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                .frame(maxWidth: .infinity)
                 .accessibilityHint("Shows older messages in this conversation")
             }
         }
@@ -1968,6 +2020,21 @@ private struct AidenEarlierMessagesHeader: View {
             guard !Task.isCancelled, isLoading else { return }
             showsDelayedSpinner = true
         }
+    }
+
+    private var errorLabel: some View {
+        Text("Couldn’t load earlier messages")
+            .font(.footnote)
+            .foregroundStyle(palette.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var retryButton: some View {
+        Button("Retry", action: onLoadEarlier)
+            .font(.footnote.weight(.semibold))
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: dynamicTypeSize.isAccessibilitySize))
+            .accessibilityIdentifier("aiden.history.retry")
     }
 }
 
@@ -2121,25 +2188,12 @@ private struct AidenDockActivitySummaryLine: View {
                         Button {
                             open(only)
                         } label: {
-                            HStack(spacing: AidenSpacing.s) {
-                                Text(summary.text)
-                                    .aidenType(.footnote)
-                                    .foregroundStyle(palette.secondary)
-                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                                    .truncationMode(.tail)
-                                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-                                if summary.isStale {
-                                    Text("Last known")
-                                        .aidenType(.footnote)
-                                        .foregroundStyle(palette.secondary)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-                            .contentShape(.rect)
+                            statusText(summary)
+                                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                                .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(summary.accessibilityLabel)
+                        .accessibilityLabel(spokenLabel(for: summary))
                     } else {
                         runStatusRow(summary)
                     }
@@ -2157,6 +2211,10 @@ private struct AidenDockActivitySummaryLine: View {
                 String(localized: "All tasks completed")
             ).post()
         }
+    }
+
+    private func spokenLabel(for summary: AidenDockActivitySummary) -> String {
+        summary.isStale ? "\(summary.accessibilityLabel), Last known" : summary.accessibilityLabel
     }
 
     private func runStatusRow(_ summary: AidenDockActivitySummary) -> some View {
@@ -2181,30 +2239,53 @@ private struct AidenDockActivitySummaryLine: View {
     }
 
     private func statusText(_ summary: AidenDockActivitySummary) -> some View {
-        HStack(spacing: AidenSpacing.xs) {
-            Text(summary.text)
-                .aidenType(.footnote)
-                .foregroundStyle(palette.secondary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-            if summary.isStale {
-                Text("Last known")
-                    .aidenType(.footnote)
-                    .foregroundStyle(palette.secondary)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                    Text(summary.text)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if summary.isStale {
+                        Text("Last known")
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else {
+                HStack(spacing: AidenSpacing.xs) {
+                    Text(summary.text)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if summary.isStale {
+                        Text("Last known")
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(spokenLabel(for: summary))
     }
 
     @ViewBuilder
     private func detailsControl(_ summary: AidenDockActivitySummary) -> some View {
         if summary.destinations.count == 1, let only = summary.destinations.first {
-            Button("Details") { open(only) }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(palette.secondary)
-                .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-                .contentShape(.rect)
-                .buttonStyle(.plain)
+            Button {
+                open(only)
+            } label: {
+                Text("Details")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.secondary)
+                    .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
         } else {
             Menu {
                 ForEach(summary.destinations, id: \.self) { destination in
@@ -2218,7 +2299,7 @@ private struct AidenDockActivitySummaryLine: View {
                 Text("Details")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(palette.secondary)
-                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                    .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
                     .contentShape(.rect)
             }
         }
@@ -2323,7 +2404,6 @@ private struct AidenBackSwipeGate: UIViewRepresentable {
 
     private final class GateRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
         private weak var transcriptScrollView: UIScrollView?
-        private var startPoint: CGPoint?
         private var blocksPop = false
 
         init(transcriptScrollView: UIScrollView) {
@@ -2356,7 +2436,6 @@ private struct AidenBackSwipeGate: UIViewRepresentable {
                 state = .failed
                 return
             }
-            startPoint = touch.location(in: nil)
             state = .began
         }
 
@@ -2381,7 +2460,6 @@ private struct AidenBackSwipeGate: UIViewRepresentable {
 
         override func reset() {
             super.reset()
-            startPoint = nil
             blocksPop = false
         }
 

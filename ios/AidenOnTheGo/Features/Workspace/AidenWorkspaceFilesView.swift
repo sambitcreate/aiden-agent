@@ -525,7 +525,7 @@ private struct AidenSourceText: View {
                 .textSelection(.enabled)
         }
         .padding(.vertical, isHighlighted ? 2 : 0)
-        .padding(.horizontal, isHighlighted ? 4 : 0)
+        .padding(.horizontal, 4)
         .background(
             isHighlighted ? palette.softFill : Color.clear,
             in: RoundedRectangle(cornerRadius: 6, style: .continuous)

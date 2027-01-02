@@ -444,15 +444,15 @@ enum AidenWorkspaceFileLink {
         guard lower.hasPrefix("l") else { return nil }
         let rest = lower.dropFirst()
         let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
-        guard !digits.isEmpty else { return nil }
+        guard let start = validLineNumber(digits) else { return nil }
         let trailing = rest.dropFirst(digits.count)
         if !trailing.isEmpty {
-            // Optional range suffix `-l50`
-            guard trailing.hasPrefix("-l") else { return nil }
-            let endDigits = trailing.dropFirst(2)
-            guard !endDigits.isEmpty, endDigits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            // Optional range suffix `-l50` must be a valid line >= start.
+            guard trailing.hasPrefix("-l"),
+                  let end = validLineNumber(trailing.dropFirst(2)),
+                  end >= start else { return nil }
         }
-        return validLineNumber(digits)
+        return start
     }
 
     private static func parseColonLine(_ suffix: Substring) -> Int? {

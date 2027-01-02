@@ -129,13 +129,26 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
             AidenWorkspaceFileLink.parse("./src/App.swift#L12-L20"),
             AidenWorkspaceFileTarget(reference: "./src/App.swift", path: "src/App.swift", line: 12)
         )
+        XCTAssertEqual(
+            AidenWorkspaceFileLink.parse("./src/My%20File.swift:42"),
+            AidenWorkspaceFileTarget(reference: "./src/My%20File.swift", path: "src/My File.swift", line: 42)
+        )
+        XCTAssertEqual(
+            AidenWorkspaceFileLink.parse("./src/App.swift:1000000"),
+            AidenWorkspaceFileTarget(reference: "./src/App.swift", path: "src/App.swift", line: 1_000_000)
+        )
         for invalid in [
             "./src/App.swift:0",
             "./src/App.swift:-1",
+            "./src/App.swift:1000001",
             "./src/App.swift:abc",
             "./src/App.swift#L0",
+            "./src/App.swift#L12-L0",
+            "./src/App.swift#L12-L999999999999",
+            "./src/App.swift#L50-L10",
             "./src/App.swift#heading",
             "./../secret.swift:10",
+            "./src/%2e%2e/secret.swift:10",
             "/etc/passwd:1",
             "https://example.com/a:10",
         ] {

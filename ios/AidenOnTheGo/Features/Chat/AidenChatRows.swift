@@ -87,6 +87,7 @@ struct AidenSettledMessageRows: View, Equatable {
     var onRowFrame: ((String, CGRect?) -> Void)? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model &&
         (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
         (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
         lhs.visualViewerAvailable == rhs.visualViewerAvailable &&
@@ -920,12 +921,13 @@ enum AidenMessageOutcomeRecovery {
 /// (`Open in Safari`, `Copy Link`, `Share…`).
 enum AidenMessageWebLinks {
     static let maxLinks = 3
+    nonisolated(unsafe) private static let linkDetector: NSDataDetector? = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue
+    )
 
     static func extract(from text: String) -> [URL] {
         guard text.contains("http://") || text.contains("https://") else { return [] }
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
-            return []
-        }
+        guard let detector = linkDetector else { return [] }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         var results: [URL] = []
         var seen = Set<String>()
@@ -972,21 +974,10 @@ private struct AidenMessageOutcomeView: View {
 
     var body: some View {
         let presentation = AidenMessageOutcomePresentation.make(outcome)
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                    messageSummary(presentation)
-                    if let recoveryAction {
-                        recoveryButton(recoveryAction, fullWidth: true)
-                    }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                    messageSummary(presentation)
-                    if let recoveryAction {
-                        recoveryButton(recoveryAction, fullWidth: false)
-                    }
-                }
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            messageSummary(presentation)
+            if let recoveryAction {
+                recoveryButton(recoveryAction)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1023,17 +1014,19 @@ private struct AidenMessageOutcomeView: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityActions {
+            Button("Copy details") { copyDetails() }
+        }
     }
 
-    private func recoveryButton(_ action: AidenMessageOutcomeRecoveryAction, fullWidth: Bool) -> some View {
+    private func recoveryButton(_ action: AidenMessageOutcomeRecoveryAction) -> some View {
         Button {
             performRecovery(action)
         } label: {
             Text(action.buttonTitle)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
         }
-        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: dynamicTypeSize.isAccessibilitySize))
         .frame(minHeight: AidenSettingsTokens.minimumHitSize)
         .contentShape(.rect)
         .accessibilityIdentifier(action.accessibilityIdentifier)

@@ -171,8 +171,10 @@ final class AidenChatViewModel {
     }
     func discardPendingSend() async {
         guard !isStarting, !isSubmittingRunInput, let session = draftSession else { return }
+        let discardedKey = pendingSend?.key
         do {
             try await pendingSendCoordinator.discard(session: session)
+            if let discardedKey { recoveryContinueAttemptKeys.remove(discardedKey) }
             // The chip may have shown what the dismissed send meant to keep;
             // with it gone the chat follows its own model and level again.
             resolveModelSelection()
@@ -225,6 +227,31 @@ final class AidenChatViewModel {
     /// Tracks recently sent user message and image attachment IDs so only
     /// freshly sent items play the composer-to-transcript arrival transition.
     let sendArrival = AidenSendArrivalTracker()
+    @ObservationIgnored private var sendArrivalCompletionTasks: [String: Task<Void, Never>] = [:]
+    /// Attempt keys belonging to one-tap `"Continue"` recovery sends so an
+    /// automatic HTTP 429 retry never clears or consumes an unrelated draft.
+    @ObservationIgnored private var recoveryContinueAttemptKeys: Set<UUID> = []
+    /// Defers clearing a completed arrival ID until after the settle transition
+    /// finishes so `.onAppear` never mutates `@Observable activeIDs` synchronously
+    /// during the arrival frame and triggers a redundant settled-row re-diff.
+    func scheduleSendArrivalCompletion(_ id: String, delay: Duration = .milliseconds(350)) {
+        guard sendArrival.activeIDs.contains(id), sendArrivalCompletionTasks[id] == nil else { return }
+        sendArrivalCompletionTasks[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.sendArrivalCompletionTasks.removeValue(forKey: id)
+            self.sendArrival.complete(id)
+        }
+    }
+
+    private func clearSendArrival(messageID: String, attachments: [AidenAttachmentReference]) {
+        sendArrivalCompletionTasks.removeValue(forKey: messageID)?.cancel()
+        sendArrival.complete(messageID)
+        for attachment in attachments where attachment.kind == .image {
+            sendArrivalCompletionTasks.removeValue(forKey: attachment.id)?.cancel()
+            sendArrival.complete(attachment.id)
+        }
+    }
     private(set) var catalog: AidenModelCatalog?
     @ObservationIgnored private var catalogETag: String?
     /// A catalog read has finished, landed or failed. Home's Send waits for
@@ -589,6 +616,7 @@ final class AidenChatViewModel {
         stagingWorkerTasks.values.forEach { $0.cancel() }
         runInputReceiptTask?.cancel()
         suggestionReads.values.forEach { $0.task?.cancel() }
+        sendArrivalCompletionTasks.values.forEach { $0.cancel() }
         // uploadRevocationTask is left running on purpose: it hands a revoked
         // credential to the coordinator, which must purge the upload whether
         // or not this chat is still open. attachmentCleanupTasks hold self
@@ -601,6 +629,9 @@ final class AidenChatViewModel {
         chat.messages = []
         hasOlderMessages = false
         earlierMessagesError = nil
+        sendArrivalCompletionTasks.values.forEach { $0.cancel() }
+        sendArrivalCompletionTasks.removeAll()
+        recoveryContinueAttemptKeys.removeAll()
         sendArrival.reset()
         draftPersistenceTask?.cancel()
         draftPersistenceTask = nil
@@ -1841,8 +1872,10 @@ final class AidenChatViewModel {
         if retry, let mode = pendingSend?.inputMode { await submitRunInput(mode, retry: true); return }
         guard !isReadOnlyPresentation else { return }
         let retryAttempt = retry ? pendingSend : nil
-        let isRecoveryContinue = overrideText != nil && retryAttempt == nil
-        if isRecoveryContinue {
+        let isFreshRecoveryContinue = overrideText != nil && retryAttempt == nil
+        let isRecoveryContinue = isFreshRecoveryContinue
+            || retryAttempt.map { recoveryContinueAttemptKeys.contains($0.key) } == true
+        if isFreshRecoveryContinue {
             guard canTakeTurn else { return }
         } else {
             guard retry ? canRetrySend : canSend else { return }
@@ -1967,6 +2000,7 @@ final class AidenChatViewModel {
             startsWhereNewChatsStart: startsWhereNewChatsStart,
             newChatStart: newChatStart
         )
+        if isRecoveryContinue { recoveryContinueAttemptKeys.insert(attempt.key) }
         modelPick.handle(retryAttempt == nil ? .sendBuilt(attempt.key) : .sendRetried(attempt.key))
         sendInFlight = attempt
         defer { if sendInFlight?.key == attempt.key { sendInFlight = nil } }
@@ -1975,6 +2009,7 @@ final class AidenChatViewModel {
         /// the send (New worktree waits on a fetch), so anything typed meanwhile
         /// stays beside it.
         func restoreFailedSend() {
+            clearSendArrival(messageID: optimisticID, attachments: submittedAttachments)
             chat.messages.removeAll { $0.id == optimisticID }
             chat.updatedAt = previousUpdatedAt
             if !isRecoveryContinue {
@@ -1993,6 +2028,7 @@ final class AidenChatViewModel {
         func returnToRevokedChat(told: Bool = false) async -> Bool {
             guard !isRemoved, coordinator.isRetained(context), told || isOwnerRevoked else { return false }
             restoreFailedSend()
+            recoveryContinueAttemptKeys.remove(attempt.key)
             await pendingSendCoordinator.clearAfterRevocation(key: attempt.key, session: draftSession)
             presentedError = AidenDockCopy.machineRevoked
             coordinator.haptics.play(.error, scope: hapticScope)
@@ -2164,6 +2200,7 @@ final class AidenChatViewModel {
                     await liveActivities.updateStatus(instanceID: instanceId, streamID: stream.streamId, state: .cancelled)
                 }
                 if coordinator.isLive(context) {
+                    clearSendArrival(messageID: optimisticID, attachments: submittedAttachments)
                     chat.messages.removeAll { $0.id == optimisticID }
                     streamState = nil
                 }
@@ -2171,13 +2208,14 @@ final class AidenChatViewModel {
             }
             guard !isRemoved else { return }
             pendingSendCoordinator.markAccepted(resetTurnAttempts: true)
+            recoveryContinueAttemptKeys.remove(attempt.key)
             continueInNewChatRefusal = nil
             if chat.messages.contains(where: { $0.id == optimisticID }) {
                 messageRenderIDs[response.message.id] = optimisticID
             }
             chat = acceptedChat
             if retryAttempt == nil, !isRecoveryContinue { selectedSkill = nil }
-            if retryAttempt != nil, draft == text || draft.hasPrefix(text + "\n\n") { consumeRunInputDraft(text) }
+            if retryAttempt != nil, !isRecoveryContinue, draft == text || draft.hasPrefix(text + "\n\n") { consumeRunInputDraft(text) }
             guard coordinator.isLive(context) else {
                 // The Mac has the message, but this phone can't follow the reply:
                 // another request found it revoked, or it was paired again.
@@ -2219,6 +2257,9 @@ final class AidenChatViewModel {
                    onReplaced: { freshKey in
                        // The resend still loses to a pick made while it waited.
                        self.modelPick.handle(.sendRekeyed(attempt.key, to: freshKey))
+                       if self.recoveryContinueAttemptKeys.remove(attempt.key) != nil {
+                           self.recoveryContinueAttemptKeys.insert(freshKey)
+                       }
                    },
                    onRetry: { [weak self] in
                        await self?.send(retry: true, automatic: true, authority: context)
@@ -2230,6 +2271,7 @@ final class AidenChatViewModel {
             if case AidenRemoteClientError.server(let status, let body) = error,
                AidenDraftSendReconciliation.refusalSettlesSend(status: status, code: body.code),
                let session = draftSession {
+                recoveryContinueAttemptKeys.remove(attempt.key)
                 await pendingSendCoordinator.settleDefinitiveRefusal(key: attempt.key, session: session)
             }
             continueInNewChatRefusal = AidenContinueInNewChatRefusal(error: error)
