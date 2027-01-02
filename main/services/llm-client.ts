@@ -4385,7 +4385,11 @@ async function prepareGeneration(
           return botBubbleService().state();
         },
         toggleBotBubble: async (botId, open) => {
-          const { botBubbleService } = await import("./bot-bubbles/bot-bubbles-main.js");
+          const [{ botBubbleService }, { runSubsystemStartupHook }] = await Promise.all([
+            import("./bot-bubbles/bot-bubbles-main.js"),
+            import("../loaded-subsystems.js"),
+          ]);
+          if (open) await runSubsystemStartupHook("botBubblesWindow");
           const svc = botBubbleService();
           return open ? svc.bubble(botId) : svc.close(botId);
         },

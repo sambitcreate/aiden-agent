@@ -5,9 +5,21 @@
 import * as path from "node:path";
 import { BOT_BUBBLE_CHANNELS, type BotBubbleState } from "../../../renderer/shared/bot-bubbles.js";
 import { app, ipcMain, logger, onBroadcast } from "../../platform.js";
-import { botApplicationService } from "../bot-application-service-main.js";
 import { configStore } from "../config-store.js";
 import { createBotBubbleService, type BotBubbleService } from "./bot-bubbles-service.js";
+
+let botApplicationServiceModule: Promise<
+  typeof import("../bot-application-service-main.js")
+> | null = null;
+function loadBotApplicationService(): Promise<typeof import("../bot-application-service-main.js")> {
+  botApplicationServiceModule ??= import("../bot-application-service-main.js").catch(
+    (error: unknown) => {
+      botApplicationServiceModule = null;
+      throw error;
+    },
+  );
+  return botApplicationServiceModule;
+}
 
 let service: BotBubbleService | null = null;
 let stopObserving: (() => void) | null = null;
@@ -17,8 +29,10 @@ export function botBubbleService(): BotBubbleService {
     filePath: path.join(app.getPath("userData"), "bot-bubbles.json"),
     platform: process.platform,
     readSettings: () => configStore.getSettings(),
-    botExists: async (botId) => (await botApplicationService.get(botId)) != null,
-    listBotIds: async () => (await botApplicationService.list()).map((bot) => bot.id),
+    botExists: async (botId) =>
+      (await (await loadBotApplicationService()).botApplicationService.get(botId)) != null,
+    listBotIds: async () =>
+      (await (await loadBotApplicationService()).botApplicationService.list()).map((bot) => bot.id),
     broadcast: (state: BotBubbleState) => ipcMain.broadcast(BOT_BUBBLE_CHANNELS.changed, state),
     onWarning: (message, error) => logger.warn("bot-bubbles", message, error),
   });

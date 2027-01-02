@@ -256,3 +256,24 @@ export function peekLoadedSubsystem<K extends keyof LoadedSubsystemMap>(
 export function isSubsystemLoaded(key: keyof LoadedSubsystemMap): boolean {
   return processSubsystems.isLoaded(key);
 }
+
+export type DeferredStartupSubsystemKey = "botBubblesWindow";
+
+const subsystemStartupHooks = new Map<DeferredStartupSubsystemKey, () => Promise<void>>();
+
+/**
+ * Registers a main-process bootstrap callback for a subsystem that may be
+ * skipped at startup when no persisted state exists, so first direct use
+ * (IPC, agent tool, or Remote) still wires OS listeners and starts the service.
+ */
+export function registerSubsystemStartupHook(
+  key: DeferredStartupSubsystemKey,
+  hook: () => Promise<void>,
+): void {
+  subsystemStartupHooks.set(key, hook);
+}
+
+export function runSubsystemStartupHook(key: DeferredStartupSubsystemKey): Promise<void> {
+  const hook = subsystemStartupHooks.get(key);
+  return hook ? hook() : Promise.resolve();
+}
