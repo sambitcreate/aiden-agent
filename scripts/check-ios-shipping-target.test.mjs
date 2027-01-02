@@ -814,7 +814,7 @@ test("bot-first sources reuse the one reviewed chat implementation", async () =>
   assert.doesNotMatch(botAvatar, /\.onDisappear \{ canonicalImage = nil \}/u);
   assert.match(
     chat,
-    /AidenApprovalCard\([\s\S]*?\.disabled\(!model\.isConnected \|\| model\.isReadOnlyPresentation \|\| model\.isRespondingToApproval \|\| model\.isStopping\)/u,
+    /AidenApprovalCard\([\s\S]*?\.disabled\(\s*!model\.isConnected\s*\|\|\s*model\.isReadOnlyPresentation\s*\|\|\s*model\.isRespondingToApproval\s*\|\|\s*model\.isStopping\s*\)/u,
   );
 });
 
@@ -1031,7 +1031,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.match(chat, /contextMenu[\s\S]*?Label\("Copy", systemImage: "doc\.on\.doc"\)/u);
   assert.match(
     chat,
-    /Image\(uiImage: image\)[\s\S]{0,240}?\.aspectRatio\(contentMode: contentMode\)[\s\S]{0,240}?\.clipShape\(RoundedRectangle\([\s\S]{0,240}?\.frame\(maxWidth: \.infinity, maxHeight: \.infinity, alignment: imageAlignment\)/u,
+    /Image\(uiImage: image\)[\s\S]{0,240}?\.aspectRatio\(contentMode: contentMode\)[\s\S]{0,240}?\.clipShape\(\s*RoundedRectangle\([\s\S]{0,240}?\.frame\(maxWidth: \.infinity, maxHeight: \.infinity, alignment: imageAlignment\)/u,
   );
   assert.match(
     chat,
@@ -1079,7 +1079,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.match(chat, /glassEffect\(\.regular, in: shape\)/u);
   assert.match(
     chat,
-    /scrollDismissesKeyboard\(\.interactively\)[\s\S]*?\.gesture\(AidenTranscriptTap \{\s*composerSession\.putAwayKeyboard\(\)/u,
+    /scrollDismissesKeyboard\(\.interactively\)[\s\S]*?\.gesture\(\s*AidenTranscriptTap \{\s*composerSession\.putAwayKeyboard\(\)/u,
   );
   // A message's footer shows on tap, through a UIKit tap that lets the touch through.
   assert.match(chat, /\.gesture\(AidenMessageTap \{ onTapMessage\?\(\) \}\)/u);

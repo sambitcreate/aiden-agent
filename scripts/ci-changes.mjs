@@ -259,6 +259,11 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
   ) {
     return scoped("native", ["desktop", "apple"], path, { promoteLinux: false });
   }
+  // imcp-launcher is Swift and part of `npm run lint:swift`; route it to the
+  // Apple job that runs the strict formatter gate while keeping its host checks.
+  if (path.startsWith("native/imcp-launcher/")) {
+    return scoped("native", [...HOST_AREAS, "apple"], path);
+  }
   if (path.startsWith("native/")) {
     return scoped("native", HOST_AREAS, path);
   }

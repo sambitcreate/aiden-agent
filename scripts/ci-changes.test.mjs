@@ -104,6 +104,7 @@ test("changed-area classification is conservative and table-driven", () => {
       "native/cua-s1-forms/Sources/AidenCuaS1FormsCore/Planner.swift",
       select("desktop", "catalog", "apple"),
     ],
+    ["native/imcp-launcher/main.swift", select("desktop", "catalog", "cli", "linux", "apple")],
     ["native/worktree-file-io/main.c", select("desktop", "catalog", "cli", "linux")],
     [
       "protocol/aiden-remote/v1/fixtures/contract.json",
