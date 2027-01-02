@@ -212,7 +212,8 @@ final class AidenBotContractTests: XCTestCase {
         }
 
         for forbiddenKey in AidenRemoteProtocol.forbiddenWireKeys.sorted() {
-            let alias = forbiddenKey
+            let alias =
+                forbiddenKey
                 .uppercased(with: Locale(identifier: "en_US"))
                 .map { String($0) }
                 .joined(separator: "_")
@@ -325,22 +326,24 @@ final class AidenBotContractTests: XCTestCase {
             try AidenRemoteJSONDecoder.decode(AidenBotAccessView.self, from: data(for: policy))
         )
 
-        let unsafeGrant = Data(#"""
-        {
-          "providerId":"provider","modelId":"model","fileScopeIds":["../Documents"],
-          "shellEnabled":false,"connectionIds":[],"skillIds":[],"otherCapabilityIds":[]
-        }
-        """#.utf8)
+        let unsafeGrant = Data(
+            #"""
+            {
+              "providerId":"provider","modelId":"model","fileScopeIds":["../Documents"],
+              "shellEnabled":false,"connectionIds":[],"skillIds":[],"otherCapabilityIds":[]
+            }
+            """#.utf8)
         XCTAssertThrowsError(
             try AidenRemoteJSONDecoder.decode(AidenBotCustomSelection.self, from: unsafeGrant)
         )
 
-        let missingModel = Data(#"""
-        {
-          "providerId":"provider","fileScopeIds":[],"shellEnabled":false,
-          "connectionIds":[],"skillIds":[],"otherCapabilityIds":[]
-        }
-        """#.utf8)
+        let missingModel = Data(
+            #"""
+            {
+              "providerId":"provider","fileScopeIds":[],"shellEnabled":false,
+              "connectionIds":[],"skillIds":[],"otherCapabilityIds":[]
+            }
+            """#.utf8)
         XCTAssertThrowsError(
             try AidenRemoteJSONDecoder.decode(AidenBotCustomSelection.self, from: missingModel)
         )
@@ -547,7 +550,8 @@ final class AidenBotContractTests: XCTestCase {
             try AidenRemoteJSONDecoder.decode(
                 AidenBotAccessUpdate.self,
                 from: Data(
-                    #"{"accessMode":"full","catalogRevision":"catalog_revision","confirmedForeground":true,"providerId":"provider_fixture","modelId":"model_fixture"}"#.utf8
+                    #"{"accessMode":"full","catalogRevision":"catalog_revision","confirmedForeground":true,"providerId":"provider_fixture","modelId":"model_fixture"}"#
+                        .utf8
                 )
             ),
             .full(
@@ -562,7 +566,8 @@ final class AidenBotContractTests: XCTestCase {
             try AidenRemoteJSONDecoder.decode(
                 AidenBotAccessUpdate.self,
                 from: Data(
-                    #"{"accessMode":"full","catalogRevision":"catalog_revision","confirmedForeground":true,"providerId":"provider_fixture"}"#.utf8
+                    #"{"accessMode":"full","catalogRevision":"catalog_revision","confirmedForeground":true,"providerId":"provider_fixture"}"#
+                        .utf8
                 )
             )
         )
@@ -581,58 +586,64 @@ final class AidenBotContractTests: XCTestCase {
             )
         )
 
-        let custom = Data(#"""
-        {
-          "accessMode":"custom","catalogRevision":"catalog_revision","custom":{
-            "providerId":"provider","modelId":"model","fileScopeIds":[],
-            "shellEnabled":false,"connectionIds":[],"skillIds":[],"otherCapabilityIds":[]
-          }
-        }
-        """#.utf8)
-        guard case let .custom(catalogRevision, selection, visionSelection) = try AidenRemoteJSONDecoder.decode(
-            AidenBotAccessUpdate.self,
-            from: custom
-        ) else {
+        let custom = Data(
+            #"""
+            {
+              "accessMode":"custom","catalogRevision":"catalog_revision","custom":{
+                "providerId":"provider","modelId":"model","fileScopeIds":[],
+                "shellEnabled":false,"connectionIds":[],"skillIds":[],"otherCapabilityIds":[]
+              }
+            }
+            """#.utf8)
+        guard
+            case .custom(let catalogRevision, let selection, let visionSelection) = try AidenRemoteJSONDecoder.decode(
+                AidenBotAccessUpdate.self,
+                from: custom
+            )
+        else {
             return XCTFail("Expected Custom access")
         }
         XCTAssertEqual(catalogRevision, "catalog_revision")
         XCTAssertFalse(selection.shellEnabled)
         XCTAssertNil(visionSelection)
 
-        let nestedExtra = Data(#"""
-        {
-          "accessMode":"custom","catalogRevision":"catalog_revision","custom":{
-            "providerId":"provider","modelId":"model","fileScopeIds":[],
-            "shellEnabled":false,"connectionIds":[],"skillIds":[],"otherCapabilityIds":[],
-            "unexpected":true
-          }
-        }
-        """#.utf8)
+        let nestedExtra = Data(
+            #"""
+            {
+              "accessMode":"custom","catalogRevision":"catalog_revision","custom":{
+                "providerId":"provider","modelId":"model","fileScopeIds":[],
+                "shellEnabled":false,"connectionIds":[],"skillIds":[],"otherCapabilityIds":[],
+                "unexpected":true
+              }
+            }
+            """#.utf8)
         XCTAssertThrowsError(
             try AidenRemoteJSONDecoder.decode(AidenBotAccessUpdate.self, from: nestedExtra)
         )
 
-        let invalidFullView = Data(#"""
-        {
-          "botId":"bot_1","accessMode":"full","revision":"revision_1",
-          "policyEpoch":"epoch_1","summary":"Full Access",
-          "custom":{"providerId":"provider","modelId":"model","fileScopeIds":[],
-            "shellEnabled":false,"connectionIds":[],"skillIds":[],"otherCapabilityIds":[]}
-        }
-        """#.utf8)
+        let invalidFullView = Data(
+            #"""
+            {
+              "botId":"bot_1","accessMode":"full","revision":"revision_1",
+              "policyEpoch":"epoch_1","summary":"Full Access",
+              "custom":{"providerId":"provider","modelId":"model","fileScopeIds":[],
+                "shellEnabled":false,"connectionIds":[],"skillIds":[],"otherCapabilityIds":[]}
+            }
+            """#.utf8)
         XCTAssertThrowsError(
             try AidenRemoteJSONDecoder.decode(AidenBotAccessView.self, from: invalidFullView)
         )
     }
 
     func testMutationAvatarsAreNestedExactWhileResponseRecipesRemainAdditive() throws {
-        let createWithExtraRecipeKey = Data(#"""
-        {
-          "name":"Scout","purpose":"","instructions":"Help.",
-          "avatar":{"version":1,"shape":"orb","color":"sky","eyes":"wide","detail":"orbit","unexpected":true},
-          "access":{"accessMode":"full","catalogRevision":"catalog_revision","confirmedForeground":true}
-        }
-        """#.utf8)
+        let createWithExtraRecipeKey = Data(
+            #"""
+            {
+              "name":"Scout","purpose":"","instructions":"Help.",
+              "avatar":{"version":1,"shape":"orb","color":"sky","eyes":"wide","detail":"orbit","unexpected":true},
+              "access":{"accessMode":"full","catalogRevision":"catalog_revision","confirmedForeground":true}
+            }
+            """#.utf8)
         XCTAssertThrowsError(
             try AidenRemoteJSONDecoder.decode(
                 AidenBotCreateRequest.self,
@@ -640,21 +651,23 @@ final class AidenBotContractTests: XCTestCase {
             )
         )
 
-        let responseRecipe = Data(#"""
-        {
-          "semantic":{"version":1,"shape":"orb","color":"sky","eyes":"wide","detail":"orbit","future":true}
-        }
-        """#.utf8)
+        let responseRecipe = Data(
+            #"""
+            {
+              "semantic":{"version":1,"shape":"orb","color":"sky","eyes":"wide","detail":"orbit","future":true}
+            }
+            """#.utf8)
         XCTAssertNoThrow(
             try AidenRemoteJSONDecoder.decode(AidenBotAvatarView.self, from: responseRecipe)
         )
 
-        let createWithoutAccess = Data(#"""
-        {
-          "name":"Scout","purpose":"","instructions":"Help.",
-          "avatar":{"version":1,"shape":"orb","color":"sky","eyes":"wide","detail":"orbit"}
-        }
-        """#.utf8)
+        let createWithoutAccess = Data(
+            #"""
+            {
+              "name":"Scout","purpose":"","instructions":"Help.",
+              "avatar":{"version":1,"shape":"orb","color":"sky","eyes":"wide","detail":"orbit"}
+            }
+            """#.utf8)
         // Omitted access is Full on revision 25, so the create request is valid.
         let omitted = try AidenRemoteJSONDecoder.decode(AidenBotCreateRequest.self, from: createWithoutAccess)
         XCTAssertNil(omitted.access)
@@ -925,13 +938,15 @@ final class AidenBotContractTests: XCTestCase {
         let fixture = try sharedFixtureObject()
         var validChat = try XCTUnwrap(fixture["chat"] as? [String: Any])
         var validMessages = try XCTUnwrap(validChat["messages"] as? [[String: Any]])
-        validMessages[0]["attachments"] = [[
-            "id": "attachment_fixture_01",
-            "name": "protocol.txt",
-            "mimeType": "text/plain",
-            "kind": "text",
-            "size": 42,
-        ]]
+        validMessages[0]["attachments"] = [
+            [
+                "id": "attachment_fixture_01",
+                "name": "protocol.txt",
+                "mimeType": "text/plain",
+                "kind": "text",
+                "size": 42,
+            ]
+        ]
         validMessages[0]["outcome"] = [
             "status": "failed",
             "category": "timeout",
@@ -946,46 +961,54 @@ final class AidenBotContractTests: XCTestCase {
 
         try assertCanonicalChatRejected { candidate in
             var messages = try XCTUnwrap(candidate["messages"] as? [[String: Any]])
-            messages[0]["attachments"] = [[
-                "id": "attachment/secret",
-                "name": "protocol.txt",
-                "mimeType": "text/plain",
-                "kind": "text",
-                "size": 42,
-            ]]
+            messages[0]["attachments"] = [
+                [
+                    "id": "attachment/secret",
+                    "name": "protocol.txt",
+                    "mimeType": "text/plain",
+                    "kind": "text",
+                    "size": 42,
+                ]
+            ]
             candidate["messages"] = messages
         }
         try assertCanonicalChatRejected { candidate in
             var messages = try XCTUnwrap(candidate["messages"] as? [[String: Any]])
-            messages[0]["attachments"] = [[
-                "id": "attachment_fixture_01",
-                "name": "../protocol.txt",
-                "mimeType": "text/plain",
-                "kind": "text",
-                "size": 42,
-            ]]
+            messages[0]["attachments"] = [
+                [
+                    "id": "attachment_fixture_01",
+                    "name": "../protocol.txt",
+                    "mimeType": "text/plain",
+                    "kind": "text",
+                    "size": 42,
+                ]
+            ]
             candidate["messages"] = messages
         }
         try assertCanonicalChatRejected { candidate in
             var messages = try XCTUnwrap(candidate["messages"] as? [[String: Any]])
-            messages[0]["attachments"] = [[
-                "id": "attachment_fixture_01",
-                "name": "protocol.txt",
-                "mimeType": String(repeating: "m", count: 121),
-                "kind": "text",
-                "size": 42,
-            ]]
+            messages[0]["attachments"] = [
+                [
+                    "id": "attachment_fixture_01",
+                    "name": "protocol.txt",
+                    "mimeType": String(repeating: "m", count: 121),
+                    "kind": "text",
+                    "size": 42,
+                ]
+            ]
             candidate["messages"] = messages
         }
         try assertCanonicalChatRejected { candidate in
             var messages = try XCTUnwrap(candidate["messages"] as? [[String: Any]])
-            messages[0]["attachments"] = [[
-                "id": "attachment_fixture_01",
-                "name": "protocol.txt",
-                "mimeType": "text/plain",
-                "kind": "text",
-                "size": AidenRemoteProtocol.maxSafeInteger + 1,
-            ]]
+            messages[0]["attachments"] = [
+                [
+                    "id": "attachment_fixture_01",
+                    "name": "protocol.txt",
+                    "mimeType": "text/plain",
+                    "kind": "text",
+                    "size": AidenRemoteProtocol.maxSafeInteger + 1,
+                ]
+            ]
             candidate["messages"] = messages
         }
         try assertCanonicalChatRejected { candidate in
@@ -1104,20 +1127,22 @@ final class AidenBotContractTests: XCTestCase {
             "status": "completed",
             "startedAt": 1_000,
             "finishedAt": 2_000,
-            "steps": [[
-                "id": "tool-1",
-                "order": 0,
-                "kind": "tool",
-                "toolCallId": "call-1",
-                "toolName": "read_file",
-                "label": "Read file",
-                "status": "completed",
-                "startedAt": 1_000,
-                "updatedAt": 2_000,
-                "finishedAt": 2_000,
-                "contentOffset": 0,
-                "target": "README.md",
-            ]],
+            "steps": [
+                [
+                    "id": "tool-1",
+                    "order": 0,
+                    "kind": "tool",
+                    "toolCallId": "call-1",
+                    "toolName": "read_file",
+                    "label": "Read file",
+                    "status": "completed",
+                    "startedAt": 1_000,
+                    "updatedAt": 2_000,
+                    "finishedAt": 2_000,
+                    "contentOffset": 0,
+                    "target": "README.md",
+                ]
+            ],
         ]
     }
 
@@ -1168,13 +1193,15 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertThrowsError(
             try AidenRemoteJSONDecoder.decode(
                 AidenBotAvatarAsset.self,
-                from: Data(#"{"assetRevision":"asset_1","mimeType":"image/jpeg","width":512,"height":512,"byteSize":1}"#.utf8)
+                from: Data(
+                    #"{"assetRevision":"asset_1","mimeType":"image/jpeg","width":512,"height":512,"byteSize":1}"#.utf8)
             )
         )
         XCTAssertThrowsError(
             try AidenRemoteJSONDecoder.decode(
                 AidenBotAvatarAsset.self,
-                from: Data(#"{"assetRevision":"asset_1","mimeType":"image/png","width":511,"height":512,"byteSize":1}"#.utf8)
+                from: Data(
+                    #"{"assetRevision":"asset_1","mimeType":"image/png","width":511,"height":512,"byteSize":1}"#.utf8)
             )
         )
     }
@@ -1248,7 +1275,6 @@ final class AidenBotContractTests: XCTestCase {
             fixture["botDetail"] = detail
         }
 
-
         try assertSharedFixtureRejected { fixture in
             var conversation = try XCTUnwrap(fixture["botConversation"] as? [String: Any])
             conversation["updatedAt"] = "2026-08-18T19:00:00.1239Z"
@@ -1299,12 +1325,14 @@ final class AidenBotContractTests: XCTestCase {
             "id": "provider_three",
             "label": "Three",
             "available": true,
-            "models": [[
-                "id": "model_extra",
-                "label": "Extra",
-                "available": true,
-                "supportsImages": false,
-            ]],
+            "models": [
+                [
+                    "id": "model_extra",
+                    "label": "Extra",
+                    "available": true,
+                    "supportsImages": false,
+                ]
+            ],
         ])
         oversizedCatalog["providers"] = providers
         XCTAssertThrowsError(
@@ -1363,9 +1391,13 @@ final class AidenBotContractTests: XCTestCase {
             option["available"] = false
             return option
         }
-        XCTAssertFalse(try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: unavailableConnection)).containsAvailable(saved))
+        XCTAssertFalse(
+            try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: unavailableConnection))
+                .containsAvailable(saved))
         object["skillsEnabled"] = true
-        XCTAssertFalse(try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: object)).containsAvailable(saved))
+        XCTAssertFalse(
+            try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: object))
+                .containsAvailable(saved))
         XCTAssertTrue(decoded.botCapabilityCatalog.containsAvailable(saved))
     }
 
@@ -1373,12 +1405,15 @@ final class AidenBotContractTests: XCTestCase {
         let fixture = try sharedFixtureObject()
         var object = try XCTUnwrap(fixture["botCapabilityCatalog"] as? [String: Any])
         object.removeValue(forKey: "skillsEnabled")
-        XCTAssertTrue(try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: object)).skillsEnabled)
+        XCTAssertTrue(
+            try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: object)).skillsEnabled)
         object["skillsEnabled"] = false
-        XCTAssertFalse(try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: object)).skillsEnabled)
+        XCTAssertFalse(
+            try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: object)).skillsEnabled)
         for invalid: Any in [NSNull(), "false", 0] {
             object["skillsEnabled"] = invalid
-            XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: object)))
+            XCTAssertThrowsError(
+                try AidenRemoteJSONDecoder.decode(AidenBotCapabilityCatalog.self, from: data(for: object)))
         }
     }
 
@@ -1445,12 +1480,14 @@ final class AidenBotContractTests: XCTestCase {
                 "id": "provider_tombstone",
                 "label": "Unavailable provider",
                 "available": true,
-                "models": [[
-                    "id": "model_tombstone",
-                    "label": "Unavailable model",
-                    "available": false,
-                    "supportsImages": false,
-                ]],
+                "models": [
+                    [
+                        "id": "model_tombstone",
+                        "label": "Unavailable model",
+                        "available": false,
+                        "supportsImages": false,
+                    ]
+                ],
             ])
             catalog["providers"] = providers
             fixture["botCapabilityCatalog"] = catalog
@@ -1603,7 +1640,8 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertEqual(visible.map(\.id), ["connection.composio.service", "connection.calendar"])
         XCTAssertEqual(visible.map(\.label), ["Composio", "Calendar"])
         let draft = try XCTUnwrap(AidenBotCustomAccessDraft(access: fixture.baseline.access, catalog: fixture.catalog))
-        let selectedRows = aidenBotVisibleCapabilityOptions(fixture.catalog.connections, selectedIDs: draft.connectionIDs)
+        let selectedRows = aidenBotVisibleCapabilityOptions(
+            fixture.catalog.connections, selectedIDs: draft.connectionIDs)
         let oldChoice = try XCTUnwrap(selectedRows.first { $0.id == "connection.composio.partial" })
         XCTAssertFalse(oldChoice.available)
         XCTAssertTrue(aidenBotCapabilityOptionTitle(oldChoice, isSelected: true).contains("Unavailable"))
@@ -1615,8 +1653,10 @@ final class AidenBotContractTests: XCTestCase {
             let fixture = try composioServiceFixture(retainOldChoice: retainedTombstone)
             var draft = try XCTUnwrap(AidenBotEditorDraft(detail: fixture.baseline, catalog: fixture.oldCatalog))
             draft.name = "Renamed helper"
-            let rebased = try aidenBotEditorRebasedDraft(draft, baseline: fixture.baseline,
-                baselineCatalog: fixture.oldCatalog, authoritative: fixture.baseline, authoritativeCatalog: fixture.catalog)
+            let rebased = try aidenBotEditorRebasedDraft(
+                draft, baseline: fixture.baseline,
+                baselineCatalog: fixture.oldCatalog, authoritative: fixture.baseline,
+                authoritativeCatalog: fixture.catalog)
             XCTAssertEqual(try rebased.identityPatch(comparedTo: fixture.baseline)?.name, "Renamed helper")
             XCTAssertEqual(rebased.customAccess.connectionIDs, ["connection.composio.partial"])
             XCTAssertFalse(rebased.isSaveable(catalog: fixture.catalog))
@@ -1631,7 +1671,7 @@ final class AidenBotContractTests: XCTestCase {
         var draft = try XCTUnwrap(AidenBotEditorDraft(detail: fixture.baseline, catalog: fixture.catalog))
         draft.customAccess.connectionIDs.remove("connection.composio.partial")
         draft.customAccess.connectionIDs.insert("connection.composio.service")
-        guard case let .custom(revision, selection, _) = try draft.accessUpdate(catalog: fixture.catalog) else {
+        guard case .custom(let revision, let selection, _) = try draft.accessUpdate(catalog: fixture.catalog) else {
             return XCTFail("Custom service selection must remain Custom")
         }
         XCTAssertEqual(revision, "catalog.composio.service")
@@ -1648,13 +1688,16 @@ final class AidenBotContractTests: XCTestCase {
         draft.name = "Renamed helper"
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        var authoritativeObject = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(fixture.baseline)) as? [String: Any])
+        var authoritativeObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoder.encode(fixture.baseline)) as? [String: Any])
         authoritativeObject["name"] = draft.name
         authoritativeObject["revision"] = "bot_revision_renamed"
         let authoritative = try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: data(for: authoritativeObject))
         var accessWrites = 0
-        let outcome = await aidenBotAdvancedSave(draft: draft, baseline: fixture.baseline, catalog: fixture.catalog,
-            operations: AidenBotAdvancedSaveOperations(waitForConnection: { _ in true },
+        let outcome = await aidenBotAdvancedSave(
+            draft: draft, baseline: fixture.baseline, catalog: fixture.catalog,
+            operations: AidenBotAdvancedSaveOperations(
+                waitForConnection: { _ in true },
                 updateIdentity: { _, _ in authoritative }, updateAccess: { _, _ in accessWrites += 1 },
                 readBot: { authoritative }, readCatalog: { fixture.catalog }))
         XCTAssertEqual(accessWrites, 0, "An unrelated edit cannot authorize a replacement connection binding")
@@ -1727,7 +1770,7 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertNil(encoded["openingGreeting"], "Revision 27 never sends a greeting")
         XCTAssertEqual(request.instructions, "Verify important claims before answering.")
         XCTAssertEqual(request.avatar, .recipe(AidenBotEditorDraft.defaultAvatar))
-        guard case let .custom(revision, selection, visionSelection) = request.access else {
+        guard case .custom(let revision, let selection, let visionSelection) = request.access else {
             return XCTFail("Customize First must create a Custom Bot")
         }
         XCTAssertEqual(revision, fixture.botCapabilityCatalog.revision)
@@ -1775,17 +1818,22 @@ final class AidenBotContractTests: XCTestCase {
             AidenBotEditorDraft(detail: fixture.botDetail, catalog: fixture.botCapabilityCatalog)
         )
         XCTAssertEqual(draft.customAccess.modelID, "model_fixture")
-        XCTAssertFalse(try draft.changesAccess(
-            comparedTo: fixture.botDetail,
-            catalog: fixture.botCapabilityCatalog
-        ))
+        XCTAssertFalse(
+            try draft.changesAccess(
+                comparedTo: fixture.botDetail,
+                catalog: fixture.botCapabilityCatalog
+            ))
 
         draft.customAccess.modelID = "model_fixture_2"
-        XCTAssertTrue(try draft.changesAccess(
-            comparedTo: fixture.botDetail,
-            catalog: fixture.botCapabilityCatalog
-        ))
-        guard case let .full(_, selection, visionSelection) = try draft.accessUpdate(catalog: fixture.botCapabilityCatalog) else {
+        XCTAssertTrue(
+            try draft.changesAccess(
+                comparedTo: fixture.botDetail,
+                catalog: fixture.botCapabilityCatalog
+            ))
+        guard
+            case .full(_, let selection, let visionSelection) = try draft.accessUpdate(
+                catalog: fixture.botCapabilityCatalog)
+        else {
             return XCTFail("Full Access must carry the model selected in Edit Bot")
         }
         XCTAssertEqual(selection?.providerId, "provider_fixture")
@@ -1863,49 +1911,54 @@ final class AidenBotContractTests: XCTestCase {
         let cleanCreate = try XCTUnwrap(
             AidenBotEditorDraft(catalog: fixture.botCapabilityCatalog, defaultAccess: .custom)
         )
-        XCTAssertFalse(aidenBotEditorIsDirty(
-            draft: cleanCreate,
-            cleanCreateDraft: cleanCreate,
-            baselineBot: nil,
-            catalog: fixture.botCapabilityCatalog,
-            isCreating: true
-        ))
+        XCTAssertFalse(
+            aidenBotEditorIsDirty(
+                draft: cleanCreate,
+                cleanCreateDraft: cleanCreate,
+                baselineBot: nil,
+                catalog: fixture.botCapabilityCatalog,
+                isCreating: true
+            ))
         var dirtyCreate = cleanCreate
         dirtyCreate.name = "Helper"
-        XCTAssertTrue(aidenBotEditorIsDirty(
-            draft: dirtyCreate,
-            cleanCreateDraft: cleanCreate,
-            baselineBot: nil,
-            catalog: fixture.botCapabilityCatalog,
-            isCreating: true
-        ))
+        XCTAssertTrue(
+            aidenBotEditorIsDirty(
+                draft: dirtyCreate,
+                cleanCreateDraft: cleanCreate,
+                baselineBot: nil,
+                catalog: fixture.botCapabilityCatalog,
+                isCreating: true
+            ))
 
         var editDraft = try XCTUnwrap(
             AidenBotEditorDraft(detail: fixture.botDetail, catalog: fixture.botCapabilityCatalog)
         )
-        XCTAssertFalse(aidenBotEditorIsDirty(
-            draft: editDraft,
-            cleanCreateDraft: nil,
-            baselineBot: fixture.botDetail,
-            catalog: fixture.botCapabilityCatalog,
-            isCreating: false
-        ))
-        XCTAssertTrue(aidenBotEditorIsDirty(
-            draft: editDraft,
-            cleanCreateDraft: nil,
-            baselineBot: fixture.botDetail,
-            catalog: fixture.botCapabilityCatalog,
-            isCreating: false,
-            hasAvatarCandidate: true
-        ), "An accepted photo preview must require an explicit use or discard decision.")
+        XCTAssertFalse(
+            aidenBotEditorIsDirty(
+                draft: editDraft,
+                cleanCreateDraft: nil,
+                baselineBot: fixture.botDetail,
+                catalog: fixture.botCapabilityCatalog,
+                isCreating: false
+            ))
+        XCTAssertTrue(
+            aidenBotEditorIsDirty(
+                draft: editDraft,
+                cleanCreateDraft: nil,
+                baselineBot: fixture.botDetail,
+                catalog: fixture.botCapabilityCatalog,
+                isCreating: false,
+                hasAvatarCandidate: true
+            ), "An accepted photo preview must require an explicit use or discard decision.")
         editDraft.purpose += " updated"
-        XCTAssertTrue(aidenBotEditorIsDirty(
-            draft: editDraft,
-            cleanCreateDraft: nil,
-            baselineBot: fixture.botDetail,
-            catalog: fixture.botCapabilityCatalog,
-            isCreating: false
-        ))
+        XCTAssertTrue(
+            aidenBotEditorIsDirty(
+                draft: editDraft,
+                cleanCreateDraft: nil,
+                baselineBot: fixture.botDetail,
+                catalog: fixture.botCapabilityCatalog,
+                isCreating: false
+            ))
     }
 
     func testBotEditorCreateFailureFreezesOnlyAmbiguousOutcomes() throws {
@@ -2023,7 +2076,8 @@ final class AidenBotContractTests: XCTestCase {
         // GET /bots/{id}/memory
         let memory = fixture.botMemory
         XCTAssertTrue(memory.readable)
-        XCTAssertEqual(memory.user.entries.map(\.text), ["Prefers short answers.", "Has two kids, Mia (8) and Leo (5)."])
+        XCTAssertEqual(
+            memory.user.entries.map(\.text), ["Prefers short answers.", "Has two kids, Mia (8) and Leo (5)."])
         XCTAssertEqual(memory.memory.entries.map(\.id), ["a1b2c3d4e5f60718"])
         XCTAssertEqual(memory.user.limitChars, 1_375)
         XCTAssertEqual(memory.memory.limitChars, 2_200)
@@ -2039,9 +2093,11 @@ final class AidenBotContractTests: XCTestCase {
         )
         XCTAssertEqual(fixture.botMemoryEdit.request, AidenBotMemoryEditRequest(edit: edit))
         let editObject = try XCTUnwrap(raw["botMemoryEdit"] as? [String: Any])
-        let encodedRequest = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AidenBotMemoryEditRequest(edit: edit)))
+        let encodedRequest = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(AidenBotMemoryEditRequest(edit: edit)))
         XCTAssertEqual(encodedRequest as? NSDictionary, editObject["request"] as? NSDictionary)
-        XCTAssertTrue(fixture.botMemoryEdit.response.view.user.entries.contains { $0.text == "Prefers short, friendly answers." })
+        XCTAssertTrue(
+            fixture.botMemoryEdit.response.view.user.entries.contains { $0.text == "Prefers short, friendly answers." })
         XCTAssertEqual(
             fixture.botMemoryEdit.errors.map { "\($0.status) \($0.code)" },
             ["404 memory_entry_not_found", "422 memory_over_budget", "422 memory_blocked"]
@@ -2075,8 +2131,9 @@ final class AidenBotContractTests: XCTestCase {
         let cards = fixture.botSessionCards
         XCTAssertEqual(cards.entries.map(\.id), ["entry_20", "entry_21", "entry_22"])
         guard case .memoryUpdate("entry_20", _, _) = cards.entries[0],
-              case let .routineProposal(pending) = cards.entries[1],
-              case let .routineProposal(accepted) = cards.entries[2] else {
+            case .routineProposal(let pending) = cards.entries[1],
+            case .routineProposal(let accepted) = cards.entries[2]
+        else {
             return XCTFail("the cards fixture holds a memory update and two proposals")
         }
         XCTAssertEqual(pending.status, .pending)
@@ -2102,16 +2159,18 @@ final class AidenBotContractTests: XCTestCase {
         // The phone asks for cards only when the Mac lists the opt-in in its
         // support inventory.
         let server = try XCTUnwrap(try sharedFixtureObject()["server"] as? [String: Any])
-        XCTAssertFalse(try AidenRemoteJSONDecoder.decode(
-            AidenServer.self,
-            from: JSONSerialization.data(withJSONObject: server)
-        ).supportsBotCards)
+        XCTAssertFalse(
+            try AidenRemoteJSONDecoder.decode(
+                AidenServer.self,
+                from: JSONSerialization.data(withJSONObject: server)
+            ).supportsBotCards)
         var offering = server
         offering["serverCapabilities"] = (try XCTUnwrap(server["serverCapabilities"] as? [String])) + ["bot:cards"]
-        XCTAssertTrue(try AidenRemoteJSONDecoder.decode(
-            AidenServer.self,
-            from: JSONSerialization.data(withJSONObject: offering)
-        ).supportsBotCards)
+        XCTAssertTrue(
+            try AidenRemoteJSONDecoder.decode(
+                AidenServer.self,
+                from: JSONSerialization.data(withJSONObject: offering)
+            ).supportsBotCards)
     }
 
     /// Revision 30: `bot:activity` is negotiated like `bot:cards`, and the phone
@@ -2132,7 +2191,8 @@ final class AidenBotContractTests: XCTestCase {
             object["features"] = feature ? features + ["bot-activity-v1"] : features
             object["serverCapabilities"] = offered ? supported + ["bot:activity"] : supported
             object["capabilities"] = grant ? granted + ["bot:activity"] : granted
-            return try AidenRemoteJSONDecoder.decode(AidenServer.self, from: JSONSerialization.data(withJSONObject: object))
+            return try AidenRemoteJSONDecoder.decode(
+                AidenServer.self, from: JSONSerialization.data(withJSONObject: object))
         }
 
         let neither = try decoded(feature: false, offered: false, grant: false)
@@ -2141,7 +2201,8 @@ final class AidenBotContractTests: XCTestCase {
         let featureOnly = try decoded(feature: true, offered: true, grant: false)
         XCTAssertTrue(featureOnly.offersBotActivity, "the phone may ask for it")
         XCTAssertFalse(featureOnly.supportsBotActivity, "but has not been granted it yet")
-        XCTAssertFalse(try decoded(feature: false, offered: true, grant: true).supportsBotActivity, "a grant without the token")
+        XCTAssertFalse(
+            try decoded(feature: false, offered: true, grant: true).supportsBotActivity, "a grant without the token")
         XCTAssertTrue(try decoded(feature: true, offered: true, grant: true).supportsBotActivity)
         XCTAssertFalse(
             try decoded(feature: true, offered: false, grant: false).offersBotActivity,
@@ -2174,23 +2235,38 @@ final class AidenBotContractTests: XCTestCase {
 
         XCTAssertTrue(decodes(AidenBotRoutineProposalRespondResult.self, ["status": "dismissed"]))
         XCTAssertFalse(decodes(AidenBotRoutineProposalRespondResult.self, ["status": "pending"]))
-        XCTAssertFalse(decodes(AidenBotRoutineProposalRespondResult.self, ["status": "accepted"]),
-                       "an accepted proposal names its routine")
-        XCTAssertFalse(decodes(AidenBotRoutineProposalRespondResult.self, ["status": "dismissed", "routineId": "task_1"]))
+        XCTAssertFalse(
+            decodes(AidenBotRoutineProposalRespondResult.self, ["status": "accepted"]),
+            "an accepted proposal names its routine")
+        XCTAssertFalse(
+            decodes(AidenBotRoutineProposalRespondResult.self, ["status": "dismissed", "routineId": "task_1"]))
         XCTAssertFalse(decodes(AidenBotRoutineProposalRespondRequest.self, ["decision": "later"]))
 
         let suggestions = try XCTUnwrap(raw["botRoutineSuggestions"] as? [String: Any])
         let suggestion = try XCTUnwrap((suggestions["suggestions"] as? [[String: Any]])?.first)
         XCTAssertTrue(decodes(AidenBotRoutineSuggestionList.self, ["suggestions": [[String: Any]]()]))
-        XCTAssertFalse(decodes(AidenBotRoutineSuggestionList.self, ["suggestions": [suggestion.merging(["enabled": true]) { $1 }]]))
-        XCTAssertFalse(decodes(AidenBotRoutineSuggestionList.self, ["suggestions": [suggestion.merging(["prompt": ""]) { $1 }]]))
+        XCTAssertFalse(
+            decodes(AidenBotRoutineSuggestionList.self, ["suggestions": [suggestion.merging(["enabled": true]) { $1 }]])
+        )
+        XCTAssertFalse(
+            decodes(AidenBotRoutineSuggestionList.self, ["suggestions": [suggestion.merging(["prompt": ""]) { $1 }]]))
 
         let feed = try XCTUnwrap(raw["botRoutineNotifications"] as? [String: Any])
         let item = try XCTUnwrap((feed["notifications"] as? [[String: Any]])?.first)
         XCTAssertFalse(decodes(AidenBotRoutineNotificationFeed.self, feed.merging(["now": "yesterday"]) { $1 }))
-        XCTAssertFalse(decodes(AidenBotRoutineNotificationFeed.self, ["notifications": [item, item], "now": feed["now"] as Any]))
-        XCTAssertFalse(decodes(AidenBotRoutineNotificationFeed.self, ["notifications": [item.merging(["status": "skipped"]) { $1 }], "now": feed["now"] as Any]))
-        XCTAssertFalse(decodes(AidenBotRoutineNotificationFeed.self, ["notifications": [item.merging(["preview": String(repeating: "p", count: 161)]) { $1 }], "now": feed["now"] as Any]))
+        XCTAssertFalse(
+            decodes(AidenBotRoutineNotificationFeed.self, ["notifications": [item, item], "now": feed["now"] as Any]))
+        XCTAssertFalse(
+            decodes(
+                AidenBotRoutineNotificationFeed.self,
+                ["notifications": [item.merging(["status": "skipped"]) { $1 }], "now": feed["now"] as Any]))
+        XCTAssertFalse(
+            decodes(
+                AidenBotRoutineNotificationFeed.self,
+                [
+                    "notifications": [item.merging(["preview": String(repeating: "p", count: 161)]) { $1 }],
+                    "now": feed["now"] as Any,
+                ]))
     }
 
     /// Revision 27 hosts never send `openingGreeting`, but an older Mac still
@@ -2237,10 +2313,11 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertEqual(card.open?.url, "https://bank.example.com/verify")
 
         guard handoffs.events.count == 4,
-              case let .handoff(opened?) = handoffs.events[0].kind,
-              case .handoff(nil) = handoffs.events[1].kind,
-              case let .entry(.message(result)) = handoffs.events[2].kind,
-              case let .state(paused) = handoffs.events[3].kind else {
+            case .handoff(let opened?) = handoffs.events[0].kind,
+            case .handoff(nil) = handoffs.events[1].kind,
+            case .entry(.message(let result)) = handoffs.events[2].kind,
+            case .state(let paused) = handoffs.events[3].kind
+        else {
             return XCTFail("the holder sees the card open, settle, its result and the pause")
         }
         XCTAssertEqual(opened, card)
@@ -2270,7 +2347,7 @@ final class AidenBotContractTests: XCTestCase {
         // Bot that reads as unavailable.
         let legacy = handoffs.legacy
         XCTAssertNil(legacy.session.handoff)
-        guard case let .message(notice) = try XCTUnwrap(legacy.session.entries.last) else {
+        guard case .message(let notice) = try XCTUnwrap(legacy.session.entries.last) else {
             return XCTFail("the legacy session ends on the notice")
         }
         XCTAssertEqual(notice.role, .assistant)
@@ -2279,8 +2356,9 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertEqual(legacy.events.map(\.wireType), ["entry", "snapshot", "entry", "state"])
         // The settled hand-off is a snapshot, which replaces an older phone's
         // transcript, so the line goes; the frames end where a fresh read stands.
-        guard case let .snapshot(settled) = legacy.events[1].kind,
-              case let .entry(answer) = legacy.events[2].kind else {
+        guard case .snapshot(let settled) = legacy.events[1].kind,
+            case .entry(let answer) = legacy.events[2].kind
+        else {
             return XCTFail("the legacy view settles the hand-off with a snapshot, then the answer")
         }
         XCTAssertFalse(settled.entries.contains { $0.id.hasPrefix("handoff-notice:") })
@@ -2291,12 +2369,14 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertEqual(legacy.pausedError.error.code.rawValue, "operation_stale")
 
         // A holder's session survives the cache round trip with its card.
-        let roundTripped = try AidenRemoteJSONDecoder.decode(AidenBotSession.self, from: JSONEncoder().encode(handoffs.session))
+        let roundTripped = try AidenRemoteJSONDecoder.decode(
+            AidenBotSession.self, from: JSONEncoder().encode(handoffs.session))
         XCTAssertEqual(roundTripped, handoffs.session)
         // The Bot cache writes dates as ISO 8601 strings, as the Mac sends them.
         let cacheEncoder = JSONEncoder()
         cacheEncoder.dateEncodingStrategy = .iso8601
-        let summary = try AidenRemoteJSONDecoder.decode(AidenBotSummary.self, from: cacheEncoder.encode(handoffs.pausedSummary))
+        let summary = try AidenRemoteJSONDecoder.decode(
+            AidenBotSummary.self, from: cacheEncoder.encode(handoffs.pausedSummary))
         XCTAssertTrue(summary.paused)
         XCTAssertEqual(summary.sessionState, .paused)
     }
@@ -2307,27 +2387,41 @@ final class AidenBotContractTests: XCTestCase {
         let session = try XCTUnwrap(raw["session"] as? [String: Any])
         let card = try XCTUnwrap(session["handoff"] as? [String: Any])
         XCTAssertTrue(decodes(AidenRemoteBotHandoff.self, card))
-        XCTAssertTrue(decodes(AidenRemoteBotHandoff.self, card.filter { $0.key != "why" && $0.key != "open" }), "why and open are optional")
+        XCTAssertTrue(
+            decodes(AidenRemoteBotHandoff.self, card.filter { $0.key != "why" && $0.key != "open" }),
+            "why and open are optional")
         XCTAssertTrue(decodes(AidenRemoteBotHandoff.self, card.merging(["kind": "sign_in"]) { $1 }))
         // Revision 40: a password-or-code card says it takes no note, and only ever as false.
         let noNote = try XCTUnwrap(raw["noNoteHandoff"] as? [String: Any])
-        let decodedNoNote = try AidenRemoteJSONDecoder.decode(AidenRemoteBotHandoff.self, from: JSONSerialization.data(withJSONObject: noNote))
+        let decodedNoNote = try AidenRemoteJSONDecoder.decode(
+            AidenRemoteBotHandoff.self, from: JSONSerialization.data(withJSONObject: noNote))
         XCTAssertFalse(decodedNoNote.takesNote)
-        XCTAssertTrue(try AidenRemoteJSONDecoder.decode(AidenRemoteBotHandoff.self, from: JSONSerialization.data(withJSONObject: card)).takesNote)
-        let reencoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decodedNoNote)) as? [String: Any])
+        XCTAssertTrue(
+            try AidenRemoteJSONDecoder.decode(
+                AidenRemoteBotHandoff.self, from: JSONSerialization.data(withJSONObject: card)
+            ).takesNote)
+        let reencoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(decodedNoNote)) as? [String: Any])
         XCTAssertEqual(reencoded["takesNote"] as? Bool, false)
         // Revision 43: a step on the Bot's own screen says so, only as true, on an action without a page.
         let onMac = try XCTUnwrap(raw["onMacHandoff"] as? [String: Any])
-        let decodedOnMac = try AidenRemoteJSONDecoder.decode(AidenRemoteBotHandoff.self, from: JSONSerialization.data(withJSONObject: onMac))
+        let decodedOnMac = try AidenRemoteJSONDecoder.decode(
+            AidenRemoteBotHandoff.self, from: JSONSerialization.data(withJSONObject: onMac))
         XCTAssertTrue(decodedOnMac.onMac)
         XCTAssertNil(decodedOnMac.open)
-        XCTAssertFalse(try AidenRemoteJSONDecoder.decode(AidenRemoteBotHandoff.self, from: JSONSerialization.data(withJSONObject: card)).onMac)
-        let reencodedOnMac = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decodedOnMac)) as? [String: Any])
+        XCTAssertFalse(
+            try AidenRemoteJSONDecoder.decode(
+                AidenRemoteBotHandoff.self, from: JSONSerialization.data(withJSONObject: card)
+            ).onMac)
+        let reencodedOnMac = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(decodedOnMac)) as? [String: Any])
         XCTAssertEqual(reencodedOnMac["onMac"] as? Bool, true)
         // The Mac stores a page as its WHATWG `href`, which keeps characters
         // such as `[`, `]` and `|` unescaped; the phone shows that card too.
         let jiraPage = "https://jira.example.com/browse?filter[status]=open&q=a|b"
-        XCTAssertTrue(decodes(AidenRemoteBotHandoff.self, card.merging(["open": ["url": jiraPage]]) { $1 }), "a page as the Mac stores it")
+        XCTAssertTrue(
+            decodes(AidenRemoteBotHandoff.self, card.merging(["open": ["url": jiraPage]]) { $1 }),
+            "a page as the Mac stores it")
         let refused: [(String, [String: Any])] = [
             ("an unknown key", card.merging(["origin": "https://bank.example.com"]) { $1 }),
             ("an unknown kind", card.merging(["kind": "approve"]) { $1 }),
@@ -2344,7 +2438,10 @@ final class AidenBotContractTests: XCTestCase {
             ("an http page", card.merging(["open": ["url": "http://bank.example.com/verify"]]) { $1 }),
             ("a page with a user name", card.merging(["open": ["url": "https://me@bank.example.com/verify"]]) { $1 }),
             ("a page with spaces around it", card.merging(["open": ["url": " https://bank.example.com"]]) { $1 }),
-            ("an open with another key", card.merging(["open": ["url": "https://bank.example.com", "target": "browser"]]) { $1 }),
+            (
+                "an open with another key",
+                card.merging(["open": ["url": "https://bank.example.com", "target": "browser"]]) { $1 }
+            ),
         ]
         for (reason, object) in refused {
             XCTAssertFalse(decodes(AidenRemoteBotHandoff.self, object), reason)
@@ -2354,20 +2451,29 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertNoThrow(try AidenBotHandoffAnswerRequest(outcome: .skipped))
         XCTAssertNoThrow(try AidenBotHandoffAnswerRequest(outcome: .done, note: String(repeating: "n", count: 4_000)))
         XCTAssertThrowsError(try AidenBotHandoffAnswerRequest(outcome: .done, note: " \n "))
-        XCTAssertThrowsError(try AidenBotHandoffAnswerRequest(outcome: .done, note: String(repeating: "n", count: 4_001)))
-        let skip = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(try AidenBotHandoffAnswerRequest(outcome: .skipped))) as? [String: Any])
+        XCTAssertThrowsError(
+            try AidenBotHandoffAnswerRequest(outcome: .done, note: String(repeating: "n", count: 4_001)))
+        let skip = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(try AidenBotHandoffAnswerRequest(outcome: .skipped))) as? [String: Any])
         XCTAssertEqual(skip as NSDictionary, ["outcome": "skipped"] as NSDictionary, "no note key without a note")
 
         // A `handoff` frame always carries its key, and nothing else.
         let frame = try XCTUnwrap((raw["events"] as? [[String: Any]])?.first)
         XCTAssertTrue(decodes(AidenBotSessionEvent.self, frame))
         XCTAssertFalse(decodes(AidenBotSessionEvent.self, frame.merging(["payload": [String: Any]()]) { $1 }))
-        XCTAssertFalse(decodes(AidenBotSessionEvent.self, frame.merging(["payload": ["handoff": NSNull(), "approval": NSNull()]]) { $1 }))
+        XCTAssertFalse(
+            decodes(
+                AidenBotSessionEvent.self,
+                frame.merging(["payload": ["handoff": NSNull(), "approval": NSNull()]]) { $1 }))
 
         // A `paused` flag and a `paused` state always travel together.
         let summary = try XCTUnwrap(raw["pausedSummary"] as? [String: Any])
-        XCTAssertFalse(decodes(AidenBotSummary.self, summary.filter { $0.key != "paused" }), "a paused state without the flag")
-        XCTAssertFalse(decodes(AidenBotSummary.self, summary.merging(["sessionState": "idle"]) { $1 }), "the flag without the state")
+        XCTAssertFalse(
+            decodes(AidenBotSummary.self, summary.filter { $0.key != "paused" }), "a paused state without the flag")
+        XCTAssertFalse(
+            decodes(AidenBotSummary.self, summary.merging(["sessionState": "idle"]) { $1 }),
+            "the flag without the state")
         let detail = try XCTUnwrap(raw["pausedDetail"] as? [String: Any])
         XCTAssertTrue(decodes(AidenBotDetail.self, detail.merging(["sessionState": "idle", "paused": false]) { $1 }))
         XCTAssertFalse(decodes(AidenBotDetail.self, detail.merging(["paused": false]) { $1 }))
@@ -2389,8 +2495,11 @@ final class AidenBotContractTests: XCTestCase {
         func decoded(offered: Bool, grant: Bool) throws -> AidenServer {
             var object = server
             object["serverCapabilities"] = offered ? supported + ["bot:handoffs"] : supported
-            object["capabilities"] = grant ? granted.filter { $0 != "bot:handoffs" } + ["bot:handoffs"] : granted.filter { $0 != "bot:handoffs" }
-            return try AidenRemoteJSONDecoder.decode(AidenServer.self, from: JSONSerialization.data(withJSONObject: object))
+            object["capabilities"] =
+                grant
+                ? granted.filter { $0 != "bot:handoffs" } + ["bot:handoffs"] : granted.filter { $0 != "bot:handoffs" }
+            return try AidenRemoteJSONDecoder.decode(
+                AidenServer.self, from: JSONSerialization.data(withJSONObject: object))
         }
         XCTAssertFalse(try decoded(offered: false, grant: false).offersBotHandoffs, "an older Mac does not offer it")
         let offered = try decoded(offered: true, grant: false)
@@ -2407,20 +2516,23 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertEqual(raw["capability"] as? String, AidenRemoteCapability.botImages.rawValue)
         XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.botImages))
         let entry = try XCTUnwrap(raw["entry"] as? [String: Any])
-        let decoded = try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: entry))
-        guard case let .sharedImage(image) = decoded else { return XCTFail("expected a shared image") }
+        let decoded = try AidenRemoteJSONDecoder.decode(
+            AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: entry))
+        guard case .sharedImage(let image) = decoded else { return XCTFail("expected a shared image") }
         XCTAssertEqual(image.id, entry["id"] as? String)
         XCTAssertEqual(image.name, entry["name"] as? String)
         XCTAssertEqual(image.mimeType, entry["mimeType"] as? String)
         XCTAssertEqual(image.size, entry["size"] as? Int)
         XCTAssertEqual(image.attachment.kind, .image)
         let legacy = try XCTUnwrap(raw["legacyEntry"] as? [String: Any])
-        let line = try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: legacy))
-        guard case let .message(message) = line else { return XCTFail("expected the line other devices read") }
+        let line = try AidenRemoteJSONDecoder.decode(
+            AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: legacy))
+        guard case .message(let message) = line else { return XCTFail("expected the line other devices read") }
         XCTAssertEqual(message.role, .assistant)
         XCTAssertEqual(message.id, image.id)
         // The phone's cache writes the entry back in the shape the Mac sent.
-        let reencoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any])
+        let reencoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any])
         XCTAssertEqual(NSDictionary(dictionary: reencoded), NSDictionary(dictionary: entry))
         let refused: [(String, [String: Any])] = [
             ("inline bytes", entry.merging(["data": "iVBORw0KGgo="]) { $1 }),

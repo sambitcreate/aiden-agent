@@ -44,11 +44,13 @@ final class AidenAgentSliderUITests: XCTestCase {
         XCTAssertTrue(deep.waitForNonExistence(timeout: 5), "Done left the sheet up")
         XCTAssertTrue(value(of: chip).contains("Deep"), "The chip read \(value(of: chip))")
 
-        let composer = app.descendants(matching: .any).matching(NSPredicate(
-            format: "elementType == %d OR elementType == %d",
-            XCUIElement.ElementType.textField.rawValue,
-            XCUIElement.ElementType.textView.rawValue
-        )).firstMatch
+        let composer = app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "elementType == %d OR elementType == %d",
+                XCUIElement.ElementType.textField.rawValue,
+                XCUIElement.ElementType.textView.rawValue
+            )
+        ).firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "No composer")
         composer.tap()
         composer.typeText("Think harder about this.")
@@ -95,11 +97,13 @@ final class AidenAgentSliderUITests: XCTestCase {
         XCTAssertTrue(value(of: chip).contains("Balanced"), "The chip read \(value(of: chip))")
         shoot("new-chat")
 
-        let composer = app.descendants(matching: .any).matching(NSPredicate(
-            format: "elementType == %d OR elementType == %d",
-            XCUIElement.ElementType.textField.rawValue,
-            XCUIElement.ElementType.textView.rawValue
-        )).firstMatch
+        let composer = app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "elementType == %d OR elementType == %d",
+                XCUIElement.ElementType.textField.rawValue,
+                XCUIElement.ElementType.textView.rawValue
+            )
+        ).firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "No composer")
         composer.tap()
         composer.typeText("Start here.")
@@ -112,7 +116,8 @@ final class AidenAgentSliderUITests: XCTestCase {
         composer.typeText("And again.")
         app.buttons["Send message"].firstMatch.tap()
         let followUp = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count >= 2"), object: replies)
-        XCTAssertEqual(XCTWaiter.wait(for: [followUp], timeout: 15), .completed, "The follow-up left the new chat's stop")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [followUp], timeout: 15), .completed, "The follow-up left the new chat's stop")
         XCTAssertTrue(value(of: chip).contains("Balanced"), "After the follow-up the chip read \(value(of: chip))")
         shoot("new-chat-answered")
         app.terminate()

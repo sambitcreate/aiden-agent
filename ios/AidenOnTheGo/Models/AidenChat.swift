@@ -112,9 +112,14 @@ struct AidenChatMessage: Codable, Identifiable, Equatable, Sendable {
         visuals = (try? values.decodeIfPresent([AidenLossyChatVisual].self, forKey: .visuals))
             .map(AidenChatVisual.deduplicated)
         let panels = try? values.decode([AidenAppControlPanel].self, forKey: .appPanels)
-        appPanels = role == .assistant && (panels?.count ?? 0) <= 4 && (panels?.allSatisfy(\.isWireSafe) ?? false) && Set(panels?.map(\.id) ?? []).count == panels?.count ? panels : nil
+        appPanels =
+            role == .assistant && (panels?.count ?? 0) <= 4 && (panels?.allSatisfy(\.isWireSafe) ?? false)
+                && Set(panels?.map(\.id) ?? []).count == panels?.count ? panels : nil
         let proposals = try? values.decode([AidenAppProposalRef].self, forKey: .appProposals)
-        appProposals = role == .assistant && !(proposals?.isEmpty ?? true) && (proposals?.count ?? 0) <= 8 && (proposals?.allSatisfy(\.isWireSafe) ?? false) && Set(proposals?.map(\.id) ?? []).count == proposals?.count ? proposals : nil
+        appProposals =
+            role == .assistant && !(proposals?.isEmpty ?? true) && (proposals?.count ?? 0) <= 8
+                && (proposals?.allSatisfy(\.isWireSafe) ?? false)
+                && Set(proposals?.map(\.id) ?? []).count == proposals?.count ? proposals : nil
         outcome = try aidenDecodeOptionalNonNull(
             AidenMessageOutcome.self,
             from: values,
@@ -147,11 +152,13 @@ struct AidenChatMessage: Codable, Identifiable, Equatable, Sendable {
             // Generation timelines originate in JavaScript, where String.length
             // measures UTF-16 code units. Keep that wire offset convention while
             // retaining Unicode-scalar counting for the independent text bound.
-            && (timeline?.isRendererSafe(contentLength: text.utf16.count, reasoningLength: reasoning?.utf16.count) ?? true)
+            && (timeline?.isRendererSafe(contentLength: text.utf16.count, reasoningLength: reasoning?.utf16.count)
+                ?? true)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, role, text, reasoning, attachments, htmlArtifacts, visuals, appPanels, appProposals, outcome, timeline, inputSource, createdAt
+        case id, role, text, reasoning, attachments, htmlArtifacts, visuals, appPanels, appProposals, outcome, timeline,
+            inputSource, createdAt
     }
 }
 
@@ -243,12 +250,13 @@ struct AidenChatVisual: Codable, Identifiable, Equatable, Sendable {
     }
 
     private static func isSafeIdentifier(_ value: String) -> Bool {
-        !value.isEmpty && value.unicodeScalars.count <= 256 && value.unicodeScalars.allSatisfy { scalar in
-            switch scalar.value {
-            case 48...57, 65...90, 97...122, 45, 46, 58, 95: return true
-            default: return false
+        !value.isEmpty && value.unicodeScalars.count <= 256
+            && value.unicodeScalars.allSatisfy { scalar in
+                switch scalar.value {
+                case 48...57, 65...90, 97...122, 45, 46, 58, 95: return true
+                default: return false
+                }
             }
-        }
     }
 
     /// `call-<n>` with a positive decimal `n`, as the Mac's timeline names tool calls.
@@ -298,7 +306,7 @@ enum AidenChatVisualPresentation {
         guard let id = visual.snapshotAttachmentId, let attachments = message.attachments else { return nil }
         let matches = attachments.filter { $0.id == id }
         guard matches.count == 1, let attachment = matches.first,
-              AidenMessageAttachmentPresentation.isDisplayableImage(attachment)
+            AidenMessageAttachmentPresentation.isDisplayableImage(attachment)
         else { return nil }
         return attachment
     }
@@ -319,9 +327,10 @@ enum AidenChatVisualPresentation {
     /// those without a visual this message can show, either by its snapshot or,
     /// when the Mac offers the viewer, interactively.
     static func unviewableHtmlArtifacts(in message: AidenChatMessage, viewerAvailable: Bool) -> [AidenHtmlArtifact] {
-        let replaced = Set((message.visuals ?? []).compactMap { visual in
-            replacesHtmlArtifactCard(visual, in: message, viewerAvailable: viewerAvailable) ? visual.id : nil
-        })
+        let replaced = Set(
+            (message.visuals ?? []).compactMap { visual in
+                replacesHtmlArtifactCard(visual, in: message, viewerAvailable: viewerAvailable) ? visual.id : nil
+            })
         return (message.htmlArtifacts ?? []).filter { !replaced.contains($0.id) }
     }
 
@@ -417,13 +426,16 @@ struct AidenProducedFile: Codable, Equatable, Sendable {
 }
 
 extension AidenProducedFile {
-    private static let linkPathCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/")
+    private static let linkPathCharacters = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/")
 
     /// A `./relative` link the chat's workspace link routing opens, or nil
     /// when that routing would refuse this path (a colon, `?`, `#`, too deep
     /// or too long), so the activity line stays plain text.
     var workspaceLink: URL? {
-        guard let encoded = relativePath.addingPercentEncoding(withAllowedCharacters: Self.linkPathCharacters) else { return nil }
+        guard let encoded = relativePath.addingPercentEncoding(withAllowedCharacters: Self.linkPathCharacters) else {
+            return nil
+        }
         let raw = "./" + encoded
         guard AidenWorkspaceFileLink.path(raw) == relativePath else { return nil }
         return URL(string: raw)
@@ -509,10 +521,11 @@ struct AidenQuestionnaireRecap: Codable, Equatable, Sendable {
         outcome = try values.decode(Outcome.self, forKey: .outcome)
         items = try values.decode([Item].self, forKey: .items)
         guard isValid else {
-            throw DecodingError.dataCorrupted(.init(
-                codingPath: decoder.codingPath,
-                debugDescription: "Invalid ask_user_question recap"
-            ))
+            throw DecodingError.dataCorrupted(
+                .init(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Invalid ask_user_question recap"
+                ))
         }
     }
 
@@ -524,7 +537,8 @@ struct AidenQuestionnaireRecap: Codable, Equatable, Sendable {
         guard version == 1, (1...Self.maxItems).contains(items.count) else { return false }
         return items.allSatisfy { item in
             guard Self.isSafeText(item.question, maximum: Self.maxQuestionLength),
-                  Self.isSafeText(item.header, maximum: Self.maxHeaderLength) else { return false }
+                Self.isSafeText(item.header, maximum: Self.maxHeaderLength)
+            else { return false }
             switch item.kind {
             case .skipped:
                 return item.answers.isEmpty
@@ -668,10 +682,11 @@ struct AidenWebExtractRecap: Codable, Equatable, Sendable {
         error = try aidenDecodeOptionalNonNull(Failure.self, from: values, forKey: .error)
         fields = try values.decode([Field].self, forKey: .fields)
         guard isValid else {
-            throw DecodingError.dataCorrupted(.init(
-                codingPath: decoder.codingPath,
-                debugDescription: "Invalid web page extract recap"
-            ))
+            throw DecodingError.dataCorrupted(
+                .init(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Invalid web page extract recap"
+                ))
         }
     }
 
@@ -737,7 +752,8 @@ struct AidenWebExtractRecap: Codable, Equatable, Sendable {
     private static func isOneLine(_ value: String, maximum: Int) -> Bool {
         let scalars = Array(value.unicodeScalars)
         guard !scalars.isEmpty, scalars.count <= maximum,
-              scalars.first?.value != 0x20, scalars.last?.value != 0x20 else { return false }
+            scalars.first?.value != 0x20, scalars.last?.value != 0x20
+        else { return false }
         var previousWasSpace = false
         for scalar in scalars {
             if scalar.value < 32 || scalar.value == 127 || lineBreakingSpaces.contains(scalar.value) {
@@ -805,10 +821,11 @@ struct AidenBrowserRecordingRecap: Codable, Equatable, Sendable {
         durationMs = try values.decode(Int.self, forKey: .durationMs)
         sizeBytes = try values.decode(Int.self, forKey: .sizeBytes)
         guard isValid else {
-            throw DecodingError.dataCorrupted(.init(
-                codingPath: decoder.codingPath,
-                debugDescription: "Invalid browser recording recap"
-            ))
+            throw DecodingError.dataCorrupted(
+                .init(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Invalid browser recording recap"
+                ))
         }
     }
 
@@ -1082,7 +1099,8 @@ struct AidenAgentStep: Codable, Identifiable, Equatable, Sendable {
             recording = nil
         }
         if kind == .tool, status == .cancelled,
-           (try? values.decodeIfPresent(Bool.self, forKey: .stoppedByUser)) == true {
+            (try? values.decodeIfPresent(Bool.self, forKey: .stoppedByUser)) == true
+        {
             stoppedByUser = true
         } else {
             stoppedByUser = nil
@@ -1109,7 +1127,8 @@ struct AidenAgentStep: Codable, Identifiable, Equatable, Sendable {
 
 struct AidenChronologicalRow: Identifiable, Equatable {
     enum Kind: Equatable {
-        case text, reasoning, tool, questionnaire, extraction, recording, visual(AidenChatVisual)
+        case text, reasoning, tool, questionnaire, extraction, recording
+        case visual(AidenChatVisual)
         /// Images a step produced (contract revision 44), drawn beneath it.
         case images([AidenMessageAttachment])
         /// A live `generate_image` call's placeholder, beneath its step; the
@@ -1140,8 +1159,8 @@ enum AidenChronologicalProjection {
         imageSlots: [String] = []
     ) -> [AidenChronologicalRow]? {
         guard let timeline, timeline.version == 3,
-              timeline.steps.allSatisfy({ $0.contentOffset != nil }),
-              timeline.isRendererSafe(contentLength: text.utf16.count, reasoningLength: reasoning.utf16.count)
+            timeline.steps.allSatisfy({ $0.contentOffset != nil }),
+            timeline.isRendererSafe(contentLength: text.utf16.count, reasoningLength: reasoning.utf16.count)
         else { return nil }
         let textValue = text as NSString
         let reasoningValue = reasoning as NSString
@@ -1151,13 +1170,14 @@ enum AidenChronologicalProjection {
             guard let start = step.reasoningStartOffset else { continue }
             let end = step.reasoningEndOffset ?? (step.finishedAt == nil ? reasoningValue.length : -1)
             guard end >= start, start >= reasoningCursor,
-                  reasoningValue.substring(with: NSRange(location: reasoningCursor, length: start - reasoningCursor))
-                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                reasoningValue.substring(with: NSRange(location: reasoningCursor, length: start - reasoningCursor))
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return nil }
             reasoningCursor = end
             hasSpan = true
         }
-        guard (reasoning.isEmpty || hasSpan),
-              reasoningValue.substring(from: reasoningCursor).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard reasoning.isEmpty || hasSpan,
+            reasoningValue.substring(from: reasoningCursor).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         let steps = timeline.steps
         let slotCalls = Set(imageSlots)
@@ -1191,7 +1211,8 @@ enum AidenChronologicalProjection {
             } else {
                 var group: [AidenAgentStep] = []
                 while index < steps.count && steps[index].kind == .tool && !steps[index].isQuestionnaire
-                        && steps[index].contentOffset == offset {
+                    && steps[index].contentOffset == offset
+                {
                     let groupedStep = steps[index]
                     group.append(groupedStep)
                     index += 1
@@ -1204,10 +1225,12 @@ enum AidenChronologicalProjection {
                 // follow the line that produced them, in timeline order.
                 for grouped in group {
                     if grouped.extraction != nil {
-                        result.append(.init(id: "extraction-\(grouped.id)", kind: .extraction, text: "", steps: [grouped]))
+                        result.append(
+                            .init(id: "extraction-\(grouped.id)", kind: .extraction, text: "", steps: [grouped]))
                     }
                     if grouped.recording != nil {
-                        result.append(.init(id: "recording-\(grouped.id)", kind: .recording, text: "", steps: [grouped]))
+                        result.append(
+                            .init(id: "recording-\(grouped.id)", kind: .recording, text: "", steps: [grouped]))
                     }
                 }
                 let groupCalls = Set(group.compactMap(\.toolCallId))
@@ -1216,7 +1239,8 @@ enum AidenChronologicalProjection {
                     placedVisuals.insert(visualIndex)
                     result.append(visualRow(visual, at: visualIndex))
                 }
-                for call in group.compactMap(\.toolCallId) where slotCalls.contains(call) && !placedSlots.contains(call) {
+                for call in group.compactMap(\.toolCallId) where slotCalls.contains(call) && !placedSlots.contains(call)
+                {
                     placedSlots.insert(call)
                     result.append(.init(id: "image-slot-\(call)", kind: .imageSlot(call), text: "", steps: []))
                 }
@@ -1225,7 +1249,8 @@ enum AidenChronologicalProjection {
                 }
                 if !groupImages.isEmpty {
                     placedImages.formUnion(groupImages.map(\.id))
-                    result.append(.init(id: "images-\(group.first?.id ?? "")", kind: .images(groupImages), text: "", steps: []))
+                    result.append(
+                        .init(id: "images-\(group.first?.id ?? "")", kind: .images(groupImages), text: "", steps: []))
                 }
             }
             cursor = offset
@@ -1244,18 +1269,20 @@ enum AidenChronologicalProjection {
 
     /// Placeholder calls `rows` drew beneath their steps; the rest stay after the reply.
     static func placedImageSlots(in rows: [AidenChronologicalRow]) -> Set<String> {
-        Set(rows.compactMap { row -> String? in
-            if case .imageSlot(let call) = row.kind { return call }
-            return nil
-        })
+        Set(
+            rows.compactMap { row -> String? in
+                if case .imageSlot(let call) = row.kind { return call }
+                return nil
+            })
     }
 
     /// Ids of the images `rows` drew beneath their steps; the attachment strip leaves them out.
     static func placedImageIDs(in rows: [AidenChronologicalRow]) -> Set<String> {
-        Set(rows.flatMap { row -> [String] in
-            if case .images(let images) = row.kind { return images.map(\.id) }
-            return []
-        })
+        Set(
+            rows.flatMap { row -> [String] in
+                if case .images(let images) = row.kind { return images.map(\.id) }
+                return []
+            })
     }
 
     private static func visualRow(_ visual: AidenChatVisual, at index: Int) -> AidenChronologicalRow {
@@ -1360,17 +1387,21 @@ extension Array where Element == AidenChronologicalRow {
                     if step.status == .failed { failed = true }
                 }
             }
-            blocks.append(.toolGroup(AidenToolStepGroup(
-                id: scope.isEmpty ? first.id : "\(scope)/\(first.id)",
-                steps: run,
-                summary: AidenAgentActivityPresentation.summary(toolSteps: steps, running: running, separatesStopped: true),
-                isRunning: running,
-                hasFailure: failed
-            )))
+            blocks.append(
+                .toolGroup(
+                    AidenToolStepGroup(
+                        id: scope.isEmpty ? first.id : "\(scope)/\(first.id)",
+                        steps: run,
+                        summary: AidenAgentActivityPresentation.summary(
+                            toolSteps: steps, running: running, separatesStopped: true),
+                        isRunning: running,
+                        hasFailure: failed
+                    )))
         }
 
         func toolRow(_ steps: ArraySlice<AidenAgentStep>) -> AidenChronologicalRow {
-            AidenChronologicalRow(id: "tool-\(steps[steps.startIndex].id)", kind: .tool, text: "", steps: [AidenAgentStep](steps))
+            AidenChronologicalRow(
+                id: "tool-\(steps[steps.startIndex].id)", kind: .tool, text: "", steps: [AidenAgentStep](steps))
         }
 
         for row in self {
@@ -1501,84 +1532,93 @@ struct AidenGenerationTimeline: Codable, Equatable, Sendable {
 
     func isRendererSafe(contentLength: Int?, reasoningLength: Int? = nil) -> Bool {
         guard [1, 2, 3].contains(version),
-              !generationId.isEmpty,
-              generationId.unicodeScalars.count <= 128,
-              Self.isSafeIdentifier(generationId),
-              steps.count <= 200,
-              startedAt.isFinite,
-              startedAt >= 0,
-              finishedAt.map({ $0.isFinite && $0 >= 0 }) ?? true,
-              cancellationOrigin == nil || status == .cancelled
+            !generationId.isEmpty,
+            generationId.unicodeScalars.count <= 128,
+            Self.isSafeIdentifier(generationId),
+            steps.count <= 200,
+            startedAt.isFinite,
+            startedAt >= 0,
+            finishedAt.map({ $0.isFinite && $0 >= 0 }) ?? true,
+            cancellationOrigin == nil || status == .cancelled
         else { return false }
 
         var previousContentOffset = 0
         var previousReasoningEndOffset = 0
         for (index, step) in steps.enumerated() {
             guard step.order == index,
-                  (0...199).contains(step.order),
-                  step.startedAt.isFinite,
-                  step.updatedAt.isFinite,
-                  step.startedAt >= 0,
-                  step.updatedAt >= 0,
-                  step.finishedAt.map({ $0.isFinite && $0 >= 0 }) ?? true,
-                  step.contentOffset.map({
-                      $0 >= 0 && $0 <= AidenRemoteProtocol.maxSafeInteger
-                  }) ?? true,
-                  step.durationMs.map({ $0.isFinite && $0 >= 0 }) ?? true,
-                  step.label.map({ !$0.isEmpty && $0.unicodeScalars.count <= 120 }) ?? true,
-                  step.toolName.map({ !$0.isEmpty && $0.unicodeScalars.count <= 80 }) ?? true,
-                  step.detail.map({ value in
-                      !value.isEmpty
-                          && value.unicodeScalars.count <= 120
-                          && value.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 }
-                  }) ?? true,
-                  step.target.map({ value in
-                      let normalized = value.replacingOccurrences(of: "\\", with: "/")
-                      let hasDrivePrefix = normalized.count >= 3
-                          && normalized[normalized.index(after: normalized.startIndex)] == ":"
-                          && normalized.first?.isLetter == true
-                          && normalized[normalized.index(normalized.startIndex, offsetBy: 2)] == "/"
-                      return !value.isEmpty && value.unicodeScalars.count <= 240
-                          && !normalized.hasPrefix("/") && !normalized.hasPrefix("~")
-                          && !hasDrivePrefix && !normalized.split(separator: "/").contains("..")
-                  }) ?? true,
-                  step.producedFile.map({ file in
-                      step.kind == .tool && step.status == .completed && file.isValid(toolName: step.toolName)
-                  }) ?? true,
-                  step.lineChanges.map({ changes in
-                      version == 3
-                          && step.kind == .tool
-                          && (step.toolName == "write_file" || step.toolName == "edit_file")
-                          && step.status == .completed
-                          && (0...100_000_000).contains(changes.additions)
-                          && (0...100_000_000).contains(changes.deletions)
-                  }) ?? true,
-                  // Revision 62 marks stopped calls only in version 3
-                  // timelines; an older timeline carrying the mark is
-                  // invalid, as on desktop.
-                  step.stoppedByUser == nil || version == 3 else {
+                (0...199).contains(step.order),
+                step.startedAt.isFinite,
+                step.updatedAt.isFinite,
+                step.startedAt >= 0,
+                step.updatedAt >= 0,
+                step.finishedAt.map({ $0.isFinite && $0 >= 0 }) ?? true,
+                step.contentOffset.map({
+                    $0 >= 0 && $0 <= AidenRemoteProtocol.maxSafeInteger
+                }) ?? true,
+                step.durationMs.map({ $0.isFinite && $0 >= 0 }) ?? true,
+                step.label.map({ !$0.isEmpty && $0.unicodeScalars.count <= 120 }) ?? true,
+                step.toolName.map({ !$0.isEmpty && $0.unicodeScalars.count <= 80 }) ?? true,
+                step.detail.map({ value in
+                    !value.isEmpty
+                        && value.unicodeScalars.count <= 120
+                        && value.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 }
+                }) ?? true,
+                step.target.map({ value in
+                    let normalized = value.replacingOccurrences(of: "\\", with: "/")
+                    let hasDrivePrefix =
+                        normalized.count >= 3
+                        && normalized[normalized.index(after: normalized.startIndex)] == ":"
+                        && normalized.first?.isLetter == true
+                        && normalized[normalized.index(normalized.startIndex, offsetBy: 2)] == "/"
+                    return !value.isEmpty && value.unicodeScalars.count <= 240
+                        && !normalized.hasPrefix("/") && !normalized.hasPrefix("~")
+                        && !hasDrivePrefix && !normalized.split(separator: "/").contains("..")
+                }) ?? true,
+                step.producedFile.map({ file in
+                    step.kind == .tool && step.status == .completed && file.isValid(toolName: step.toolName)
+                }) ?? true,
+                step.lineChanges.map({ changes in
+                    version == 3
+                        && step.kind == .tool
+                        && (step.toolName == "write_file" || step.toolName == "edit_file")
+                        && step.status == .completed
+                        && (0...100_000_000).contains(changes.additions)
+                        && (0...100_000_000).contains(changes.deletions)
+                }) ?? true,
+                // Revision 62 marks stopped calls only in version 3
+                // timelines; an older timeline carrying the mark is
+                // invalid, as on desktop.
+                step.stoppedByUser == nil || version == 3
+            else {
                 return false
             }
 
             if version == 3 {
                 guard let contentOffset = step.contentOffset,
-                      contentOffset >= previousContentOffset,
-                      contentLength.map({ contentOffset <= $0 }) ?? true else {
+                    contentOffset >= previousContentOffset,
+                    contentLength.map({ contentOffset <= $0 }) ?? true
+                else {
                     return false
                 }
                 previousContentOffset = contentOffset
                 if step.kind == .thinking {
                     if let start = step.reasoningStartOffset {
                         guard start >= previousReasoningEndOffset,
-                              start <= AidenRemoteProtocol.maxSafeInteger,
-                              reasoningLength.map({ start <= $0 }) ?? true else { return false }
+                            start <= AidenRemoteProtocol.maxSafeInteger,
+                            reasoningLength.map({ start <= $0 }) ?? true
+                        else { return false }
                         if let end = step.reasoningEndOffset {
                             guard end >= start,
-                                  end <= AidenRemoteProtocol.maxSafeInteger,
-                                  reasoningLength.map({ end <= $0 }) ?? true else { return false }
+                                end <= AidenRemoteProtocol.maxSafeInteger,
+                                reasoningLength.map({ end <= $0 }) ?? true
+                            else { return false }
                             previousReasoningEndOffset = end
-                        } else if step.finishedAt != nil { return false }
-                    } else if step.reasoningEndOffset != nil { return false }
+                        } else if step.finishedAt != nil {
+                            return false
+                        }
+                    } else if step.reasoningEndOffset != nil {
+                        return false
+                    }
                 }
             } else if step.reasoningStartOffset != nil || step.reasoningEndOffset != nil {
                 return false
@@ -1587,33 +1627,37 @@ struct AidenGenerationTimeline: Codable, Equatable, Sendable {
             switch step.kind {
             case .tool:
                 guard Self.matches(step.id, pattern: #"^tool-[1-9][0-9]*$"#),
-                      step.id.unicodeScalars.count <= 128,
-                      let toolCallId = step.toolCallId,
-                      toolCallId.unicodeScalars.count <= 128,
-                      Self.matches(toolCallId, pattern: #"^call-[1-9][0-9]*$"#),
-                      step.toolName != nil,
-                      step.label != nil,
-                      step.status != nil else {
+                    step.id.unicodeScalars.count <= 128,
+                    let toolCallId = step.toolCallId,
+                    toolCallId.unicodeScalars.count <= 128,
+                    Self.matches(toolCallId, pattern: #"^call-[1-9][0-9]*$"#),
+                    step.toolName != nil,
+                    step.label != nil,
+                    step.status != nil
+                else {
                     return false
                 }
             case .thinking:
                 guard version != 1,
-                      step.id.unicodeScalars.count <= 128,
-                      Self.matches(step.id, pattern: #"^think-[1-9][0-9]*$"#) else {
+                    step.id.unicodeScalars.count <= 128,
+                    Self.matches(step.id, pattern: #"^think-[1-9][0-9]*$"#)
+                else {
                     return false
                 }
             }
         }
 
         if let claimCheck {
-            let issueStepIDs = Set(steps.compactMap { step -> String? in
-                guard step.kind == .tool, step.status?.isIssue == true else { return nil }
-                return step.id
-            })
+            let issueStepIDs = Set(
+                steps.compactMap { step -> String? in
+                    guard step.kind == .tool, step.status?.isIssue == true else { return nil }
+                    return step.id
+                })
             guard status != .running,
-                  (1...20).contains(claimCheck.stepIds.count),
-                  Set(claimCheck.stepIds).count == claimCheck.stepIds.count,
-                  claimCheck.stepIds.allSatisfy(issueStepIDs.contains) else {
+                (1...20).contains(claimCheck.stepIds.count),
+                Set(claimCheck.stepIds).count == claimCheck.stepIds.count,
+                claimCheck.stepIds.allSatisfy(issueStepIDs.contains)
+            else {
                 return false
             }
         }
@@ -1719,9 +1763,10 @@ enum AidenAgentActivityPresentation {
 
     static func reasoningLabel(_ timeline: AidenGenerationTimeline?, active: Bool) -> String {
         if active { return "Thinking" }
-        let durationMs = timeline?.steps.reduce(0.0) { total, step in
-            step.kind == .thinking ? total + (step.durationMs ?? 0) : total
-        } ?? 0
+        let durationMs =
+            timeline?.steps.reduce(0.0) { total, step in
+                step.kind == .thinking ? total + (step.durationMs ?? 0) : total
+            } ?? 0
         return "Thought \(duration(durationMs > 0 ? durationMs : nil))"
     }
 
@@ -1766,7 +1811,9 @@ enum AidenAgentActivityPresentation {
 
     private static func cleanReasoningLine(_ line: String) -> String {
         line
-            .replacingOccurrences(of: #"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|[0-9]+[.)]\s+)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(
+                of: #"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|[0-9]+[.)]\s+)"#, with: "", options: .regularExpression
+            )
             .replacingOccurrences(of: #"\*\*|__|`"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1873,7 +1920,8 @@ enum AidenAgentActivityPresentation {
     static func summary(_ timeline: AidenGenerationTimeline) -> String {
         let toolSteps = timeline.steps.filter { $0.kind == .tool && !$0.isQuestionnaire }
         guard !toolSteps.isEmpty else {
-            return timeline.status == .running ? "Thinking" : "Thought \(duration(timeline.steps.compactMap(\.durationMs).reduce(0, +)))"
+            return timeline.status == .running
+                ? "Thinking" : "Thought \(duration(timeline.steps.compactMap(\.durationMs).reduce(0, +)))"
         }
         return summary(toolSteps: toolSteps, running: timeline.status == .running)
     }
@@ -1914,18 +1962,24 @@ enum AidenAgentActivityPresentation {
             searches > 0 ? "\(searches) search\(searches == 1 ? "" : "es")" : nil,
             directories > 0 ? "\(directories) director\(directories == 1 ? "y" : "ies")" : nil,
         ].compactMap { $0 }
-        if !explored.isEmpty { clauses.append("\(running ? "Exploring" : "Explored") \(explored.joined(separator: ", "))") }
+        if !explored.isEmpty {
+            clauses.append("\(running ? "Exploring" : "Explored") \(explored.joined(separator: ", "))")
+        }
         if changes > 0 { clauses.append("\(running ? "editing" : "edited") \(changes) file\(changes == 1 ? "" : "s")") }
-        if commands > 0 { clauses.append("\(running ? "running" : "ran") \(commands) command\(commands == 1 ? "" : "s")") }
+        if commands > 0 {
+            clauses.append("\(running ? "running" : "ran") \(commands) command\(commands == 1 ? "" : "s")")
+        }
         if web > 0 { clauses.append("\(web) web search\(web == 1 ? "" : "es")") }
         if pages > 0 { clauses.append("\(pages) web page\(pages == 1 ? "" : "s")") }
         if mac > 0 { clauses.append("\(mac) Computer Use action\(mac == 1 ? "" : "s")") }
         if compactions > 0 { clauses.append(running ? "compacting context" : "compacted context") }
         if other > 0 { clauses.append("\(other) tool call\(other == 1 ? "" : "s")") }
         func clause(_ verb: String, _ steps: [AidenAgentStep]) -> String {
-            let noun = steps.allSatisfy { $0.toolName == "run_command" }
+            let noun =
+                steps.allSatisfy { $0.toolName == "run_command" }
                 ? "command"
-                : steps.allSatisfy { $0.toolName == "write_file" || $0.toolName == "edit_file" } ? "file change" : "action"
+                : steps.allSatisfy { $0.toolName == "write_file" || $0.toolName == "edit_file" }
+                    ? "file change" : "action"
             return "\(verb) \(steps.count) \(noun)\(steps.count == 1 ? "" : "s")"
         }
         if !skipped.isEmpty { clauses.append(clause("skipped", skipped)) }
@@ -2026,7 +2080,8 @@ struct AidenMessageAttachment: Codable, Identifiable, Equatable, Sendable {
         mimeType = try values.decode(String.self, forKey: .mimeType)
         kind = try values.decode(AidenAttachmentKind.self, forKey: .kind)
         size = try values.decode(Int.self, forKey: .size)
-        toolCallId = (try? values.decodeIfPresent(String.self, forKey: .toolCallId)).flatMap { $0 }.flatMap(Self.validToolCallId)
+        toolCallId = (try? values.decodeIfPresent(String.self, forKey: .toolCallId)).flatMap { $0 }.flatMap(
+            Self.validToolCallId)
         guard isWireSafe else {
             throw DecodingError.dataCorruptedError(
                 forKey: .id,
@@ -2084,27 +2139,29 @@ enum AidenAttachmentImageValidation {
         declaredSize: Int? = nil
     ) -> Data? {
         guard !data.isEmpty,
-              data.count <= maximumBytes,
-              declaredSize.map({ $0 == data.count }) ?? true,
-              hasMatchingSignature(data, mimeType: mimeType),
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) == 1,
-              CGImageSourceGetStatus(source) == .statusComplete,
-              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0,
-              height > 0,
-              width <= maximumDimension,
-              height <= maximumDimension,
-              width <= maximumPixels / height,
-              CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 2,
-                  kCGImageSourceShouldCacheImmediately: true,
-              ] as CFDictionary) != nil
+            data.count <= maximumBytes,
+            declaredSize.map({ $0 == data.count }) ?? true,
+            hasMatchingSignature(data, mimeType: mimeType),
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            CGImageSourceGetCount(source) == 1,
+            CGImageSourceGetStatus(source) == .statusComplete,
+            CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int,
+            let height = properties[kCGImagePropertyPixelHeight] as? Int,
+            width > 0,
+            height > 0,
+            width <= maximumDimension,
+            height <= maximumDimension,
+            width <= maximumPixels / height,
+            CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 2,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ] as CFDictionary) != nil
         else { return nil }
         return data
     }
@@ -2137,10 +2194,11 @@ struct AidenAttachmentReference: Codable, Identifiable, Equatable, Sendable {
     let expiresAt: Date
 
     func isValid(now: Date = Date()) -> Bool {
-        guard id.range(
-            of: #"^att_[A-Za-z0-9_-]{43}$"#,
-            options: .regularExpression
-        ) != nil,
+        guard
+            id.range(
+                of: #"^att_[A-Za-z0-9_-]{43}$"#,
+                options: .regularExpression
+            ) != nil,
             expiresAt > now,
             size >= 0,
             size <= 8 * 1_048_576,
@@ -2256,11 +2314,12 @@ struct AidenChatForkSummary: Codable, Equatable, Sendable {
 
         let afterIdScalars = afterMessageId.unicodeScalars
         guard !afterIdScalars.isEmpty,
-              afterIdScalars.count <= 160,
-              afterIdScalars.allSatisfy(Self.isSummaryIdentifierScalar),
-              Self.isBounded(focus, maximum: Self.maximumFocusLength),
-              Self.isBounded(text, maximum: Self.maximumTextLength),
-              Self.isBounded(error, maximum: Self.maximumErrorLength) else {
+            afterIdScalars.count <= 160,
+            afterIdScalars.allSatisfy(Self.isSummaryIdentifierScalar),
+            Self.isBounded(focus, maximum: Self.maximumFocusLength),
+            Self.isBounded(text, maximum: Self.maximumTextLength),
+            Self.isBounded(error, maximum: Self.maximumErrorLength)
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .afterMessageId,
                 in: values,
@@ -2370,13 +2429,15 @@ struct AidenChatForkPrefill: Decodable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         text = try values.decode(String.self, forKey: .text)
-        attachments = try aidenDecodeOptionalNonNull(
-            [AidenAttachmentReference].self,
-            from: values,
-            forKey: .attachments
-        ) ?? []
+        attachments =
+            try aidenDecodeOptionalNonNull(
+                [AidenAttachmentReference].self,
+                from: values,
+                forKey: .attachments
+            ) ?? []
         guard text.unicodeScalars.count <= Self.maximumTextLength,
-              attachments.count <= Self.maximumAttachments else {
+            attachments.count <= Self.maximumAttachments
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .text,
                 in: values,
@@ -2502,7 +2563,8 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
                 throw DecodingError.dataCorruptedError(
                     forKey: .botId,
                     in: values,
-                    debugDescription: "Bot IDs may contain only ASCII letters, digits, period, colon, underscore, and hyphen."
+                    debugDescription:
+                        "Bot IDs may contain only ASCII letters, digits, period, colon, underscore, and hyphen."
                 )
             }
         }
@@ -2561,10 +2623,12 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
                 debugDescription: "titlePending may be omitted or true, but never false."
             )
         }
-        guard AidenRemoteTimestamp.isOrdered(
-            createdAt: createdTimestamp,
-            updatedAt: updatedTimestamp
-        ) else {
+        guard
+            AidenRemoteTimestamp.isOrdered(
+                createdAt: createdTimestamp,
+                updatedAt: updatedTimestamp
+            )
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .updatedAt,
                 in: values,
@@ -2584,7 +2648,8 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
         in values: KeyedDecodingContainer<CodingKeys>
     ) throws {
         guard !value.isEmpty,
-              value.unicodeScalars.count <= maximumLength else {
+            value.unicodeScalars.count <= maximumLength
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: key,
                 in: values,
@@ -2600,8 +2665,9 @@ struct AidenChat: Codable, Identifiable, Equatable, Sendable {
         forKey key: CodingKeys,
         in values: KeyedDecodingContainer<CodingKeys>
     ) throws {
-        guard (allowEmpty || !value.isEmpty),
-              value.unicodeScalars.count <= maximumLength else {
+        guard allowEmpty || !value.isEmpty,
+            value.unicodeScalars.count <= maximumLength
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: key,
                 in: values,
@@ -2761,7 +2827,8 @@ struct AidenChatSummary: Codable, Identifiable, Equatable, Sendable {
             .flatMap(AidenChatRowState.init(rawValue:))
         unread = try values.decodeIfPresent(Bool.self, forKey: .unread) ?? false
         lastRunFailed = try values.decodeIfPresent(Bool.self, forKey: .lastRunFailed) ?? false
-        forkedFrom = (try? values.decodeIfPresent(AidenChatForkLineage.self, forKey: .forkedFrom))?
+        forkedFrom =
+            (try? values.decodeIfPresent(AidenChatForkLineage.self, forKey: .forkedFrom))?
             .withoutSummary
         // Inbox fields: each is dropped on its own when absent or malformed, and
         // a bucket is kept only with its sort time, so a newer host's bucket
@@ -2799,10 +2866,12 @@ struct AidenChatSummary: Codable, Identifiable, Equatable, Sendable {
                 debugDescription: "Expected a bounded Chat summary title."
             )
         }
-        guard AidenRemoteTimestamp.isOrdered(
-            createdAt: createdTimestamp,
-            updatedAt: updatedTimestamp
-        ) else {
+        guard
+            AidenRemoteTimestamp.isOrdered(
+                createdAt: createdTimestamp,
+                updatedAt: updatedTimestamp
+            )
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .updatedAt,
                 in: values,
@@ -2843,8 +2912,9 @@ struct AidenChatSummary: Codable, Identifiable, Equatable, Sendable {
         in values: KeyedDecodingContainer<CodingKeys>
     ) throws {
         guard !value.isEmpty,
-              value.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
-              value.unicodeScalars.allSatisfy(AidenRemoteProtocol.isSafeIdentifierScalar) else {
+            value.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
+            value.unicodeScalars.allSatisfy(AidenRemoteProtocol.isSafeIdentifierScalar)
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: key,
                 in: values,
@@ -2854,7 +2924,8 @@ struct AidenChatSummary: Codable, Identifiable, Equatable, Sendable {
     }
 
     static func isValidIdentifier(_ value: String) -> Bool {
-        !value.isEmpty && value.utf8.count <= AidenRemoteProtocol.maxIdentifierLength && value.unicodeScalars.allSatisfy(AidenRemoteProtocol.isSafeIdentifierScalar)
+        !value.isEmpty && value.utf8.count <= AidenRemoteProtocol.maxIdentifierLength
+            && value.unicodeScalars.allSatisfy(AidenRemoteProtocol.isSafeIdentifierScalar)
     }
 
     private static func isValidRevision(_ value: String) -> Bool {
@@ -2911,7 +2982,8 @@ struct AidenChatSummaryPage: Codable, Equatable, Sendable {
     }
 
     init(legacyChats: [AidenChat]) {
-        summaries = legacyChats
+        summaries =
+            legacyChats
             .filter { !$0.isBotChat }
             .map { AidenChatSummary(chat: $0) }
             .sorted(by: Self.areInCanonicalOrder)
@@ -2952,8 +3024,9 @@ struct AidenChatSummaryPage: Codable, Equatable, Sendable {
             preservesBoundaryOrder = true
         }
         guard currentIDs.isDisjoint(with: pageIDs),
-              page.nextCursor != requestedCursor,
-              preservesBoundaryOrder else {
+            page.nextCursor != requestedCursor,
+            preservesBoundaryOrder
+        else {
             throw AidenRemoteContractError.invalidJSON
         }
         return current + page.summaries
@@ -2966,12 +3039,14 @@ struct AidenChatSummaryPage: Codable, Equatable, Sendable {
 
     static func isValidCursor(_ cursor: String) -> Bool {
         guard !cursor.isEmpty,
-              cursor.unicodeScalars.count <= maximumCursorLength,
-              cursor.hasPrefix("cur_") else { return false }
+            cursor.unicodeScalars.count <= maximumCursorLength,
+            cursor.hasPrefix("cur_")
+        else { return false }
         let components = cursor.dropFirst(4).split(separator: ".", omittingEmptySubsequences: false)
         guard components.count == 2,
-              (1...384).contains(components[0].unicodeScalars.count),
-              components[1].unicodeScalars.count == 43 else { return false }
+            (1...384).contains(components[0].unicodeScalars.count),
+            components[1].unicodeScalars.count == 43
+        else { return false }
         return components.allSatisfy { component in
             component.unicodeScalars.allSatisfy { scalar in
                 switch scalar.value {
@@ -2989,11 +3064,12 @@ struct AidenChatSummaryPage: Codable, Equatable, Sendable {
         nextCursor: String?
     ) throws {
         guard summaries.count <= maximumLimit,
-              Set(summaries.map(\.id)).count == summaries.count,
-              zip(summaries, summaries.dropFirst()).allSatisfy({ pair in
-                  areInCanonicalOrder(pair.0, pair.1)
-              }),
-              nextCursor.map(isValidCursor) ?? true else {
+            Set(summaries.map(\.id)).count == summaries.count,
+            zip(summaries, summaries.dropFirst()).allSatisfy({ pair in
+                areInCanonicalOrder(pair.0, pair.1)
+            }),
+            nextCursor.map(isValidCursor) ?? true
+        else {
             throw AidenRemoteContractError.invalidJSON
         }
     }
@@ -3057,14 +3133,14 @@ struct AidenProviderArtwork: Codable, Equatable, Sendable {
 
     var boundedPNGData: Data? {
         guard mimeType == "image/png",
-              dataBase64.count <= 44_000,
-              let data = Data(base64Encoded: dataBase64),
-              data.count <= 32 * 1024
+            dataBase64.count <= 44_000,
+            let data = Data(base64Encoded: dataBase64),
+            data.count <= 32 * 1024
         else { return nil }
         let header = [UInt8](data.prefix(24))
         guard header.count == 24,
-              Array(header[0..<8]) == [137, 80, 78, 71, 13, 10, 26, 10],
-              Array(header[12..<16]) == [73, 72, 68, 82]
+            Array(header[0..<8]) == [137, 80, 78, 71, 13, 10, 26, 10],
+            Array(header[12..<16]) == [73, 72, 68, 82]
         else { return nil }
         let dimension: (Int) -> UInt32 = { offset in
             (UInt32(header[offset]) << 24)
@@ -3107,7 +3183,8 @@ extension AidenModelCatalog {
         // A slider that breaks the contract must not cost the phone its model list.
         let sent = values.contains(.agentSlider) && (try? values.decodeNil(forKey: .agentSlider)) == false
         agentSlider = try? values.decodeIfPresent(AidenAgentSlider.self, forKey: .agentSlider)
-        agentSliderUnreadable = (sent && agentSlider == nil)
+        agentSliderUnreadable =
+            (sent && agentSlider == nil)
             || ((try? values.decodeIfPresent(Bool.self, forKey: .agentSliderUnreadable)) ?? nil) == true
     }
 
@@ -3197,14 +3274,15 @@ struct AidenAgentSliderStop: Codable, Equatable, Identifiable, Sendable {
         let level = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .thinkingLevel)
         let sent = try values.decode(AidenAgentSliderAvailability.self, forKey: .availability)
         guard Self.isValidID(id),
-              Self.isValidLabel(label),
-              (providerId == nil) == (modelId == nil),
-              providerId.map({ !$0.isEmpty && $0.unicodeScalars.count <= 256 }) ?? true,
-              modelId.map({ !$0.isEmpty && $0.unicodeScalars.count <= 512 }) ?? true,
-              sent != .ready || modelId != nil,
-              // Ids and a level go only with a ready stop. A reason this phone
-              // doesn't know is left to the Mac's newer contract.
-              sent == .ready || sent == .unknown || (modelId == nil && level == nil) else {
+            Self.isValidLabel(label),
+            (providerId == nil) == (modelId == nil),
+            providerId.map({ !$0.isEmpty && $0.unicodeScalars.count <= 256 }) ?? true,
+            modelId.map({ !$0.isEmpty && $0.unicodeScalars.count <= 512 }) ?? true,
+            sent != .ready || modelId != nil,
+            // Ids and a level go only with a ready stop. A reason this phone
+            // doesn't know is left to the Mac's newer contract.
+            sent == .ready || sent == .unknown || (modelId == nil && level == nil)
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .id,
                 in: values,
@@ -3233,12 +3311,13 @@ struct AidenAgentSliderStop: Codable, Equatable, Identifiable, Sendable {
     }
 
     static func isValidID(_ value: String) -> Bool {
-        !value.isEmpty && value.unicodeScalars.count <= 64 && value.unicodeScalars.allSatisfy { scalar in
-            switch scalar.value {
-            case 48...57, 65...90, 97...122, 45, 95: true
-            default: false
+        !value.isEmpty && value.unicodeScalars.count <= 64
+            && value.unicodeScalars.allSatisfy { scalar in
+                switch scalar.value {
+                case 48...57, 65...90, 97...122, 45, 95: true
+                default: false
+                }
             }
-        }
     }
 
     /// The desktop's label rule (`agentSliderLabelProblem`): trimmed, 1 to 24
@@ -3246,7 +3325,8 @@ struct AidenAgentSliderStop: Codable, Equatable, Identifiable, Sendable {
     static func isValidLabel(_ value: String) -> Bool {
         let scalars = value.unicodeScalars
         guard value.trimmingCharacters(in: .whitespacesAndNewlines) == value,
-              (1...labelMaximum).contains(scalars.count) else { return false }
+            (1...labelMaximum).contains(scalars.count)
+        else { return false }
         return !scalars.contains { scalar in
             let code = scalar.value
             return code < 0x20 || (0x7F...0x9F).contains(code) || code == 0x2028 || code == 0x2029
@@ -3274,8 +3354,9 @@ struct AidenAgentSlider: Codable, Equatable, Sendable {
         stops = try values.decode([AidenAgentSliderStop].self, forKey: .stops)
         homeStopId = try values.decode(String.self, forKey: .homeStopId)
         guard (Self.minimumStops...Self.maximumStops).contains(stops.count),
-              Set(stops.map(\.id)).count == stops.count,
-              stops.contains(where: { $0.id == homeStopId }) else {
+            Set(stops.map(\.id)).count == stops.count,
+            stops.contains(where: { $0.id == homeStopId })
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .stops,
                 in: values,
@@ -3293,12 +3374,14 @@ extension AidenModelCatalog {
     var visibleProviders: [AidenProvider] {
         providers.compactMap { provider in
             let models = provider.visibleModels
-            return models.isEmpty ? nil : AidenProvider(
-                id: provider.id,
-                label: provider.label,
-                artwork: provider.artwork,
-                models: models
-            )
+            return models.isEmpty
+                ? nil
+                : AidenProvider(
+                    id: provider.id,
+                    label: provider.label,
+                    artwork: provider.artwork,
+                    models: models
+                )
         }
     }
 }
@@ -3766,15 +3849,22 @@ enum AidenApprovalPresentation {
         canAllow: Bool
     ) -> AidenApprovalLimit? {
         if !canRespond {
-            return AidenApprovalLimit(text: String(localized: "This paired device can review approvals but cannot respond."), symbol: "lock.fill")
+            return AidenApprovalLimit(
+                text: String(localized: "This paired device can review approvals but cannot respond."),
+                symbol: "lock.fill")
         }
         if kind == .scheduledTask && !hasRequiredWriteCapability {
-            return AidenApprovalLimit(text: String(localized: "Schedule write access is required to approve this task."), symbol: "lock.fill")
+            return AidenApprovalLimit(
+                text: String(localized: "Schedule write access is required to approve this task."), symbol: "lock.fill")
         }
         if !canAllow {
             return kind == .scheduledTask
-                ? AidenApprovalLimit(text: String(localized: "This task must be approved on your paired computer."), symbol: "desktopcomputer")
-                : AidenApprovalLimit(text: String(localized: "Allow this on your computer. You can deny it here."), symbol: "desktopcomputer")
+                ? AidenApprovalLimit(
+                    text: String(localized: "This task must be approved on your paired computer."),
+                    symbol: "desktopcomputer")
+                : AidenApprovalLimit(
+                    text: String(localized: "Allow this on your computer. You can deny it here."),
+                    symbol: "desktopcomputer")
         }
         return nil
     }
@@ -3883,11 +3973,13 @@ enum AidenApprovalPresentation {
     /// A short file name for the title, only when the host summary names one path.
     private static func fileName(toolName: String, summary: String) -> String? {
         guard let prefix = actionPrefixes[toolName],
-              summary.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(prefix) else { return nil }
+            summary.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(prefix)
+        else { return nil }
         let path = requestedAction(toolName: toolName, summary: summary)
         guard !path.contains(where: \.isNewline),
-              let name = path.split(separator: "/").last.map(String.init),
-              !name.isEmpty, name.count <= 60 else { return nil }
+            let name = path.split(separator: "/").last.map(String.init),
+            !name.isEmpty, name.count <= 60
+        else { return nil }
         return name
     }
 }
@@ -3915,7 +4007,10 @@ struct AidenScheduleCardPresentation: Equatable {
         var text: String {
             switch self {
             case .schedulerOff:
-                String(localized: "Scheduling is off. This task will be saved but will not run automatically until you enable scheduling.")
+                String(
+                    localized:
+                        "Scheduling is off. This task will be saved but will not run automatically until you enable scheduling."
+                )
             case .paused:
                 String(localized: "This task stays paused.")
             }
@@ -3931,7 +4026,8 @@ struct AidenScheduleCardPresentation: Equatable {
         var isWarning: Bool { self == .schedulerOff }
     }
 
-    static let footnote = String(localized: "Scheduled work runs on your computer while Aiden is open and the computer is awake.")
+    static let footnote = String(
+        localized: "Scheduled work runs on your computer while Aiden is open and the computer is awake.")
     static let truncatedNote = String(localized: "Shortened to fit. The full text is on your computer.")
 
     let title: String
@@ -3970,7 +4066,8 @@ struct AidenScheduleCardPresentation: Equatable {
         // The host sends a next run only for a task that will start on its own;
         // the card holds to that rule even if one arrives anyway.
         let runsOnItsOwn = enabledOnceApproved && schedule.schedulerEnabled && schedule.action != .remove
-        nextRun = runsOnItsOwn
+        nextRun =
+            runsOnItsOwn
             ? schedule.nextRun.map { Self.nextRunText($0, now: now, calendar: calendar, locale: locale) }
             : nil
         runsIn = Self.runsIn(schedule)
@@ -3986,7 +4083,9 @@ struct AidenScheduleCardPresentation: Equatable {
             model = Row(label: String(localized: "Runs"), value: String(localized: "Script"), symbol: "terminal")
         case .llm:
             let parts = [schedule.providerName, schedule.modelName].compactMap { $0 }
-            model = parts.isEmpty ? nil : Row(label: String(localized: "Model"), value: parts.joined(separator: " · "), symbol: "cpu")
+            model =
+                parts.isEmpty
+                ? nil : Row(label: String(localized: "Model"), value: parts.joined(separator: " · "), symbol: "cpu")
         }
         notifications = Row(
             label: String(localized: "Notifications"),
@@ -4041,9 +4140,10 @@ struct AidenScheduleCardPresentation: Equatable {
     static func nextRunText(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {
         var style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
         let time = date.formatted(style.hour().minute())
-        let days = calendar.dateComponents(
-            [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)
-        ).day ?? .min
+        let days =
+            calendar.dateComponents(
+                [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)
+            ).day ?? .min
         switch days {
         case 0: return String(localized: "today at \(time)")
         case 1: return String(localized: "tomorrow at \(time)")
@@ -4066,9 +4166,10 @@ enum AidenPendingApprovalResolution {
         now: Date = Date()
     ) -> AidenPendingApproval? {
         guard let approval,
-              approval.streamId == streamId,
-              approval.chatId == chatId,
-              approval.expiresAt > now else { return nil }
+            approval.streamId == streamId,
+            approval.chatId == chatId,
+            approval.expiresAt > now
+        else { return nil }
         let kind = AidenApprovalKind(toolName: approval.toolName)
         let hasRequiredWriteCapability = kind != .scheduledTask || capabilities.canWriteSchedules
         let canAllow = approval.canAllow && capabilities.canRespond && hasRequiredWriteCapability
@@ -4107,9 +4208,10 @@ enum AidenPendingQuestionResolution {
         now: Date = Date()
     ) -> AidenPendingQuestion? {
         guard let question,
-              question.streamId == streamId,
-              question.chatId == chatId,
-              question.expiresAt > now else { return nil }
+            question.streamId == streamId,
+            question.chatId == chatId,
+            question.expiresAt > now
+        else { return nil }
         return AidenPendingQuestion(
             id: question.promptId,
             questions: question.questions,
@@ -4159,9 +4261,11 @@ enum AidenQuestionAnswerDraft {
     /// "(Recommended)". The full label stays the wire answer; the card shows
     /// `text` with a separate tag. Desktop parity: parseRecommendedOptionLabel.
     static func recommendedLabel(_ label: String) -> (text: String, recommended: Bool) {
-        guard let marker = label.range(
-            of: "(recommended)", options: [.caseInsensitive, .anchored, .backwards]
-        ) else { return (label, false) }
+        guard
+            let marker = label.range(
+                of: "(recommended)", options: [.caseInsensitive, .anchored, .backwards]
+            )
+        else { return (label, false) }
         let text = String(label[..<marker.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? (label, false) : (text, true)
     }
@@ -4288,8 +4392,9 @@ struct AidenForeignRunResolution: Equatable, Sendable {
     /// A first-responder-wins loser envelope (`409 approval_resolved` or
     /// `409 question_already_resolved`), or nil for any other failure.
     static func loser(from error: Error) -> Self? {
-        guard case let .server(statusCode, body) = error as? AidenRemoteClientError,
-              statusCode == 409 else { return nil }
+        guard case .server(let statusCode, let body) = error as? AidenRemoteClientError,
+            statusCode == 409
+        else { return nil }
         switch body.code.rawValue {
         case "approval_resolved":
             return Self(
@@ -4370,31 +4475,31 @@ struct AidenForeignRunProjection: Equatable, Sendable {
         case .started:
             state = .running
             return []
-        case let .content(content):
+        case .content(let content):
             return applyContent(content)
-        case let .approvalRequired(approval):
+        case .approvalRequired(let approval):
             guard !approvals.contains(where: { $0.approvalId == approval.approvalId }) else { return [] }
             approvals.append(approval)
             state = .waitingForApproval
             return [.approvalRequired(approval.approvalId)]
-        case let .approvalResolved(approvalId, decision):
+        case .approvalResolved(let approvalId, let decision):
             let wasPending = approvals.contains { $0.approvalId == approvalId }
             approvals.removeAll { $0.approvalId == approvalId }
             refreshWaitingState()
             guard wasPending, !locallyAnswered.contains(approvalId) else { return [] }
             return [.answeredElsewhere(.init(prompt: .approval(decision), resolvedAt: event.timestamp))]
-        case let .questionRequired(question):
+        case .questionRequired(let question):
             guard !questions.contains(where: { $0.promptId == question.promptId }) else { return [] }
             questions.append(question)
             state = .waitingForApproval
             return [.questionRequired(question.promptId)]
-        case let .questionResolved(promptId, outcome):
+        case .questionResolved(let promptId, let outcome):
             let wasPending = questions.contains { $0.promptId == promptId }
             questions.removeAll { $0.promptId == promptId }
             refreshWaitingState()
             guard wasPending, !locallyAnswered.contains(promptId) else { return [] }
             return [.answeredElsewhere(.init(prompt: .question(outcome), resolvedAt: event.timestamp))]
-        case let .snapshot(snapshot):
+        case .snapshot(let snapshot):
             liveText = snapshot.replyText ?? ""
             reasoning = snapshot.replyReasoning ?? ""
             tools = []
@@ -4405,15 +4510,16 @@ struct AidenForeignRunProjection: Equatable, Sendable {
             state = snapshot.state == "working" && hasCheckpoint ? .running : .reconciling
             refreshWaitingState()
             return [.reconcile]
-        case let .ended(_, endState):
+        case .ended(_, let endState):
             self.endState = endState
             approvals = []
             questions = []
-            state = switch endState {
-            case .done: .done
-            case .failed: .error
-            case .cancelled: .cancelled
-            }
+            state =
+                switch endState {
+                case .done: .done
+                case .failed: .error
+                case .cancelled: .cancelled
+                }
             return [.ended(endState)]
         }
     }
@@ -4423,7 +4529,8 @@ struct AidenForeignRunProjection: Equatable, Sendable {
         switch event.type {
         case .status:
             if let raw = payload.state, let next = AidenStreamState(rawValue: raw), !next.isTerminal {
-                state = next == .waitingForApproval || approvals.isEmpty && questions.isEmpty
+                state =
+                    next == .waitingForApproval || approvals.isEmpty && questions.isEmpty
                     ? next : .waitingForApproval
             }
             return []
@@ -4495,8 +4602,9 @@ enum AidenTranscriptWindowing {
         currentHasOlder: Bool
     ) -> Presentation {
         guard window.hasOlder, let first = window.messages.first,
-              let overlap = current.firstIndex(where: { $0.id == first.id }),
-              overlap > 0 else {
+            let overlap = current.firstIndex(where: { $0.id == first.id }),
+            overlap > 0
+        else {
             return latest(window)
         }
         let windowIDs = Set(window.messages.map(\.id))
@@ -4522,9 +4630,15 @@ enum AidenTranscriptWindowing {
 }
 // Inert descriptors share the desktop vocabulary. No model-authored view tree,
 // URLs, credentials or action callbacks are interpreted by native clients.
-private let aidenControlIDs: Set<String> = ["appearance.mode", "appearance.chatWidth", "appearance.reduceMotion", "memory.enabled", "memory.workspace", "webSearch.enabled", "skills.enabled"]
+private let aidenControlIDs: Set<String> = [
+    "appearance.mode", "appearance.chatWidth", "appearance.reduceMotion", "memory.enabled", "memory.workspace",
+    "webSearch.enabled", "skills.enabled",
+]
 private func aidenControlToken(_ value: String) -> Bool {
-    !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }
+    !value.isEmpty && value.utf8.count <= 128
+        && value.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
 }
 struct AidenAppControlPanel: Codable, Identifiable, Equatable, Sendable {
     let version: Int
@@ -4532,22 +4646,40 @@ struct AidenAppControlPanel: Codable, Identifiable, Equatable, Sendable {
     let topic: String
     let fallback: String
     let workspaceId: String?
-    var isWireSafe: Bool { version == 1 && aidenControlToken(id) && ["appearance", "memory", "web-search", "skills"].contains(topic) && fallback.utf16.count <= 500 && (workspaceId.map(aidenControlToken) ?? true) }
+    var isWireSafe: Bool {
+        version == 1 && aidenControlToken(id) && ["appearance", "memory", "web-search", "skills"].contains(topic)
+            && fallback.utf16.count <= 500 && (workspaceId.map(aidenControlToken) ?? true)
+    }
 }
 enum AidenAppControlValue: Codable, Equatable, Sendable {
-    case boolean(Bool), text(String)
+    case boolean(Bool)
+    case text(String)
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
-        if let boolean = try? value.decode(Bool.self) { self = .boolean(boolean) }
-        else { self = .text(try value.decode(String.self)) }
+        if let boolean = try? value.decode(Bool.self) {
+            self = .boolean(boolean)
+        } else {
+            self = .text(try value.decode(String.self))
+        }
     }
     func encode(to encoder: Encoder) throws {
         var value = encoder.singleValueContainer()
-        switch self { case .boolean(let flag): try value.encode(flag); case .text(let text): try value.encode(text) }
+        switch self {
+        case .boolean(let flag): try value.encode(flag)
+        case .text(let text): try value.encode(text)
+        }
     }
-    var label: String { switch self { case .boolean(let flag): return flag ? "On" : "Off"; case .text(let text): return text } }
+    var label: String {
+        switch self {
+        case .boolean(let flag): return flag ? "On" : "Off"
+        case .text(let text): return text
+        }
+    }
 }
-struct AidenAppControlOption: Codable, Equatable, Sendable { let value: String; let label: String }
+struct AidenAppControlOption: Codable, Equatable, Sendable {
+    let value: String
+    let label: String
+}
 struct AidenAppControlRow: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let label: String
@@ -4558,7 +4690,11 @@ struct AidenAppControlRow: Codable, Identifiable, Equatable, Sendable {
     let options: [AidenAppControlOption]?
     let disabledReason: String?
     var isWireSafe: Bool {
-        aidenControlIDs.contains(id) && aidenControlToken(revision) && !label.isEmpty && label.utf16.count <= 120 && description.utf16.count <= 500 && scope.utf16.count <= 256 && value.label.utf16.count <= 80 && (disabledReason?.utf16.count ?? 0) <= 500 && (options?.count ?? 0) <= 50 && (options?.allSatisfy { !$0.value.isEmpty && $0.value.utf16.count <= 80 && $0.label.utf16.count <= 120 } ?? true)
+        aidenControlIDs.contains(id) && aidenControlToken(revision) && !label.isEmpty && label.utf16.count <= 120
+            && description.utf16.count <= 500 && scope.utf16.count <= 256 && value.label.utf16.count <= 80
+            && (disabledReason?.utf16.count ?? 0) <= 500 && (options?.count ?? 0) <= 50
+            && (options?.allSatisfy { !$0.value.isEmpty && $0.value.utf16.count <= 80 && $0.label.utf16.count <= 120 }
+                ?? true)
     }
 }
 struct AidenAppControlSnapshot: Codable, Equatable, Sendable {
@@ -4567,14 +4703,21 @@ struct AidenAppControlSnapshot: Codable, Equatable, Sendable {
     let target: String
     let policy: String
     let rows: [AidenAppControlRow]
-    var isWireSafe: Bool { version == 1 && !title.isEmpty && title.utf16.count <= 120 && !target.isEmpty && target.utf16.count <= 256 && ["disabled", "ask", "safe"].contains(policy) && rows.count <= 8 && rows.allSatisfy(\.isWireSafe) && Set(rows.map(\.id)).count == rows.count }
+    var isWireSafe: Bool {
+        version == 1 && !title.isEmpty && title.utf16.count <= 120 && !target.isEmpty && target.utf16.count <= 256
+            && ["disabled", "ask", "safe"].contains(policy) && rows.count <= 8 && rows.allSatisfy(\.isWireSafe)
+            && Set(rows.map(\.id)).count == rows.count
+    }
 }
 struct AidenAppControlOperation: Codable, Equatable, Sendable {
     let control: String
     let value: AidenAppControlValue
     let expectedRevision: String
     let operationId: String
-    var isWireSafe: Bool { aidenControlIDs.contains(control) && aidenControlToken(expectedRevision) && aidenControlToken(operationId) && value.label.utf16.count <= 80 }
+    var isWireSafe: Bool {
+        aidenControlIDs.contains(control) && aidenControlToken(expectedRevision) && aidenControlToken(operationId)
+            && value.label.utf16.count <= 80
+    }
 }
 struct AidenAppControlReceipt: Codable, Equatable, Sendable {
     let status: String
@@ -4584,9 +4727,13 @@ struct AidenAppControlReceipt: Codable, Equatable, Sendable {
     let scope: String
     let effective: String
     let warning: String?
-    var isWireSafe: Bool { ["applied", "already_set", "outcome_unknown"].contains(status) && aidenControlToken(operationId) && aidenControlIDs.contains(control) && value.label.utf16.count <= 80 && scope.utf16.count <= 256 && ["now", "next_turn", "next_session", "after_preview"].contains(effective) && (warning?.utf16.count ?? 0) <= 500 }
+    var isWireSafe: Bool {
+        ["applied", "already_set", "outcome_unknown"].contains(status) && aidenControlToken(operationId)
+            && aidenControlIDs.contains(control) && value.label.utf16.count <= 80 && scope.utf16.count <= 256
+            && ["now", "next_turn", "next_session", "after_preview"].contains(effective)
+            && (warning?.utf16.count ?? 0) <= 500
+    }
 }
-
 
 /// Foreground cards share authoritative reads; descriptors are never effects.
 @MainActor @Observable final class AidenAppControlCache {
@@ -4603,7 +4750,9 @@ struct AidenAppControlReceipt: Codable, Equatable, Sendable {
     private func isCurrent(_ panel: AidenAppControlPanel, epoch: UInt64, token: UInt64) -> Bool {
         epoch == generation && tracked[panel.id] == panel && reads[panel.id] == token
     }
-    func load(_ panel: AidenAppControlPanel, read: (AidenAppControlPanel) async throws -> AidenAppControlSnapshot) async throws -> AidenAppControlSnapshot {
+    func load(_ panel: AidenAppControlPanel, read: (AidenAppControlPanel) async throws -> AidenAppControlSnapshot)
+        async throws -> AidenAppControlSnapshot
+    {
         guard tracked[panel.id] != nil || tracked.count < 16 else { throw AidenRemoteClientError.invalidResponse }
         tracked[panel.id] = panel
         let epoch = generation
@@ -4619,8 +4768,15 @@ struct AidenAppControlReceipt: Codable, Equatable, Sendable {
             throw error
         }
     }
-    func remove(_ panel: AidenAppControlPanel) { tracked.removeValue(forKey: panel.id); reads.removeValue(forKey: panel.id); snapshots.removeValue(forKey: panel.id) }
-    func clearSnapshots() { generation &+= 1; snapshots.removeAll() }
+    func remove(_ panel: AidenAppControlPanel) {
+        tracked.removeValue(forKey: panel.id)
+        reads.removeValue(forKey: panel.id)
+        snapshots.removeValue(forKey: panel.id)
+    }
+    func clearSnapshots() {
+        generation &+= 1
+        snapshots.removeAll()
+    }
     func refresh(read: (AidenAppControlPanel) async throws -> AidenAppControlSnapshot) async {
         generation &+= 1
         let epoch = generation
@@ -4645,10 +4801,11 @@ struct AidenAppControlReceipt: Codable, Equatable, Sendable {
 private let aidenProposalKinds: Set<String> = [
     "mcp.save", "mcp.remove", "mcp.enable",
     "provider.save", "provider.remove", "provider.settings",
-    "workspace.add", "workspace.remove", "workspace.worktree_create", "workspace.worktree_remove", "workspace.toggle_mcp",
+    "workspace.add", "workspace.remove", "workspace.worktree_create", "workspace.worktree_remove",
+    "workspace.toggle_mcp",
     "bot.create", "bot.mcp_grant",
     "skill.propose", "agent.propose", "hook.propose",
-    "system.spending", "system.shortcut", "system.web_search", "system.update_restart"
+    "system.spending", "system.shortcut", "system.web_search", "system.update_restart",
 ]
 
 private let aidenProposalStatuses: Set<String> = ["pending", "approved", "declined", "cancelled", "failed"]
@@ -4658,15 +4815,18 @@ private func aidenProposalDigestValid(_ value: String) -> Bool {
 }
 
 private func aidenProposalScopeTokenValid(_ value: String) -> Bool {
-    !value.isEmpty && value.utf8.count <= 64 && value.utf8.allSatisfy {
-        ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 95 || $0 == 45
-    }
+    !value.isEmpty && value.utf8.count <= 64
+        && value.utf8.allSatisfy {
+            ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 95 || $0 == 45
+        }
 }
 
 private func aidenProposalSecretKeyValid(_ value: String) -> Bool {
-    !value.isEmpty && value.utf8.count <= 64 && value != "__proto__" && value != "constructor" && value != "prototype" && value.utf8.allSatisfy {
-        ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 95 || $0 == 45 || $0 == 46 || $0 == 58
-    }
+    !value.isEmpty && value.utf8.count <= 64 && value != "__proto__" && value != "constructor" && value != "prototype"
+        && value.utf8.allSatisfy {
+            ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 95 || $0 == 45
+                || $0 == 46 || $0 == 58
+        }
 }
 
 struct AidenAppProposalRef: Codable, Identifiable, Equatable, Sendable {
@@ -4810,7 +4970,9 @@ struct AidenAppProposalDecision: Encodable, Equatable, Sendable {
         epoch == generation && tracked[ref.id] == ref && reads[ref.id] == token
     }
 
-    func load(_ ref: AidenAppProposalRef, read: (AidenAppProposalRef) async throws -> AidenAppProposalView) async throws -> AidenAppProposalView {
+    func load(_ ref: AidenAppProposalRef, read: (AidenAppProposalRef) async throws -> AidenAppProposalView) async throws
+        -> AidenAppProposalView
+    {
         guard tracked[ref.id] != nil || tracked.count < 24 else { throw AidenRemoteClientError.invalidResponse }
         tracked[ref.id] = ref
         let epoch = generation

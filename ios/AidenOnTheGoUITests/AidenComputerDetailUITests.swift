@@ -45,7 +45,8 @@ final class AidenComputerDetailUITests: XCTestCase {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(name),")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Computers doesn't list \(name)")
         row.tap()
-        XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10), "\(name)'s page didn't open")
+        XCTAssertTrue(
+            app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10), "\(name)'s page didn't open")
     }
 
     private func keepAwake(in app: XCUIApplication) -> XCUIElement {
@@ -64,7 +65,8 @@ final class AidenComputerDetailUITests: XCTestCase {
             object: laptop
         )
         XCTAssertEqual(XCTWaiter.wait(for: [named], timeout: 10), .completed, laptop.label)
-        XCTAssertTrue(studio.label.hasPrefix("Studio Mac, Online"), "A Mac running the app gets a label: \(studio.label)")
+        XCTAssertTrue(
+            studio.label.hasPrefix("Studio Mac, Online"), "A Mac running the app gets a label: \(studio.label)")
         AidenStateMatrix.capture("12-run-on-linux-server", in: self)
     }
 
@@ -88,9 +90,12 @@ final class AidenComputerDetailUITests: XCTestCase {
                 predicate: NSPredicate(format: "value != %@", before ?? ""),
                 object: toggle
             )
-            XCTAssertEqual(XCTWaiter.wait(for: [flipped], timeout: 2), .completed, "A tap on the knob didn't move the switch")
-            let holding = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Holding this computer awake now"))
-                .firstMatch
+            XCTAssertEqual(
+                XCTWaiter.wait(for: [flipped], timeout: 2), .completed, "A tap on the knob didn't move the switch")
+            let holding = app.staticTexts.matching(
+                NSPredicate(format: "label CONTAINS %@", "Holding this computer awake now")
+            )
+            .firstMatch
             if before == "0" {
                 XCTAssertTrue(holding.waitForExistence(timeout: 10), "The page doesn't say the computer is held awake")
             }

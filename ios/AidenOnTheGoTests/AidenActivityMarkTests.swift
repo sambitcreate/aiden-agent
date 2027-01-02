@@ -27,35 +27,47 @@ final class AidenActivityMarkTests: XCTestCase {
     func testMarkNamesMatchDesktopAndAndroid() {
         XCTAssertEqual(
             AidenActivityMarkKind.allCases.map(\.rawValue),
-            ["tri-step", "quad-shuffle", "compose", "scan-grid", "glance", "bounce",
-             "helix-calm", "helix-twist", "helix-swell", "helix-duplex", "helix-flat"]
+            [
+                "tri-step", "quad-shuffle", "compose", "scan-grid", "glance", "bounce",
+                "helix-calm", "helix-twist", "helix-swell", "helix-duplex", "helix-flat",
+            ]
         )
     }
 
     func testTriStepHoldsAThirdTurnAfterItsFirstStep() throws {
         let rotation = try XCTUnwrap(AidenActivityMarkSpec.make(.triStep).groups.first?.tracks.first)
-        XCTAssertEqual(AidenActivityMarkEvaluator.value(of: rotation, atTime: 0.3 * 2.7), 2 * .pi / 3, accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.value(of: rotation, atTime: 0.3 * 2.7), 2 * .pi / 3, accuracy: tolerance)
     }
 
     func testQuadShuffleTopLeftReachesTheDiagonal() throws {
         let topLeft = shape(.quadShuffle, 0)
         let time = 0.18 * 2.6
-        XCTAssertEqual(AidenActivityMarkEvaluator.value(of: try track(topLeft, .translateX), atTime: time), -2.2, accuracy: tolerance)
-        XCTAssertEqual(AidenActivityMarkEvaluator.value(of: try track(topLeft, .translateY), atTime: time), -2.2, accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.value(of: try track(topLeft, .translateX), atTime: time), -2.2,
+            accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.value(of: try track(topLeft, .translateY), atTime: time), -2.2,
+            accuracy: tolerance)
     }
 
     func testFrozenPosesAreVisible() throws {
         // Compose rests on full-width lines and Scan grid on a lit first column.
-        XCTAssertEqual(AidenActivityMarkEvaluator.value(of: try track(shape(.compose, 0), .scaleX), atTime: 0), 1, accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.value(of: try track(shape(.compose, 0), .scaleX), atTime: 0), 1,
+            accuracy: tolerance)
         let firstColumn = shape(.scanGrid, 0)
-        XCTAssertEqual(AidenActivityMarkEvaluator.value(of: try track(firstColumn, .opacity), atTime: 0), 1, accuracy: tolerance)
-        XCTAssertEqual(AidenActivityMarkEvaluator.value(of: try track(firstColumn, .scale), atTime: 0), 1.18, accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.value(of: try track(firstColumn, .opacity), atTime: 0), 1, accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.value(of: try track(firstColumn, .scale), atTime: 0), 1.18, accuracy: tolerance)
     }
 
     func testBouncePeaksAndRepeatsEachCycle() throws {
         let rise = try track(shape(.bounce, 0), .translateY)
         XCTAssertEqual(AidenActivityMarkEvaluator.value(of: rise, atTime: 0.27 * 1.2), -5, accuracy: tolerance)
-        XCTAssertEqual(AidenActivityMarkEvaluator.value(of: rise, atTime: 0.27 * 1.2 + 1.2 * 3), -5, accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.value(of: rise, atTime: 0.27 * 1.2 + 1.2 * 3), -5, accuracy: tolerance)
     }
 
     func testHelixFlatIsStillAndDimmedAsAWhole() {
@@ -73,13 +85,16 @@ final class AidenActivityMarkTests: XCTestCase {
 
     func testSwellAddsItsSecondWaveOnTopOfTheBraid() {
         let swell = AidenActivityMarkSpec.make(.helixSwell)
-        XCTAssertTrue(swell.shapes.allSatisfy { shape in shape.tracks.contains { $0.isAdditive && $0.property == .translateY } })
+        XCTAssertTrue(
+            swell.shapes.allSatisfy { shape in shape.tracks.contains { $0.isAdditive && $0.property == .translateY } })
     }
 
     func testCoreAnimationOffsetReproducesTheSpecPhase() {
         // Negative delays start part-way through; positive ones wrap around.
-        XCTAssertEqual(AidenActivityMarkEvaluator.animationTimeOffset(delay: -0.45, duration: 1.5), 0.45, accuracy: tolerance)
-        XCTAssertEqual(AidenActivityMarkEvaluator.animationTimeOffset(delay: 0.13, duration: 1.2), 1.07, accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.animationTimeOffset(delay: -0.45, duration: 1.5), 0.45, accuracy: tolerance)
+        XCTAssertEqual(
+            AidenActivityMarkEvaluator.animationTimeOffset(delay: 0.13, duration: 1.2), 1.07, accuracy: tolerance)
     }
 
     func testLiveResponseMapsEachPhaseToItsMark() {
@@ -100,7 +115,9 @@ final class AidenActivityMarkTests: XCTestCase {
             .triStep
         )
         XCTAssertEqual(
-            AidenActivityMarkKind.liveResponse(streamState: .running, runningToolName: "render_artifact", hasLiveText: false).label,
+            AidenActivityMarkKind.liveResponse(
+                streamState: .running, runningToolName: "render_artifact", hasLiveText: false
+            ).label,
             "Visualizing"
         )
     }

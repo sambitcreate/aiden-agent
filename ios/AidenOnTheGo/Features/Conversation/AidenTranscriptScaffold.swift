@@ -96,7 +96,8 @@ struct AidenSessionSheetConfig: Equatable {
         switch action {
         case .rename: String(localized: "Rename")
         case .fork: String(localized: "Fork")
-        case .readAloud: isReadingAloud ? String(localized: "Stop reading aloud") : String(localized: "Read response aloud")
+        case .readAloud:
+            isReadingAloud ? String(localized: "Stop reading aloud") : String(localized: "Read response aloud")
         case .profile: String(localized: "Profile")
         case .files: String(localized: "Files")
         case .memory: String(localized: "Memory")

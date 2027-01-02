@@ -66,12 +66,14 @@ enum AidenBotSprite {
         grid.firstIndex { row in row.contains { $0 != .empty } } ?? 0
     }
 
-    private static let fullGrids = Dictionary(uniqueKeysWithValues: AidenBotAvatarShape.allCases.map {
-        ($0, expand(body: body(for: $0), small: false))
-    })
-    private static let smallGrids = Dictionary(uniqueKeysWithValues: AidenBotAvatarShape.allCases.map {
-        ($0, expand(body: body(for: $0), small: true))
-    })
+    private static let fullGrids = Dictionary(
+        uniqueKeysWithValues: AidenBotAvatarShape.allCases.map {
+            ($0, expand(body: body(for: $0), small: false))
+        })
+    private static let smallGrids = Dictionary(
+        uniqueKeysWithValues: AidenBotAvatarShape.allCases.map {
+            ($0, expand(body: body(for: $0), small: true))
+        })
 
     /// Expands a body string to the 16×16 grid (plan steps 1–5).
     static func expand(body: String, small: Bool) -> [[AidenBotSpriteCell]] {
@@ -124,18 +126,54 @@ enum AidenBotSprite {
 extension AidenBotAvatarColor {
     var spriteTone: AidenBotSpriteTone {
         switch self {
-        case .lilac: .init(tint: 0xC6A9FF, shade: 0xA87EEE, deep: 0x42246C, light: 0xF8F5FE, markLight: 0x8C58D8, markDark: 0xC6A9FF)
-        case .sky: .init(tint: 0x83D8FF, shade: 0x2EB7EB, deep: 0x003E54, light: 0xEFF9FD, markLight: 0x0686B0, markDark: 0x83D8FF)
-        case .mint: .init(tint: 0x88E8B1, shade: 0x35CB84, deep: 0x004427, light: 0xE8FDF0, markLight: 0x0E915A, markDark: 0x88E8B1)
-        case .sun: .init(tint: 0xFFDA7B, shade: 0xE4B416, deep: 0x463502, light: 0xFEF6E2, markLight: 0x96760D, markDark: 0xFFDA7B)
-        case .periwinkle: .init(tint: 0xB2BCFF, shade: 0x8C96EE, deep: 0x2C2C74, light: 0xF5F6FC, markLight: 0x676ED0, markDark: 0xB2BCFF)
-        case .coral: .init(tint: 0xFF9F9B, shade: 0xEB6F6E, deep: 0x681118, light: 0xFFF4F3, markLight: 0xCE4146, markDark: 0xFF9F9B)
-        case .peach: .init(tint: 0xFFC294, shade: 0xE89858, deep: 0x562B01, light: 0xFDF5EF, markLight: 0xB4620A, markDark: 0xFFC294)
-        case .aqua: .init(tint: 0x78E8DF, shade: 0x16C8BE, deep: 0x06413E, light: 0xE3FDFA, markLight: 0x008D86, markDark: 0x78E8DF)
-        case .rose: .init(tint: 0xFFA3C7, shade: 0xE973A6, deep: 0x63123B, light: 0xFEF4F7, markLight: 0xC64080, markDark: 0xFFA3C7)
-        case .lime: .init(tint: 0xC6EC7E, shade: 0x9DCB1D, deep: 0x2E3F01, light: 0xF2FAE6, markLight: 0x678800, markDark: 0xC6EC7E)
-        case .plum: .init(tint: 0xDDA8F2, shade: 0xC27CDD, deep: 0x4F1E60, light: 0xFBF4FE, markLight: 0xA251C0, markDark: 0xDDA8F2)
-        case .graphite: .init(tint: 0xC5C5CE, shade: 0xA2A1B3, deep: 0x36354B, light: 0xF6F6F9, markLight: 0x797988, markDark: 0xC5C5CE)
+        case .lilac:
+            .init(
+                tint: 0xC6A9FF, shade: 0xA87EEE, deep: 0x42246C, light: 0xF8F5FE, markLight: 0x8C58D8,
+                markDark: 0xC6A9FF)
+        case .sky:
+            .init(
+                tint: 0x83D8FF, shade: 0x2EB7EB, deep: 0x003E54, light: 0xEFF9FD, markLight: 0x0686B0,
+                markDark: 0x83D8FF)
+        case .mint:
+            .init(
+                tint: 0x88E8B1, shade: 0x35CB84, deep: 0x004427, light: 0xE8FDF0, markLight: 0x0E915A,
+                markDark: 0x88E8B1)
+        case .sun:
+            .init(
+                tint: 0xFFDA7B, shade: 0xE4B416, deep: 0x463502, light: 0xFEF6E2, markLight: 0x96760D,
+                markDark: 0xFFDA7B)
+        case .periwinkle:
+            .init(
+                tint: 0xB2BCFF, shade: 0x8C96EE, deep: 0x2C2C74, light: 0xF5F6FC, markLight: 0x676ED0,
+                markDark: 0xB2BCFF)
+        case .coral:
+            .init(
+                tint: 0xFF9F9B, shade: 0xEB6F6E, deep: 0x681118, light: 0xFFF4F3, markLight: 0xCE4146,
+                markDark: 0xFF9F9B)
+        case .peach:
+            .init(
+                tint: 0xFFC294, shade: 0xE89858, deep: 0x562B01, light: 0xFDF5EF, markLight: 0xB4620A,
+                markDark: 0xFFC294)
+        case .aqua:
+            .init(
+                tint: 0x78E8DF, shade: 0x16C8BE, deep: 0x06413E, light: 0xE3FDFA, markLight: 0x008D86,
+                markDark: 0x78E8DF)
+        case .rose:
+            .init(
+                tint: 0xFFA3C7, shade: 0xE973A6, deep: 0x63123B, light: 0xFEF4F7, markLight: 0xC64080,
+                markDark: 0xFFA3C7)
+        case .lime:
+            .init(
+                tint: 0xC6EC7E, shade: 0x9DCB1D, deep: 0x2E3F01, light: 0xF2FAE6, markLight: 0x678800,
+                markDark: 0xC6EC7E)
+        case .plum:
+            .init(
+                tint: 0xDDA8F2, shade: 0xC27CDD, deep: 0x4F1E60, light: 0xFBF4FE, markLight: 0xA251C0,
+                markDark: 0xDDA8F2)
+        case .graphite:
+            .init(
+                tint: 0xC5C5CE, shade: 0xA2A1B3, deep: 0x36354B, light: 0xF6F6F9, markLight: 0x797988,
+                markDark: 0xC5C5CE)
         }
     }
 }

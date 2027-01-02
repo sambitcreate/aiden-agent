@@ -55,11 +55,12 @@ enum AidenTypeScale: CaseIterable, Sendable {
     /// Text size. The app's body text is `uiFontSize`; every other step keeps
     /// its ratio to it, so the scale never inverts.
     func pointSize(uiFontSize: Int = AidenSettingsTokens.defaultUIFontSize) -> CGFloat {
-        let ratio: CGFloat = switch self {
-        case .statHero: 34.0 / 14
-        case .sectionCaption, .statCaption, .chipLabel, .footnote: 12.0 / 14
-        case .rowTitle, .rowValue: 1
-        }
+        let ratio: CGFloat =
+            switch self {
+            case .statHero: 34.0 / 14
+            case .sectionCaption, .statCaption, .chipLabel, .footnote: 12.0 / 14
+            case .rowTitle, .rowValue: 1
+            }
         return (CGFloat(uiFontSize) * ratio).rounded()
     }
 }

@@ -82,8 +82,8 @@ enum AidenProviderIconResolver {
         guard provider.hasPrefix(base + "-") else { return false }
         let suffix = provider.dropFirst(base.count + 1)
         guard !suffix.isEmpty,
-              suffix.first != "0",
-              let number = Int(suffix)
+            suffix.first != "0",
+            let number = Int(suffix)
         else { return false }
         return number >= 2
     }

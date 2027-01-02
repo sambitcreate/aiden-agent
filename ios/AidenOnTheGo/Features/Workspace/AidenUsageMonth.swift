@@ -29,7 +29,9 @@ enum AidenUsageWindow: String, Equatable, Sendable {
     /// A host that turns `range=month` down answers `400 invalid_request`: the
     /// page then asks it for 30 days instead.
     static func refusesMonth(_ error: Error) -> Bool {
-        guard case AidenRemoteClientError.server(400, let body)? = error as? AidenRemoteClientError else { return false }
+        guard case AidenRemoteClientError.server(400, let body)? = error as? AidenRemoteClientError else {
+            return false
+        }
         return body.code.rawValue == "invalid_request"
     }
 }

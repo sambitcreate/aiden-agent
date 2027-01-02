@@ -172,7 +172,9 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     }
 
     func queueSession(_ result: Result<AidenBotSession, Error>) { locked { _sessions.append(result) } }
-    func queueStream(_ events: [AidenBotSessionEvent], staysOpen: Bool = false) { locked { _streams.append((events, staysOpen)) } }
+    func queueStream(_ events: [AidenBotSessionEvent], staysOpen: Bool = false) {
+        locked { _streams.append((events, staysOpen)) }
+    }
     /// The next stream fails at once with `error`.
     func queueStreamFailure(_ error: Error) {
         locked {
@@ -243,8 +245,10 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
         let (next, failure) = locked { () -> ((events: [AidenBotSessionEvent], staysOpen: Bool), Error?) in
             _streamRequests += 1
             _streamLastEventIDs.append(lastEventId)
-            let next: (events: [AidenBotSessionEvent], staysOpen: Bool) = _streams.isEmpty ? ([], false) : _streams.removeFirst()
-            let failure: Error? = next.events.isEmpty && !next.staysOpen && !_streamErrors.isEmpty ? _streamErrors.removeFirst() : nil
+            let next: (events: [AidenBotSessionEvent], staysOpen: Bool) =
+                _streams.isEmpty ? ([], false) : _streams.removeFirst()
+            let failure: Error? =
+                next.events.isEmpty && !next.staysOpen && !_streamErrors.isEmpty ? _streamErrors.removeFirst() : nil
             return (next, failure)
         }
         return AsyncThrowingStream { continuation in
@@ -291,14 +295,17 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             try Task.checkCancellation()
         }
         if fails { throw URLError(.networkConnectionLost) }
-        let (name, mimeType, kind, size): (String, String, String, Int) = switch upload {
-        case let .image(name, mimeType, data): (name, mimeType, "image", data.count)
-        case let .text(name, mimeType, text): (name, mimeType, "text", text.utf8.count)
-        }
+        let (name, mimeType, kind, size): (String, String, String, Int) =
+            switch upload {
+            case .image(let name, let mimeType, let data): (name, mimeType, "image", data.count)
+            case .text(let name, let mimeType, let text): (name, mimeType, "text", text.utf8.count)
+            }
         let id = "att_" + String(repeating: Character(String(UnicodeScalar(UInt8(65 + index)))), count: 43)
         return try AidenRemoteJSONDecoder.decode(
             AidenAttachmentReference.self,
-            from: Data(#"{"id":"\#(id)","name":"\#(name)","mimeType":"\#(mimeType)","kind":"\#(kind)","size":\#(size),"expiresAt":"2099-01-01T00:00:00.000Z"}"#.utf8)
+            from: Data(
+                #"{"id":"\#(id)","name":"\#(name)","mimeType":"\#(mimeType)","kind":"\#(kind)","size":\#(size),"expiresAt":"2099-01-01T00:00:00.000Z"}"#
+                    .utf8)
         )
     }
 
@@ -420,8 +427,12 @@ final class AidenBotSessionTests: XCTestCase {
 
     // MARK: Builders
 
-    private func message(_ id: String, _ role: AidenBotSessionMessageRole, _ text: String, interrupted: Bool = false) -> AidenBotSessionEntry {
-        .message(AidenBotSessionMessage(id: id, role: role, text: text, createdAt: nil, label: nil, interrupted: interrupted))
+    private func message(_ id: String, _ role: AidenBotSessionMessageRole, _ text: String, interrupted: Bool = false)
+        -> AidenBotSessionEntry
+    {
+        .message(
+            AidenBotSessionMessage(id: id, role: role, text: text, createdAt: nil, label: nil, interrupted: interrupted)
+        )
     }
 
     private func session(
@@ -483,13 +494,16 @@ final class AidenBotSessionTests: XCTestCase {
 
     func testQuietPeerAndFinalPeerEntriesDoNotReplaceAssistantStreamOrDuplicateOnReplay() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loadedModel(transport, try session(seq: 1, state: .running, partial: "Drafting the final answer", entries: []))
+        let model = await loadedModel(
+            transport, try session(seq: 1, state: .running, partial: "Drafting the final answer", entries: []))
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "bot-peers", withExtension: "json"))
         let f = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        let row = try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(f["peerFinalEntry"])))
+        let row = try AidenRemoteJSONDecoder.decode(
+            AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(f["peerFinalEntry"])))
         _ = await model.apply(event(seq: 2, .entry(row)))
         _ = await model.apply(event(seq: 2, .entry(row)))
-        XCTAssertEqual(model.entries, [row]); XCTAssertEqual(model.partial, "Drafting the final answer")
+        XCTAssertEqual(model.entries, [row])
+        XCTAssertEqual(model.partial, "Drafting the final answer")
         XCTAssertEqual(AidenBotTranscriptRow.rows(for: model.entries).count, 1)
         XCTAssertTrue(model.inFlight.isEmpty, "The final display flag never dispatches or acknowledges a control")
     }
@@ -557,9 +571,13 @@ final class AidenBotSessionTests: XCTestCase {
     func testGapRefetchesTheSessionAndAdoptsItsCursor() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 4, entries: [message("m1", .user, "Hi")]))
-        transport.queueSession(.success(try session(seq: 9, entries: [
-            message("m1", .user, "Hi"), message("m2", .assistant, "Hello"),
-        ])))
+        transport.queueSession(
+            .success(
+                try session(
+                    seq: 9,
+                    entries: [
+                        message("m1", .user, "Hi"), message("m2", .assistant, "Hello"),
+                    ])))
 
         let outcome = await model.apply(event(seq: 7, .partial("skipped ahead")))
 
@@ -576,9 +594,13 @@ final class AidenBotSessionTests: XCTestCase {
     func testFrameFromAnotherEpochRefetchesEvenWithTheNextSeq() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 4, entries: [message("m1", .user, "Hi")]))
-        transport.queueSession(.success(try session(epoch: "epoch_b", seq: 1, entries: [
-            .notice(id: "n1", notice: .sessionReset),
-        ])))
+        transport.queueSession(
+            .success(
+                try session(
+                    epoch: "epoch_b", seq: 1,
+                    entries: [
+                        .notice(id: "n1", notice: .sessionReset)
+                    ])))
 
         let outcome = await model.apply(event(epoch: "epoch_b", seq: 5, .partial("Reopened")))
 
@@ -605,12 +627,14 @@ final class AidenBotSessionTests: XCTestCase {
 
     func testMidStreamSnapshotReplacesEntriesPartialStateAndCursor() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loadedModel(transport, try session(
-            seq: 20,
-            state: .running,
-            partial: "Working",
-            entries: [message("m1", .user, "routine input"), message("m2", .assistant, "[SILENT]")]
-        ))
+        let model = await loadedModel(
+            transport,
+            try session(
+                seq: 20,
+                state: .running,
+                partial: "Working",
+                entries: [message("m1", .user, "routine input"), message("m2", .assistant, "[SILENT]")]
+            ))
 
         let rewritten = try session(seq: 21, state: .idle, entries: [message("m0", .user, "Hi")])
         let outcome = await model.apply(event(seq: 21, .snapshot(rewritten)))
@@ -629,10 +653,12 @@ final class AidenBotSessionTests: XCTestCase {
     func testSharedImageIsReadOnceAndAFailedReadIsTriedAgain() async throws {
         let transport = FakeBotSessionTransport()
         let image = AidenBotSharedImage(id: "entry_7", name: "chart.png", mimeType: "image/png", size: 4)
-        let model = await loadedModel(transport, try session(
-            seq: 1,
-            entries: [message("m1", .user, "Chart it"), .sharedImage(image)]
-        ))
+        let model = await loadedModel(
+            transport,
+            try session(
+                seq: 1,
+                entries: [message("m1", .user, "Chart it"), .sharedImage(image)]
+            ))
 
         let offline = await model.sharedImageData(entryId: image.id)
         XCTAssertNil(offline, "the Mac couldn't send it yet")
@@ -642,7 +668,8 @@ final class AidenBotSessionTests: XCTestCase {
         let second = await model.sharedImageData(entryId: image.id)
         XCTAssertEqual(first, bytes)
         XCTAssertEqual(second, bytes)
-        XCTAssertEqual(transport.imageRequests, [image.id, image.id], "one failed read, then one read kept for the chat")
+        XCTAssertEqual(
+            transport.imageRequests, [image.id, image.id], "one failed read, then one read kept for the chat")
 
         let unknown = await model.sharedImageData(entryId: "entry_99")
         XCTAssertNil(unknown)
@@ -661,10 +688,14 @@ final class AidenBotSessionTests: XCTestCase {
         for id in ["entry_1", "entry_2", "entry_3", "entry_4"] {
             transport.holdImage(Data(repeating: UInt8(id.last!.asciiValue!), count: 4), entryId: id)
         }
-        transport.queueSession(.success(try session(
-            seq: 1,
-            entries: [.sharedImage(image("entry_1")), .sharedImage(image("entry_2")), .sharedImage(image("entry_3"))]
-        )))
+        transport.queueSession(
+            .success(
+                try session(
+                    seq: 1,
+                    entries: [
+                        .sharedImage(image("entry_1")), .sharedImage(image("entry_2")), .sharedImage(image("entry_3")),
+                    ]
+                )))
         // Room for two 4-byte images.
         let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine, sharedImageBudget: 8)
         await model.load()
@@ -672,7 +703,8 @@ final class AidenBotSessionTests: XCTestCase {
         _ = await model.sharedImageData(entryId: "entry_1")
         _ = await model.sharedImageData(entryId: "entry_2")
         _ = await model.sharedImageData(entryId: "entry_1")
-        XCTAssertEqual(transport.imageRequests, ["entry_1", "entry_2"], "both fit, so the second draw of entry_1 is kept")
+        XCTAssertEqual(
+            transport.imageRequests, ["entry_1", "entry_2"], "both fit, so the second draw of entry_1 is kept")
         _ = await model.sharedImageData(entryId: "entry_3")
         let again = await model.sharedImageData(entryId: "entry_2")
         XCTAssertEqual(
@@ -700,12 +732,14 @@ final class AidenBotSessionTests: XCTestCase {
             id: "c1", pluginId: "gmail", name: "Gmail", iconId: "gmail",
             reason: "Read your mail.", status: .pending
         )
-        let model = await loadedModel(transport, try session(
-            seq: 1,
-            state: .running,
-            partial: "Still typing",
-            entries: [message("m1", .assistant, "Part"), .connectCard(card)]
-        ))
+        let model = await loadedModel(
+            transport,
+            try session(
+                seq: 1,
+                state: .running,
+                partial: "Still typing",
+                entries: [message("m1", .assistant, "Part"), .connectCard(card)]
+            ))
 
         let connected = AidenBotConnectCard(
             id: "c1", pluginId: "gmail", name: "Gmail", iconId: "gmail",
@@ -744,7 +778,7 @@ final class AidenBotSessionTests: XCTestCase {
             event(seq: 5, .partial("never applied")),
         ])
         transport.queueStream([
-            event(epoch: "epoch_b", seq: 1, .snapshot(try session(epoch: "epoch_b", seq: 1, entries: []))),
+            event(epoch: "epoch_b", seq: 1, .snapshot(try session(epoch: "epoch_b", seq: 1, entries: [])))
         ])
         let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
 
@@ -762,30 +796,42 @@ final class AidenBotSessionTests: XCTestCase {
 
     func testIssueGrantGainAndLossChangesTheOpenFeedsNegotiatedFingerprint() throws {
         func installation(_ held: [AidenRemoteCapability]) throws -> AidenInstallation {
-            try AidenRemoteJSONDecoder.decode(AidenInstallation.self, from: JSONSerialization.data(withJSONObject: [
-                "instanceId": "host", "deviceId": "phone", "name": "Host", "endpoint": "https://host.test/api/aiden/v1",
-                "serverSpkiSha256": "sha256/" + String(repeating: "A", count: 43),
-                "deviceCapabilities": held.map(\.rawValue), "serverCapabilities": ["bot:read", "chat:read", "bot:issues"],
-                "createdAt": "2026-11-03T10:00:00.000Z",
-            ]))
+            try AidenRemoteJSONDecoder.decode(
+                AidenInstallation.self,
+                from: JSONSerialization.data(withJSONObject: [
+                    "instanceId": "host", "deviceId": "phone", "name": "Host",
+                    "endpoint": "https://host.test/api/aiden/v1",
+                    "serverSpkiSha256": "sha256/" + String(repeating: "A", count: 43),
+                    "deviceCapabilities": held.map(\.rawValue),
+                    "serverCapabilities": ["bot:read", "chat:read", "bot:issues"],
+                    "createdAt": "2026-11-03T10:00:00.000Z",
+                ]))
         }
         let before = aidenBotSessionFeedGrants(try installation([.botRead, .chatRead]))
         let granted = aidenBotSessionFeedGrants(try installation([.botRead, .chatRead, .botIssues]))
         let removed = aidenBotSessionFeedGrants(try installation([.botRead, .chatRead]))
         XCTAssertFalse(before.contains(.botIssues), "Host support alone cannot expose issue cards")
-        XCTAssertEqual(granted.subtracting(before), [.botIssues], "The visible chat must reopen its once-shaped feed on issue grant gain")
+        XCTAssertEqual(
+            granted.subtracting(before), [.botIssues],
+            "The visible chat must reopen its once-shaped feed on issue grant gain")
         XCTAssertEqual(removed, before, "Grant loss changes the feed fingerprint again")
     }
 
     func testReopeningTheFeedOpensANewConnectionAtOnceAndAppliesItsSnapshot() async throws {
         let transport = FakeBotSessionTransport()
-        transport.queueStream([
-            event(seq: 3, .snapshot(try session(seq: 3, entries: [message("m1", .user, "Hi")]))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(seq: 3, .snapshot(try session(seq: 3, entries: [message("m1", .user, "Hi")])))
+            ], staysOpen: true)
         // The feed the Mac shapes once the phone holds a new grant.
-        transport.queueStream([
-            event(seq: 4, .snapshot(try session(seq: 4, entries: [message("m1", .user, "Hi"), message("m2", .assistant, "Your turn.")]))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(
+                    seq: 4,
+                    .snapshot(
+                        try session(
+                            seq: 4, entries: [message("m1", .user, "Hi"), message("m2", .assistant, "Your turn.")])))
+            ], staysOpen: true)
         let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
         let listener = Task { await model.listen() }
         var deadline = Date().addingTimeInterval(5)
@@ -820,15 +866,22 @@ final class AidenBotSessionTests: XCTestCase {
 
     func testWakeForForegroundReconnectsImmediatelyWithoutBannerFlash() async throws {
         let transport = FakeBotSessionTransport()
-        transport.queueStream([
-            event(seq: 1, .snapshot(try session(seq: 1, entries: [message("m1", .user, "Before background")]))),
-        ], staysOpen: true)
-        transport.queueStream([
-            event(seq: 2, .snapshot(try session(seq: 2, entries: [
-                message("m1", .user, "Before background"),
-                message("m2", .assistant, "Desktop reply while away"),
-            ]))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(seq: 1, .snapshot(try session(seq: 1, entries: [message("m1", .user, "Before background")])))
+            ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(
+                    seq: 2,
+                    .snapshot(
+                        try session(
+                            seq: 2,
+                            entries: [
+                                message("m1", .user, "Before background"),
+                                message("m2", .assistant, "Desktop reply while away"),
+                            ])))
+            ], staysOpen: true)
         let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
         let listener = Task { await model.listen() }
         var deadline = Date().addingTimeInterval(5)
@@ -871,10 +924,11 @@ final class AidenBotSessionTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: sentinelDate], ofItemAtPath: sessionFile.path)
 
         let transport = FakeBotSessionTransport()
-        transport.queueStream([
-            // Opening SSE snapshot matches hydrated disk state: should skip redundant disk write.
-            event(seq: 1, .snapshot(try session(seq: 1, entries: [m1]))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                // Opening SSE snapshot matches hydrated disk state: should skip redundant disk write.
+                event(seq: 1, .snapshot(try session(seq: 1, entries: [m1])))
+            ], staysOpen: true)
         let model = AidenBotSessionModel(
             botID: botID,
             transport: transport,
@@ -897,7 +951,8 @@ final class AidenBotSessionTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertEqual(transport.streamRequests, 1)
         XCTAssertEqual(transport.sessionRequests, 0, "Live SSE opening snapshot avoids duplicate GET /session")
-        let mtimeAfterUnchanged = try FileManager.default.attributesOfItem(atPath: sessionFile.path)[.modificationDate] as? Date
+        let mtimeAfterUnchanged =
+            try FileManager.default.attributesOfItem(atPath: sessionFile.path)[.modificationDate] as? Date
         XCTAssertEqual(mtimeAfterUnchanged, sentinelDate, "Unchanged live snapshot must skip disk rewrite")
 
         // New entry is debounced and flushed immediately on release().
@@ -917,7 +972,8 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(reloaded?.entries.map(\.id), ["m1", "m2"])
     }
 
-    func testBotSessionResumeSendsLastEventIdOnlyAfterLiveSnapshotHandlesHeadResumeAndResetsOnReopenFeed() async throws {
+    func testBotSessionResumeSendsLastEventIdOnlyAfterLiveSnapshotHandlesHeadResumeAndResetsOnReopenFeed() async throws
+    {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-bot-resume-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -944,28 +1000,32 @@ final class AidenBotSessionTests: XCTestCase {
         let transport = FakeBotSessionTransport()
         // 1) First live open after disk hydration: must NOT send Last-Event-ID.
         //    Delivers live snapshot at seq 5 and an entry at seq 6, then ends (clean drop).
-        transport.queueStream([
-            event(seq: 5, .snapshot(try session(seq: 5, entries: [m1]))),
-            event(seq: 6, .entry(m2)),
-        ], staysOpen: false)
+        transport.queueStream(
+            [
+                event(seq: 5, .snapshot(try session(seq: 5, entries: [m1]))),
+                event(seq: 6, .entry(m2)),
+            ], staysOpen: false)
         // 2) Reconnect after live snapshot: fails once so isStreamDown flips true.
         transport.queueStreamFailure(URLError(.networkConnectionLost))
         // 3) Reconnect with Last-Event-ID "epoch_a:6": server answers with head-resume
         //    state frame at seq == 6 (clears isStreamDown without refetch), then delta seq 7.
-        transport.queueStream([
-            event(seq: 6, .state(try AidenBotSessionStateView(state: .idle))),
-            event(seq: 7, .entry(m3)),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(seq: 6, .state(try AidenBotSessionStateView(state: .idle))),
+                event(seq: 7, .entry(m3)),
+            ], staysOpen: true)
         // 4) After reopenFeed() (capability grant): must omit Last-Event-ID so server
         //    sends a full snapshot at seq 8.
-        transport.queueStream([
-            event(seq: 8, .snapshot(try session(seq: 8, entries: [m1, m2, m3, m4]))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(seq: 8, .snapshot(try session(seq: 8, entries: [m1, m2, m3, m4])))
+            ], staysOpen: true)
         // 5) After a frame arrived on the reopened stream, wakeForForeground() resumes
         //    sending Last-Event-ID "epoch_a:8".
-        transport.queueStream([
-            event(seq: 8, .state(try AidenBotSessionStateView(state: .idle))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(seq: 8, .state(try AidenBotSessionStateView(state: .idle)))
+            ], staysOpen: true)
 
         let model = AidenBotSessionModel(
             botID: botID,
@@ -1038,9 +1098,10 @@ final class AidenBotSessionTests: XCTestCase {
         )
 
         // Once the stream comes back and delivers a snapshot, recovery completes cleanly.
-        transport.queueStream([
-            event(seq: 3, .snapshot(try session(seq: 3, entries: [message("m1", .assistant, "Back online")]))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(seq: 3, .snapshot(try session(seq: 3, entries: [message("m1", .assistant, "Back online")])))
+            ], staysOpen: true)
         model.wakeForForeground()
         let recoverDeadline = Date().addingTimeInterval(5)
         while model.seq != 3, Date() < recoverDeadline {
@@ -1057,10 +1118,12 @@ final class AidenBotSessionTests: XCTestCase {
         let transport = FakeBotSessionTransport()
         // Stream opens and stays completely silent (no opening snapshot frame).
         transport.queueStream([], staysOpen: true)
-        transport.queueSession(.success(try session(
-            seq: 5,
-            entries: [message("m1", .assistant, "Loaded by watchdog fallback")]
-        )))
+        transport.queueSession(
+            .success(
+                try session(
+                    seq: 5,
+                    entries: [message("m1", .assistant, "Loaded by watchdog fallback")]
+                )))
         let model = AidenBotSessionModel(
             botID: botID,
             transport: transport,
@@ -1086,14 +1149,18 @@ final class AidenBotSessionTests: XCTestCase {
 
     func testBackToBackWakeForForegroundCoalescesUntilReplacementStreamDeliversFrame() async throws {
         let transport = FakeBotSessionTransport()
-        transport.queueStream([
-            event(seq: 1, .snapshot(try session(seq: 1, entries: [message("m1", .user, "Initial")]))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(seq: 1, .snapshot(try session(seq: 1, entries: [message("m1", .user, "Initial")])))
+            ], staysOpen: true)
         // Replacement stream stays open without delivering its first frame yet.
         transport.queueStream([], staysOpen: true)
-        transport.queueStream([
-            event(seq: 3, .snapshot(try session(seq: 3, entries: [message("m3", .assistant, "Unexpected third stream")]))),
-        ], staysOpen: true)
+        transport.queueStream(
+            [
+                event(
+                    seq: 3,
+                    .snapshot(try session(seq: 3, entries: [message("m3", .assistant, "Unexpected third stream")])))
+            ], staysOpen: true)
         let model = AidenBotSessionModel(
             botID: botID,
             transport: transport,
@@ -1134,26 +1201,32 @@ final class AidenBotSessionTests: XCTestCase {
         let model = await loadedModel(legacy, try session(seq: 1, state: .interrupted, entries: []))
         let cost = ConsentSessionResumeTransport()
         model.routineModelsSupported = { true }
-        model.resumeModel = AidenBotResumeModel(botID: botID, transport: cost,
+        model.resumeModel = AidenBotResumeModel(
+            botID: botID, transport: cost,
             mayResume: { [weak model] in model?.canResumeExecution == true },
             version: { [weak model] in model?.resumeConfirmationVersion ?? "released" })
         await model.resume()
         XCTAssertEqual(model.state, .interrupted)
         XCTAssertTrue(model.resumeModel?.needsConsent == true)
         XCTAssertTrue(legacy.resumeKeys.isEmpty, "Negotiated Resume cannot call the old transport before consent")
-        let before = await cost.calls; XCTAssertEqual(before.count, 0)
+        let before = await cost.calls
+        XCTAssertEqual(before.count, 0)
         await model.confirmUnknownCostResume()
         XCTAssertEqual(model.state, .running)
         let confirmed = await cost.calls
-        XCTAssertEqual(confirmed.count, 1); XCTAssertEqual(confirmed.first?.1, "9007199254740993")
+        XCTAssertEqual(confirmed.count, 1)
+        XCTAssertEqual(confirmed.first?.1, "9007199254740993")
     }
 
     func testResumeVisitRejectsOldPreflightWhileBackgroundFeedFramesStillApply() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 1, state: .interrupted, entries: []))
-        let cost = ConsentSessionResumeTransport(); await cost.setStatus(false); await cost.holdStatusRead()
+        let cost = ConsentSessionResumeTransport()
+        await cost.setStatus(false)
+        await cost.holdStatusRead()
         model.routineModelsSupported = { true }
-        model.resumeModel = AidenBotResumeModel(botID: botID, transport: cost,
+        model.resumeModel = AidenBotResumeModel(
+            botID: botID, transport: cost,
             mayResume: { [weak model] in model?.canResumeExecution == true },
             version: { [weak model] in model?.resumeConfirmationVersion ?? "released" })
         let resume = Task { await model.resume() }
@@ -1161,13 +1234,16 @@ final class AidenBotSessionTests: XCTestCase {
         while await cost.heldStatus == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         model.setResumeForegroundVisit(active: false)
         model.setResumeForegroundVisit(active: true)
-        try await cost.releaseStatusRead(); await resume.value
+        try await cost.releaseStatusRead()
+        await resume.value
         let calls = await cost.calls
-        XCTAssertTrue(calls.isEmpty); XCTAssertTrue(transport.resumeKeys.isEmpty)
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertTrue(transport.resumeKeys.isEmpty)
         XCTAssertEqual(model.state, .interrupted)
         model.setResumeForegroundVisit(active: false)
         _ = await model.apply(event(seq: 2, .entry(message("background-frame", .assistant, "Host update"))))
-        XCTAssertEqual(model.seq, 2); XCTAssertEqual(model.entries.last?.id, "background-frame")
+        XCTAssertEqual(model.seq, 2)
+        XCTAssertEqual(model.entries.last?.id, "background-frame")
         model.setResumeForegroundVisit(active: true)
         XCTAssertTrue(model.canResumeExecution, "Resume visit changes do not release the live session model")
     }
@@ -1177,18 +1253,25 @@ final class AidenBotSessionTests: XCTestCase {
         let model = await loadedModel(transport, try session(seq: 1, state: .interrupted, entries: []))
         let cost = ConsentSessionResumeTransport()
         model.routineModelsSupported = { true }
-        model.resumeModel = AidenBotResumeModel(botID: botID, transport: cost,
+        model.resumeModel = AidenBotResumeModel(
+            botID: botID, transport: cost,
             mayResume: { [weak model] in model?.canResumeExecution == true },
             version: { [weak model] in model?.resumeConfirmationVersion ?? "released" })
-        await model.resume(); XCTAssertTrue(model.resumeModel?.needsConsent == true)
-        model.setResumeForegroundVisit(active: false); await model.confirmUnknownCostResume()
-        model.setResumeForegroundVisit(active: true); await model.confirmUnknownCostResume()
+        await model.resume()
+        XCTAssertTrue(model.resumeModel?.needsConsent == true)
+        model.setResumeForegroundVisit(active: false)
+        await model.confirmUnknownCostResume()
+        model.setResumeForegroundVisit(active: true)
+        await model.confirmUnknownCostResume()
         let abandoned = await cost.calls
-        XCTAssertTrue(abandoned.isEmpty); XCTAssertEqual(model.state, .interrupted)
+        XCTAssertTrue(abandoned.isEmpty)
+        XCTAssertEqual(model.state, .interrupted)
         XCTAssertFalse(model.resumeModel?.needsConsent == true)
-        await model.resume(); await model.confirmUnknownCostResume()
+        await model.resume()
+        await model.confirmUnknownCostResume()
         let confirmed = await cost.calls
-        XCTAssertEqual(confirmed.count, 1); XCTAssertEqual(model.state, .running)
+        XCTAssertEqual(confirmed.count, 1)
+        XCTAssertEqual(model.state, .running)
     }
 
     func testReleaseClearsRoutineCostConsentAndNeverResumesTheHost() async throws {
@@ -1196,7 +1279,8 @@ final class AidenBotSessionTests: XCTestCase {
         let model = await loadedModel(transport, try session(seq: 1, state: .interrupted, entries: []))
         let cost = ConsentSessionResumeTransport()
         model.routineModelsSupported = { true }
-        model.resumeModel = AidenBotResumeModel(botID: botID, transport: cost,
+        model.resumeModel = AidenBotResumeModel(
+            botID: botID, transport: cost,
             mayResume: { [weak model] in model?.canResumeExecution == true },
             version: { [weak model] in model?.resumeConfirmationVersion ?? "released" })
         await model.resume()
@@ -1212,9 +1296,11 @@ final class AidenBotSessionTests: XCTestCase {
     func testLegacyResumeAlsoRequiresAnActiveVisibleVisit() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 1, state: .interrupted, entries: []))
-        model.setResumeForegroundVisit(active: false); await model.resume()
+        model.setResumeForegroundVisit(active: false)
+        await model.resume()
         XCTAssertTrue(transport.resumeKeys.isEmpty)
-        model.setResumeForegroundVisit(active: true); await model.resume()
+        model.setResumeForegroundVisit(active: true)
+        await model.resume()
         XCTAssertEqual(transport.resumeKeys.count, 1)
     }
 
@@ -1222,7 +1308,8 @@ final class AidenBotSessionTests: XCTestCase {
         for requiresCost in [false, true] {
             let legacy = FakeBotSessionTransport()
             let model = await loadedModel(legacy, try session(seq: 1, state: .interrupted, entries: []))
-            let cost = ConsentSessionResumeTransport(); await cost.setStatus(requiresCost)
+            let cost = ConsentSessionResumeTransport()
+            await cost.setStatus(requiresCost)
             await cost.queueResume(.failure(URLError(.networkConnectionLost)))
             var supported = true
             model.routineModelsSupported = { supported }
@@ -1236,10 +1323,15 @@ final class AidenBotSessionTests: XCTestCase {
             await model.resume()
             let denied = await cost.calls
             XCTAssertEqual(denied.count, 1)
-            XCTAssertTrue(legacy.resumeKeys.isEmpty, "A missing capability cannot select a different request body or key")
+            XCTAssertTrue(
+                legacy.resumeKeys.isEmpty, "A missing capability cannot select a different request body or key")
             XCTAssertEqual(model.resumeModel?.pending, frozen)
             supported = true
-            legacy.queueSession(.success(try session(seq: 2, state: .interrupted, entries: [message("current-work", .assistant, "Still unfinished", interrupted: true)])))
+            legacy.queueSession(
+                .success(
+                    try session(
+                        seq: 2, state: .interrupted,
+                        entries: [message("current-work", .assistant, "Still unfinished", interrupted: true)])))
             await model.resume()
             let replayed = await cost.calls
             XCTAssertEqual(replayed.map { $0.0 }, [frozen.key, frozen.key])
@@ -1255,15 +1347,25 @@ final class AidenBotSessionTests: XCTestCase {
     func testCachedManagedResumeReceiptCannotOverwriteFreshInterruptedSnapshot() async throws {
         let legacy = FakeBotSessionTransport()
         let model = await loadedModel(legacy, try session(seq: 1, state: .interrupted, entries: []))
-        let cost = ConsentSessionResumeTransport(); await cost.queueResume(.failure(URLError(.networkConnectionLost)))
+        let cost = ConsentSessionResumeTransport()
+        await cost.queueResume(.failure(URLError(.networkConnectionLost)))
         model.routineModelsSupported = { true }
         model.resumeModel = AidenBotResumeModel(botID: botID, transport: cost)
-        await model.resume(); await model.confirmUnknownCostResume()
+        await model.resume()
+        await model.confirmUnknownCostResume()
         let frozen = try XCTUnwrap(model.resumeModel?.pending)
-        legacy.queueSession(.success(try session(seq: 2, state: .interrupted, entries: [message("later-interruption", .assistant, "Newer unfinished work", interrupted: true)])))
+        legacy.queueSession(
+            .success(
+                try session(
+                    seq: 2, state: .interrupted,
+                    entries: [message("later-interruption", .assistant, "Newer unfinished work", interrupted: true)])))
         await model.load()
         XCTAssertEqual(model.state, .interrupted)
-        legacy.queueSession(.success(try session(seq: 3, state: .interrupted, entries: [message("current-snapshot", .assistant, "Current host state", interrupted: true)])))
+        legacy.queueSession(
+            .success(
+                try session(
+                    seq: 3, state: .interrupted,
+                    entries: [message("current-snapshot", .assistant, "Current host state", interrupted: true)])))
         legacy.sessionGate.hold()
         let retry = Task { await model.resume() }
         let deadline = Date().addingTimeInterval(2)
@@ -1272,20 +1374,24 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(model.state, .interrupted, "Historical running never replaces an already-fresh interruption")
         XCTAssertTrue(model.inFlight.contains(.resume))
         await model.resume()
-        legacy.sessionGate.releaseAll(); await retry.value
-        XCTAssertEqual(model.state, .interrupted); XCTAssertEqual(model.seq, 3)
+        legacy.sessionGate.releaseAll()
+        await retry.value
+        XCTAssertEqual(model.state, .interrupted)
+        XCTAssertEqual(model.seq, 3)
         XCTAssertEqual(model.entries.last?.id, "current-snapshot")
         XCTAssertNil(model.resumeModel?.pending)
         let controls = await cost.calls
         XCTAssertEqual(controls.map { $0.0 }, [frozen.key, frozen.key])
         XCTAssertEqual(controls.map { $0.2 }, [frozen.expectedCostReceiptId, frozen.expectedCostReceiptId])
-        XCTAssertTrue(legacy.resumeKeys.isEmpty); XCTAssertTrue(legacy.sendKeys.isEmpty)
+        XCTAssertTrue(legacy.resumeKeys.isEmpty)
+        XCTAssertTrue(legacy.sendKeys.isEmpty)
     }
 
     func testCachedResumeReconciliationFailureKeepsCurrentStateWithoutNewMutation() async throws {
         let legacy = FakeBotSessionTransport()
         let model = await loadedModel(legacy, try session(seq: 1, state: .interrupted, entries: []))
-        let cost = ConsentSessionResumeTransport(); await cost.setStatus(false)
+        let cost = ConsentSessionResumeTransport()
+        await cost.setStatus(false)
         await cost.queueResume(.failure(URLError(.networkConnectionLost)))
         model.routineModelsSupported = { true }
         model.resumeModel = AidenBotResumeModel(botID: botID, transport: cost)
@@ -1320,7 +1426,9 @@ final class AidenBotSessionTests: XCTestCase {
     func testFirstLegacyInFlightOutcomeRetriesItsOriginalKeyAndReconcilesCurrentState() async throws {
         let legacy = FakeBotSessionTransport()
         let model = await loadedModel(legacy, try session(seq: 1, state: .interrupted, entries: []))
-        legacy.queueResume(.failure(try serverError(status: 409, code: "idempotency_in_flight", message: "The outcome is unconfirmed.")))
+        legacy.queueResume(
+            .failure(
+                try serverError(status: 409, code: "idempotency_in_flight", message: "The outcome is unconfirmed.")))
         await model.resume()
         legacy.queueSession(.success(try session(seq: 2, state: .interrupted, entries: [])))
         await model.resume()
@@ -1399,15 +1507,18 @@ final class AidenBotSessionTests: XCTestCase {
     func testConnectionRequestForAnUnknownAppShowsTheMacReasonAndCanBeTriedAgain() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 1, entries: []))
-        transport.failConnections(with: try serverError(status: 404, code: "not_found", message: "Aiden can't connect that app."))
+        transport.failConnections(
+            with: try serverError(status: 404, code: "not_found", message: "Aiden can't connect that app."))
 
         await model.requestConnection(pluginId: "unknown-app")
 
         XCTAssertEqual(model.errorMessage, "Aiden can't connect that app.")
-        XCTAssertFalse(model.sentConnectionRequests.contains("unknown-app"), "Finish on your computer is offered again.")
+        XCTAssertFalse(
+            model.sentConnectionRequests.contains("unknown-app"), "Finish on your computer is offered again.")
         await model.requestConnection(pluginId: "unknown-app")
         XCTAssertEqual(transport.connectionKeys.count, 2)
-        XCTAssertNotEqual(transport.connectionKeys[0], transport.connectionKeys[1], "A definitive 404 does not pin the key.")
+        XCTAssertNotEqual(
+            transport.connectionKeys[0], transport.connectionKeys[1], "A definitive 404 does not pin the key.")
     }
 
     // MARK: Failed turns
@@ -1418,10 +1529,14 @@ final class AidenBotSessionTests: XCTestCase {
 
     func testRetrySendsTheFailedTextAsANewSubmission() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loadedModel(transport, try session(seq: 1, entries: [
-            message("m1", .user, "Plan my week, please."),
-            failedTurn("m1:failed", retryText: "Plan my week, please."),
-        ]))
+        let model = await loadedModel(
+            transport,
+            try session(
+                seq: 1,
+                entries: [
+                    message("m1", .user, "Plan my week, please."),
+                    failedTurn("m1:failed", retryText: "Plan my week, please."),
+                ]))
         // The original message went out under its own key earlier.
         _ = await model.send("Plan my week, please.")
         let originalKey = try XCTUnwrap(transport.sendKeys.first)
@@ -1439,7 +1554,8 @@ final class AidenBotSessionTests: XCTestCase {
     func testALostRetryKeepsItsKeyUntilTheMacIsBackAndAnotherFailedTurnGetsANewOne() async throws {
         let transport = FakeBotSessionTransport()
         transport.queueSession(.success(try session(seq: 1, entries: [failedTurn("t1:failed", retryText: "First")])))
-        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine, retryDelays: [.seconds(60)])
+        let model = AidenBotSessionModel(
+            botID: botID, transport: transport, owner: .noMachine, retryDelays: [.seconds(60)])
         await model.load()
         transport.failNextSend(with: URLError(.networkConnectionLost))
         transport.failNextSend(with: URLError(.networkConnectionLost))
@@ -1451,7 +1567,8 @@ final class AidenBotSessionTests: XCTestCase {
         let again = await model.retry()
         XCTAssertFalse(again)
         for seq in 2...3 {
-            transport.queueSession(.success(try session(seq: seq, entries: [failedTurn("t1:failed", retryText: "First")])))
+            transport.queueSession(
+                .success(try session(seq: seq, entries: [failedTurn("t1:failed", retryText: "First")])))
             await model.load()
         }
         XCTAssertEqual(transport.sendKeys.count, 3)
@@ -1465,17 +1582,25 @@ final class AidenBotSessionTests: XCTestCase {
 
     func testOnlyTheNewestFailedTurnWithTextCanBeRetried() async throws {
         let transport = FakeBotSessionTransport()
-        let superseded = await loadedModel(transport, try session(seq: 1, entries: [
-            failedTurn("t1:failed", retryText: "Hello"),
-            message("m2", .user, "Something else"),
-        ]))
+        let superseded = await loadedModel(
+            transport,
+            try session(
+                seq: 1,
+                entries: [
+                    failedTurn("t1:failed", retryText: "Hello"),
+                    message("m2", .user, "Something else"),
+                ]))
         XCTAssertNil(superseded.retryableFailedTurn)
         let sentSuperseded = await superseded.retry()
         XCTAssertFalse(sentSuperseded)
 
-        let noText = await loadedModel(transport, try session(seq: 1, entries: [
-            failedTurn("t2:failed", retryText: nil),
-        ]))
+        let noText = await loadedModel(
+            transport,
+            try session(
+                seq: 1,
+                entries: [
+                    failedTurn("t2:failed", retryText: nil)
+                ]))
         XCTAssertNil(noText.retryableFailedTurn)
         let sentNoText = await noText.retry()
         XCTAssertFalse(sentNoText)
@@ -1487,9 +1612,10 @@ final class AidenBotSessionTests: XCTestCase {
         let turns = try XCTUnwrap(fixture["botSessionFailedTurns"] as? [[String: Any]])
         XCTAssertEqual(turns.count, 2)
         let decoded = try turns.map {
-            try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: $0))
+            try AidenRemoteJSONDecoder.decode(
+                AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: $0))
         }
-        guard case let .failedTurn(first) = decoded[0], case let .failedTurn(second) = decoded[1] else {
+        guard case .failedTurn(let first) = decoded[0], case .failedTurn(let second) = decoded[1] else {
             return XCTFail("Both fixture entries are failed turns.")
         }
         XCTAssertEqual(first.retryText, "Plan my week, please.")
@@ -1501,10 +1627,11 @@ final class AidenBotSessionTests: XCTestCase {
         // Round trip keeps the shape the host accepts.
         let reencoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded[1])) as? [String: Any]
         XCTAssertEqual(Set((reencoded ?? [:]).keys), ["type", "id"])
-        XCTAssertEqual(try AidenRemoteJSONDecoder.decode(
-            AidenBotSessionEntry.self,
-            from: JSONEncoder().encode(decoded[0])
-        ), decoded[0])
+        XCTAssertEqual(
+            try AidenRemoteJSONDecoder.decode(
+                AidenBotSessionEntry.self,
+                from: JSONEncoder().encode(decoded[0])
+            ), decoded[0])
 
         var emptyText = turns[0]
         emptyText["retryText"] = ""
@@ -1520,11 +1647,16 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertFalse(decodes(AidenBotSessionEntry.self, tooLong))
 
         // The older entry kinds still decode beside it.
-        XCTAssertTrue(decodes(AidenBotSessionEntry.self, try object(#"{"type":"message","id":"m1","role":"user","text":"Hi"}"#)))
-        XCTAssertTrue(decodes(AidenBotSessionEntry.self, try object(#"{"type":"notice","id":"n1","notice":"session_reset"}"#)))
-        XCTAssertTrue(decodes(AidenBotSessionEntry.self, try object(
-            #"{"type":"connect_card","id":"c1","pluginId":"gmail","name":"Gmail","iconId":"gmail","reason":"To read mail","status":"pending"}"#
-        )))
+        XCTAssertTrue(
+            decodes(AidenBotSessionEntry.self, try object(#"{"type":"message","id":"m1","role":"user","text":"Hi"}"#)))
+        XCTAssertTrue(
+            decodes(AidenBotSessionEntry.self, try object(#"{"type":"notice","id":"n1","notice":"session_reset"}"#)))
+        XCTAssertTrue(
+            decodes(
+                AidenBotSessionEntry.self,
+                try object(
+                    #"{"type":"connect_card","id":"c1","pluginId":"gmail","name":"Gmail","iconId":"gmail","reason":"To read mail","status":"pending"}"#
+                )))
     }
 
     // MARK: Files in the chat menu
@@ -1622,10 +1754,15 @@ final class AidenBotSessionTests: XCTestCase {
         rejects("long epoch") { $0["epoch"] = String(repeating: "e", count: 65) }
         rejects("interrupted disagrees with state") { $0["interrupted"] = false }
         rejects("blocked outside interrupted") {
-            $0["state"] = "idle"; $0["interrupted"] = false; $0["blocked"] = "access_changed"
+            $0["state"] = "idle"
+            $0["interrupted"] = false
+            $0["blocked"] = "access_changed"
         }
         rejects("unknown blocked reason") { $0["blocked"] = "quota" }
-        rejects("unknown state") { $0["state"] = "hibernating"; $0["interrupted"] = false }
+        rejects("unknown state") {
+            $0["state"] = "hibernating"
+            $0["interrupted"] = false
+        }
         XCTAssertTrue(
             decodes(AidenBotSession.self, base.merging(["state": "paused", "interrupted": false]) { $1 }),
             "revision 37 knows a paused Bot"
@@ -1707,22 +1844,37 @@ final class AidenBotSessionTests: XCTestCase {
         ]
         XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [proposal]]) { $1 }))
         rejectsEntry("proposal id grammar", proposal.merging(["proposalId": "proposal_1"]) { $1 })
-        rejectsEntry("uppercase proposal id", proposal.merging(["proposalId": "7D0C5C8E-2F0B-4C4E-9A59-3B6F1F0E9A11"]) { $1 })
+        rejectsEntry(
+            "uppercase proposal id", proposal.merging(["proposalId": "7D0C5C8E-2F0B-4C4E-9A59-3B6F1F0E9A11"]) { $1 })
         rejectsEntry("only an accepted proposal names a routine", proposal.merging(["routineId": "task_1"]) { $1 })
         rejectsEntry("proposal status", proposal.merging(["status": "expired"]) { $1 })
         rejectsEntry("empty proposal prompt", proposal.merging(["prompt": ""]) { $1 })
         rejectsEntry("proposal extra key", proposal.merging(["schedule": ["kind": "daily", "time": "09:00"]]) { $1 })
-        XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [
-            proposal.merging(["status": "accepted", "routineId": "task_fixture_routine_02"]) { $1 },
-        ]]) { $1 }))
-        let memoryUpdate: [String: Any] = ["type": "memory_update", "id": "mu1", "createdAt": "2026-08-19T15:02:00.000Z"]
+        XCTAssertTrue(
+            decodes(
+                AidenBotSession.self,
+                base.merging([
+                    "entries": [
+                        proposal.merging(["status": "accepted", "routineId": "task_fixture_routine_02"]) { $1 }
+                    ]
+                ]) { $1 }))
+        let memoryUpdate: [String: Any] = [
+            "type": "memory_update", "id": "mu1", "createdAt": "2026-08-19T15:02:00.000Z",
+        ]
         XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [memoryUpdate]]) { $1 }))
         rejectsEntry("memory update extra key", memoryUpdate.merging(["note": "Prefers tea"]) { $1 })
         // Revision 71 (`bot:memory-text`): the saved text, bounded like one memory entry.
-        XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [
-            memoryUpdate.merging(["text": String(repeating: "é", count: 500)]) { $1 },
-        ]]) { $1 }))
-        rejectsEntry("memory update text over one entry", memoryUpdate.merging(["text": String(repeating: "a", count: 501)]) { $1 })
+        XCTAssertTrue(
+            decodes(
+                AidenBotSession.self,
+                base.merging([
+                    "entries": [
+                        memoryUpdate.merging(["text": String(repeating: "é", count: 500)]) { $1 }
+                    ]
+                ]) { $1 }))
+        rejectsEntry(
+            "memory update text over one entry",
+            memoryUpdate.merging(["text": String(repeating: "a", count: 501)]) { $1 })
         rejectsEntry("empty memory update text", memoryUpdate.merging(["text": ""]) { $1 })
         rejectsEntry("memory update text type", memoryUpdate.merging(["text": 7]) { $1 })
         rejectsEntry("memory update id grammar", memoryUpdate.merging(["id": "mu 1"]) { $1 })
@@ -1744,8 +1896,9 @@ final class AidenBotSessionTests: XCTestCase {
         let snapshot = try XCTUnwrap(frames.first { $0["type"] as? String == "snapshot" })
         let partial = try XCTUnwrap(frames.first { $0["type"] as? String == "partial" })
 
-        XCTAssertFalse(decodes(AidenBotSessionEvent.self, snapshot.merging(["seq": 99]) { $1 }),
-                       "A snapshot frame must carry its session's cursor.")
+        XCTAssertFalse(
+            decodes(AidenBotSessionEvent.self, snapshot.merging(["seq": 99]) { $1 }),
+            "A snapshot frame must carry its session's cursor.")
         XCTAssertFalse(decodes(AidenBotSessionEvent.self, partial.merging(["protocolVersion": 2]) { $1 }))
         XCTAssertFalse(decodes(AidenBotSessionEvent.self, partial.merging(["type": "delta"]) { $1 }))
         XCTAssertFalse(decodes(AidenBotSessionEvent.self, partial.merging(["future": 1]) { $1 }))
@@ -1768,15 +1921,17 @@ final class AidenBotSessionTests: XCTestCase {
         let approvalFrames = frames.filter { $0["type"] as? String == "approval" }
         XCTAssertEqual(approvalFrames.count, 2)
         let decoded = try approvalFrames.map {
-            try AidenRemoteJSONDecoder.decode(AidenBotSessionEvent.self, from: JSONSerialization.data(withJSONObject: $0))
+            try AidenRemoteJSONDecoder.decode(
+                AidenBotSessionEvent.self, from: JSONSerialization.data(withJSONObject: $0))
         }
-        guard case let .approval(shown?) = decoded[0].kind, case .approval(nil) = decoded[1].kind else {
+        guard case .approval(let shown?) = decoded[0].kind, case .approval(nil) = decoded[1].kind else {
             return XCTFail("approval frames decode to a card and then a settlement")
         }
         XCTAssertEqual(shown.waitId, "8d1e2f3a-4b5c-4d6e-9f70-a1b2c3d4e5f6")
         XCTAssertTrue(shown.canAllow)
         for event in decoded {
-            let reencoded = try AidenRemoteJSONDecoder.decode(AidenBotSessionEvent.self, from: JSONEncoder().encode(event))
+            let reencoded = try AidenRemoteJSONDecoder.decode(
+                AidenBotSessionEvent.self, from: JSONEncoder().encode(event))
             XCTAssertEqual(reencoded, event)
             XCTAssertEqual(reencoded.wireType, "approval")
         }
@@ -1784,7 +1939,7 @@ final class AidenBotSessionTests: XCTestCase {
             AidenBotSessionEvent.self,
             from: JSONSerialization.data(withJSONObject: snapshot)
         )
-        guard case let .snapshot(snapshotSession) = snapshotEvent.kind else {
+        guard case .snapshot(let snapshotSession) = snapshotEvent.kind else {
             return XCTFail("the fixture snapshot frame carries a session")
         }
         XCTAssertNil(snapshotSession.approval)
@@ -1814,37 +1969,73 @@ final class AidenBotSessionTests: XCTestCase {
         noSchedule["schedule"] = nil
         XCTAssertFalse(decodes(AidenBotRoutine.self, noSchedule), "schedule is required, even if null")
         XCTAssertTrue(decodes(AidenBotRoutine.self, routine.merging(["schedule": NSNull()]) { $1 }))
-        XCTAssertFalse(decodes(AidenBotRoutine.self, routine.merging(["schedule": ["kind": "monthly", "day": 32, "time": "08:00"]]) { $1 }))
+        XCTAssertFalse(
+            decodes(
+                AidenBotRoutine.self,
+                routine.merging(["schedule": ["kind": "monthly", "day": 32, "time": "08:00"]]) { $1 }))
         // Cron skips the 29th–31st in shorter months, so monthly routines stop at the 28th.
-        XCTAssertTrue(decodes(AidenBotRoutine.self, routine.merging(["schedule": ["kind": "monthly", "day": 28, "time": "08:00"]]) { $1 }))
-        XCTAssertFalse(decodes(AidenBotRoutine.self, routine.merging(["schedule": ["kind": "monthly", "day": 29, "time": "08:00"]]) { $1 }))
-        XCTAssertFalse(decodes(AidenBotRoutine.self, routine.merging(["schedule": ["kind": "daily", "time": "8:00"]]) { $1 }))
-        XCTAssertFalse(decodes(AidenBotRoutine.self, routine.merging(["schedule": ["kind": "once", "date": "2026-02-30", "time": "08:00"]]) { $1 }))
-        XCTAssertFalse(decodes(AidenBotRoutine.self, routine.merging(["schedule": ["kind": "weekly", "days": [7], "time": "08:00"]]) { $1 }))
+        XCTAssertTrue(
+            decodes(
+                AidenBotRoutine.self,
+                routine.merging(["schedule": ["kind": "monthly", "day": 28, "time": "08:00"]]) { $1 }))
+        XCTAssertFalse(
+            decodes(
+                AidenBotRoutine.self,
+                routine.merging(["schedule": ["kind": "monthly", "day": 29, "time": "08:00"]]) { $1 }))
+        XCTAssertFalse(
+            decodes(AidenBotRoutine.self, routine.merging(["schedule": ["kind": "daily", "time": "8:00"]]) { $1 }))
+        XCTAssertFalse(
+            decodes(
+                AidenBotRoutine.self,
+                routine.merging(["schedule": ["kind": "once", "date": "2026-02-30", "time": "08:00"]]) { $1 }))
+        XCTAssertFalse(
+            decodes(
+                AidenBotRoutine.self,
+                routine.merging(["schedule": ["kind": "weekly", "days": [7], "time": "08:00"]]) { $1 }))
         XCTAssertFalse(decodes(AidenBotRoutine.self, routine.merging(["lastResult": "crashed"]) { $1 }))
         XCTAssertFalse(decodes(AidenBotRoutine.self, routine.merging(["label": ""]) { $1 }))
         XCTAssertFalse(decodes(AidenBotRoutine.self, routine.merging(["timezone": " UTC"]) { $1 }))
         XCTAssertFalse(decodes(AidenBotRoutineList.self, ["routines": [routine, routine]]), "duplicate ids")
 
         // Like the host, weekly days are normalized rather than refused.
-        let weekly = try XCTUnwrap(try? AidenRemoteJSONDecoder.decode(
-            AidenBotRoutine.self,
-            from: JSONSerialization.data(withJSONObject: routine.merging([
-                "schedule": ["kind": "weekly", "days": [5, 1, 5], "time": "08:00"],
-            ]) { $1 })
-        ))
+        let weekly = try XCTUnwrap(
+            try? AidenRemoteJSONDecoder.decode(
+                AidenBotRoutine.self,
+                from: JSONSerialization.data(
+                    withJSONObject: routine.merging([
+                        "schedule": ["kind": "weekly", "days": [5, 1, 5], "time": "08:00"]
+                    ]) { $1 })
+            ))
         XCTAssertEqual(weekly.schedule, .weekly(days: [1, 5], time: "08:00"))
 
         let presets = try XCTUnwrap(fixture["botPresets"] as? [String: Any])
         let preset = try XCTUnwrap((presets["presets"] as? [[String: Any]])?.first)
         XCTAssertTrue(decodes(AidenBotPresetList.self, presets))
         XCTAssertFalse(decodes(AidenBotPresetList.self, ["presets": Array(repeating: preset, count: 9)]))
-        XCTAssertFalse(decodes(AidenBotPresetList.self, ["presets": [preset.merging(["avatar": [
-            "version": 1, "shape": "hex", "color": "periwinkle", "accessory": "hat",
-        ]]) { $1 }]]), "Preset avatars are exact")
-        XCTAssertFalse(decodes(AidenBotPresetList.self, ["presets": [preset.merging(["avatar": [
-            "version": 1, "shape": "star", "color": "periwinkle",
-        ]]) { $1 }]]))
+        XCTAssertFalse(
+            decodes(
+                AidenBotPresetList.self,
+                [
+                    "presets": [
+                        preset.merging([
+                            "avatar": [
+                                "version": 1, "shape": "hex", "color": "periwinkle", "accessory": "hat",
+                            ]
+                        ]) { $1 }
+                    ]
+                ]), "Preset avatars are exact")
+        XCTAssertFalse(
+            decodes(
+                AidenBotPresetList.self,
+                [
+                    "presets": [
+                        preset.merging([
+                            "avatar": [
+                                "version": 1, "shape": "star", "color": "periwinkle",
+                            ]
+                        ]) { $1 }
+                    ]
+                ]))
         XCTAssertFalse(decodes(AidenBotPresetList.self, ["presets": [preset.merging(["subtitle": ""]) { $1 }]]))
 
         let receipt = try object(#"{"pluginId":"gmail","name":"Gmail","status":"sent"}"#)
@@ -1853,8 +2044,9 @@ final class AidenBotSessionTests: XCTestCase {
         let created = try XCTUnwrap(fixture["botPresetCreate"] as? [String: Any])
         let result = try XCTUnwrap(created["response"] as? [String: Any])
         XCTAssertTrue(decodes(AidenBotPresetCreateResult.self, result))
-        XCTAssertTrue(decodes(AidenBotPresetCreateResult.self, result.merging(["created": false]) { $1 }),
-                      "A repeated Start Chat (200) returns the same Bot")
+        XCTAssertTrue(
+            decodes(AidenBotPresetCreateResult.self, result.merging(["created": false]) { $1 }),
+            "A repeated Start Chat (200) returns the same Bot")
         XCTAssertFalse(decodes(AidenBotPresetCreateResult.self, result.merging(["chatId": "c1"]) { $1 }))
 
         let messageReceipt = try object(#"{"submissionId":"17","deduped":true,"state":"running","interrupted":false}"#)
@@ -1871,19 +2063,24 @@ final class AidenBotSessionTests: XCTestCase {
 
         var withFavorites = list
         withFavorites["favorites"] = ["botIds": [], "revision": "fav_1"]
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(
-            AidenBotList.self,
-            from: JSONSerialization.data(withJSONObject: withFavorites)
-        )) { error in
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decode(
+                AidenBotList.self,
+                from: JSONSerialization.data(withJSONObject: withFavorites)
+            )
+        ) { error in
             XCTAssertTrue(error.localizedDescription.contains("Update Aiden Agent"), error.localizedDescription)
         }
         var archived = list
         archived["bots"] = bots.map { $0.merging(["health": "archived"]) { $1 } }
         XCTAssertFalse(decodes(AidenBotList.self, archived))
         let summary = try XCTUnwrap(bots.first)
-        XCTAssertFalse(decodes(AidenBotSummary.self, summary.merging(["archivedAt": "2026-08-18T19:00:00.000Z"]) { $1 }))
+        XCTAssertFalse(
+            decodes(AidenBotSummary.self, summary.merging(["archivedAt": "2026-08-18T19:00:00.000Z"]) { $1 }))
         var olderAvatar = summary
-        olderAvatar["avatar"] = ["semantic": ["version": 1, "shape": "orb", "color": "sky", "eyes": "sleepy", "detail": "none"]]
+        olderAvatar["avatar"] = [
+            "semantic": ["version": 1, "shape": "orb", "color": "sky", "eyes": "sleepy", "detail": "none"]
+        ]
         XCTAssertTrue(decodes(AidenBotSummary.self, olderAvatar), "Retired eyes and detail are ignored")
         XCTAssertFalse(decodes(AidenBotSummary.self, summary.merging(["sessionState": "paused"]) { $1 }))
     }
@@ -1892,17 +2089,20 @@ final class AidenBotSessionTests: XCTestCase {
 
     private let proposalID = "7d0c5c8e-2f0b-4c4e-9a59-3b6f1f0e9a11"
 
-    private func proposal(_ id: String = "p1", status: AidenBotRoutineProposalStatus = .pending) throws -> AidenBotSessionEntry {
+    private func proposal(_ id: String = "p1", status: AidenBotRoutineProposalStatus = .pending) throws
+        -> AidenBotSessionEntry
+    {
         var json: [String: Any] = [
             "type": "routine_proposal", "id": id, "proposalId": proposalID, "name": "Daily check-in",
             "prompt": "Check in briefly.", "label": "Every day at 9:00 AM", "status": status.rawValue,
         ]
         if status == .accepted { json["routineId"] = "task_9" }
-        return try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: json))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
     private func card(_ entry: AidenBotSessionEntry?) -> AidenBotRoutineProposalCard? {
-        if case let .routineProposal(card)? = entry { return card }
+        if case .routineProposal(let card)? = entry { return card }
         return nil
     }
 
@@ -1965,9 +2165,9 @@ final class AidenBotSessionTests: XCTestCase {
         ]
         let rows = AidenBotTranscriptRow.rows(for: entries)
         XCTAssertEqual(rows.map(\.id), ["m1", "u1", "m2", "u5"])
-        guard case let .memoryUpdated(_, texts) = rows[1] else { return XCTFail("\(rows[1])") }
+        guard case .memoryUpdated(_, let texts) = rows[1] else { return XCTFail("\(rows[1])") }
         XCTAssertEqual(AidenBotTranscriptRow.memoryLine(texts), "Saved to memory: No mushrooms, Dinner at 6")
-        guard case let .memoryUpdated(_, olderTexts) = rows[3] else { return XCTFail("\(rows[3])") }
+        guard case .memoryUpdated(_, let olderTexts) = rows[3] else { return XCTFail("\(rows[3])") }
         XCTAssertEqual(AidenBotTranscriptRow.memoryLine(olderTexts), "Saved to memory")
 
         // A text-less update first still lets a later one in the run name its fact.
@@ -1979,9 +2179,11 @@ final class AidenBotSessionTests: XCTestCase {
     }
 
     private func dated(_ id: String, _ raw: String) -> AidenBotSessionEntry {
-        .message(AidenBotSessionMessage(
-            id: id, role: .assistant, text: "Hi", createdAt: AidenRemoteTimestamp(rawValue: raw), label: nil, interrupted: false
-        ))
+        .message(
+            AidenBotSessionMessage(
+                id: id, role: .assistant, text: "Hi", createdAt: AidenRemoteTimestamp(rawValue: raw), label: nil,
+                interrupted: false
+            ))
     }
 
     /// The chat names its start only while the transcript reaches back to it:
@@ -2000,7 +2202,9 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(windowed.entries.map(\.id), ["m40"])
         XCTAssertNil(windowed.conversationStartedAt, "the Mac holds earlier messages")
 
-        let full = [dated("m0", first)] + (1..<AidenBotSessionWire.maxEntries).map { dated("m\($0)", "2026-11-27T18:00:00.000Z") }
+        let full =
+            [dated("m0", first)]
+            + (1..<AidenBotSessionWire.maxEntries).map { dated("m\($0)", "2026-11-27T18:00:00.000Z") }
         let model = await loadedModel(FakeBotSessionTransport(), try session(seq: 0, entries: full))
         XCTAssertEqual(model.conversationStartedAt, AidenRemoteTimestamp(rawValue: first)?.date)
         let outcome = await model.apply(event(seq: 1, .entry(dated("next", "2026-11-27T19:00:00.000Z"))))
@@ -2011,8 +2215,10 @@ final class AidenBotSessionTests: XCTestCase {
 
     func testAcceptingAProposalShowsTheSettledCardFromTheResponse() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loadedModel(transport, try session(seq: 3, entries: [message("m1", .user, "Hi"), try proposal()]))
-        transport.queueProposalResult(.success(try AidenBotRoutineProposalRespondResult(status: .accepted, routineId: "task_9")))
+        let model = await loadedModel(
+            transport, try session(seq: 3, entries: [message("m1", .user, "Hi"), try proposal()]))
+        transport.queueProposalResult(
+            .success(try AidenBotRoutineProposalRespondResult(status: .accepted, routineId: "task_9")))
 
         let settled = await model.respondToProposal(proposalID, decision: .accept)
 
@@ -2036,7 +2242,8 @@ final class AidenBotSessionTests: XCTestCase {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 3, entries: [try proposal()]))
         // Already accepted from the Mac: the repeat returns that answer.
-        transport.queueProposalResult(.success(try AidenBotRoutineProposalRespondResult(status: .accepted, routineId: "task_9")))
+        transport.queueProposalResult(
+            .success(try AidenBotRoutineProposalRespondResult(status: .accepted, routineId: "task_9")))
 
         await model.respondToProposal(proposalID, decision: .dismiss)
 
@@ -2067,7 +2274,8 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertFalse(first)
         XCTAssertEqual(card(model.entries.first)?.status, .pending, "the actions stay")
         XCTAssertNotNil(model.errorMessage)
-        transport.queueProposalResult(.success(try AidenBotRoutineProposalRespondResult(status: .accepted, routineId: "task_9")))
+        transport.queueProposalResult(
+            .success(try AidenBotRoutineProposalRespondResult(status: .accepted, routineId: "task_9")))
         await model.respondToProposal(proposalID, decision: .accept)
         XCTAssertEqual(card(model.entries.first)?.status, .accepted)
         let keys = transport.proposalRequests.map(\.key)
@@ -2078,9 +2286,11 @@ final class AidenBotSessionTests: XCTestCase {
     func testAMissingProposalRefetchesTheSession() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 3, entries: [try proposal()]))
-        transport.queueProposalResult(.failure(try serverError(
-            status: 404, code: "routine_proposal_not_found", message: "That suggestion is gone."
-        )))
+        transport.queueProposalResult(
+            .failure(
+                try serverError(
+                    status: 404, code: "routine_proposal_not_found", message: "That suggestion is gone."
+                )))
         transport.queueSession(.success(try session(seq: 4, entries: [try proposal(status: .dismissed)])))
 
         await model.respondToProposal(proposalID, decision: .accept)
@@ -2093,9 +2303,10 @@ final class AidenBotSessionTests: XCTestCase {
     // MARK: Routine conflicts
 
     func testRoutineConflictsAndRemovalsReloadInsteadOfRetrying() throws {
-        let conflict = AidenBotRoutineFailure(try serverError(
-            status: 409, code: "revision_conflict", message: "This routine changed. Refresh it before trying again."
-        ))
+        let conflict = AidenBotRoutineFailure(
+            try serverError(
+                status: 409, code: "revision_conflict", message: "This routine changed. Refresh it before trying again."
+            ))
         XCTAssertEqual(conflict, .changedOnMac)
         XCTAssertTrue(conflict.needsReload)
 
@@ -2116,20 +2327,20 @@ final class AidenBotSessionQuestionTests: XCTestCase {
     private let botID = "bot_fixture_01"
     private let waitID = "5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c"
     private let questionJSON = """
-    {"waitId":"5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c","toolCallId":"call_1","questions":[{"question":"Which colour should the banner use?","header":"Colour","multiSelect":false,"options":[{"label":"Blue","description":"Calm and cool."},{"label":"Red","description":"Loud and warm."}]}]}
-    """
+        {"waitId":"5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c","toolCallId":"call_1","questions":[{"question":"Which colour should the banner use?","header":"Colour","multiSelect":false,"options":[{"label":"Blue","description":"Calm and cool."},{"label":"Red","description":"Loud and warm."}]}]}
+        """
 
     private func session(question: String) throws -> AidenBotSession {
         let json = """
-        {"botId":"bot_fixture_01","epoch":"epoch_1","seq":0,"state":"running","interrupted":false,"entries":[],"hasOlder":false,"question":\(question),"approval":null}
-        """
+            {"botId":"bot_fixture_01","epoch":"epoch_1","seq":0,"state":"running","interrupted":false,"entries":[],"hasOlder":false,"question":\(question),"approval":null}
+            """
         return try JSONDecoder().decode(AidenBotSession.self, from: Data(json.utf8))
     }
 
     private func event(question: String, seq: Int) throws -> AidenBotSessionEvent {
         let json = """
-        {"protocolVersion":1,"botId":"bot_fixture_01","epoch":"epoch_1","seq":\(seq),"type":"question","payload":{"question":\(question)}}
-        """
+            {"protocolVersion":1,"botId":"bot_fixture_01","epoch":"epoch_1","seq":\(seq),"type":"question","payload":{"question":\(question)}}
+            """
         return try JSONDecoder().decode(AidenBotSessionEvent.self, from: Data(json.utf8))
     }
 
@@ -2173,7 +2384,9 @@ final class AidenBotSessionQuestionTests: XCTestCase {
         func serverError(_ status: Int, _ code: String) throws -> AidenRemoteClientError {
             let body = try AidenRemoteJSONDecoder.decode(
                 AidenRemoteErrorEnvelope.Body.self,
-                from: Data(#"{"code":"\#(code)","message":"This Bot request cannot be safely repeated.","requestId":"req_question_replay","retryable":false}"#.utf8)
+                from: Data(
+                    #"{"code":"\#(code)","message":"This Bot request cannot be safely repeated.","requestId":"req_question_replay","retryable":false}"#
+                        .utf8)
             )
             return .server(statusCode: status, body: body)
         }
@@ -2197,7 +2410,9 @@ final class AidenBotSessionQuestionTests: XCTestCase {
         XCTAssertEqual(transport.answers[0].key, transport.answers[1].key, "Lost response retains key")
         XCTAssertEqual(transport.answers[1].key, transport.answers[2].key, "409 idempotency_in_flight retains key")
         XCTAssertEqual(transport.answers[2].key, transport.answers[3].key, "Undecodable 409 retains key")
-        XCTAssertNotEqual(transport.answers[3].key, transport.answers[4].key, "Decoded replayed 409 internal_error releases settled key so fresh attempt mints a new key")
+        XCTAssertNotEqual(
+            transport.answers[3].key, transport.answers[4].key,
+            "Decoded replayed 409 internal_error releases settled key so fresh attempt mints a new key")
         XCTAssertNil(model.question)
     }
 
@@ -2229,8 +2444,8 @@ final class AidenBotSessionApprovalTests: XCTestCase {
 
     private func session(approval: String, epoch: String = "epoch_1", seq: Int = 0) throws -> AidenBotSession {
         let json = """
-        {"botId":"bot_fixture_01","epoch":"\(epoch)","seq":\(seq),"state":"running","interrupted":false,"entries":[],"hasOlder":false,"question":null,"approval":\(approval)}
-        """
+            {"botId":"bot_fixture_01","epoch":"\(epoch)","seq":\(seq),"state":"running","interrupted":false,"entries":[],"hasOlder":false,"question":null,"approval":\(approval)}
+            """
         return try JSONDecoder().decode(AidenBotSession.self, from: Data(json.utf8))
     }
 
@@ -2260,31 +2475,32 @@ final class AidenBotSessionApprovalTests: XCTestCase {
             await model.answerApproval(.allow, scope: scope)
             XCTAssertEqual(model.approval?.waitId, waitID)
         }
-        XCTAssertEqual(transport.approvals.map(\.scope), [.always,nil,.always])
-        XCTAssertEqual(transport.approvals[0].key,transport.approvals[2].key)
-        XCTAssertNotEqual(transport.approvals[0].key,transport.approvals[1].key)
+        XCTAssertEqual(transport.approvals.map(\.scope), [.always, nil, .always])
+        XCTAssertEqual(transport.approvals[0].key, transport.approvals[2].key)
+        XCTAssertNotEqual(transport.approvals[0].key, transport.approvals[1].key)
         await model.answerApproval(.allow, scope: .always)
-        XCTAssertEqual(model.approvalSuccessNotice,"Always allow requested.")
-        XCTAssertEqual(transport.approvals[2].key,transport.approvals[3].key)
+        XCTAssertEqual(model.approvalSuccessNotice, "Always allow requested.")
+        XCTAssertEqual(transport.approvals[2].key, transport.approvals[3].key)
     }
 
     func testLateAlwaysFailureCannotRestoreAReplacedOrClearedHostCard() async throws {
-        for clear in [false,true] {
-            let offered=String(approvalJSON().dropLast()) + ",\"alwaysCount\":3}"
-            let (model,transport)=try await loadedModel(approval:offered)
-            model.allowedSupported=true
-            let entered=expectation(description:"approval sent")
-            transport.approvalEntered=entered
+        for clear in [false, true] {
+            let offered = String(approvalJSON().dropLast()) + ",\"alwaysCount\":3}"
+            let (model, transport) = try await loadedModel(approval: offered)
+            model.allowedSupported = true
+            let entered = expectation(description: "approval sent")
+            transport.approvalEntered = entered
             transport.answerGate.hold()
-            transport.nextApprovalError=URLError(.networkConnectionLost)
-            let request=Task { await model.answerApproval(.allow,scope:.always) }
-            await fulfillment(of:[entered],timeout:2)
-            let next=clear ? "null" : offered.replacingOccurrences(of:waitID,with:"replacement-57")
-            let raw="{\"protocolVersion\":1,\"botId\":\"bot_fixture_01\",\"epoch\":\"epoch_1\",\"seq\":1,\"type\":\"approval\",\"payload\":{\"approval\":\(next)}}"
-            _ = await model.apply(try JSONDecoder().decode(AidenBotSessionEvent.self,from:Data(raw.utf8)))
+            transport.nextApprovalError = URLError(.networkConnectionLost)
+            let request = Task { await model.answerApproval(.allow, scope: .always) }
+            await fulfillment(of: [entered], timeout: 2)
+            let next = clear ? "null" : offered.replacingOccurrences(of: waitID, with: "replacement-57")
+            let raw =
+                "{\"protocolVersion\":1,\"botId\":\"bot_fixture_01\",\"epoch\":\"epoch_1\",\"seq\":1,\"type\":\"approval\",\"payload\":{\"approval\":\(next)}}"
+            _ = await model.apply(try JSONDecoder().decode(AidenBotSessionEvent.self, from: Data(raw.utf8)))
             transport.answerGate.release()
             await request.value
-            XCTAssertEqual(model.approval?.waitId,clear ? nil : "replacement-57")
+            XCTAssertEqual(model.approval?.waitId, clear ? nil : "replacement-57")
             XCTAssertNil(model.approvalSuccessNotice)
         }
     }
@@ -2313,7 +2529,10 @@ final class AidenBotSessionApprovalTests: XCTestCase {
         let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let frames = try XCTUnwrap(fixture["botSessionEvents"] as? [[String: Any]])
             .filter { $0["type"] as? String == "approval" }
-            .map { try AidenRemoteJSONDecoder.decode(AidenBotSessionEvent.self, from: JSONSerialization.data(withJSONObject: $0)) }
+            .map {
+                try AidenRemoteJSONDecoder.decode(
+                    AidenBotSessionEvent.self, from: JSONSerialization.data(withJSONObject: $0))
+            }
         let first = try XCTUnwrap(frames.first)
         let transport = QuestionTransport(
             snapshot: try session(approval: "null", epoch: first.epoch, seq: first.seq - 1)
@@ -2344,7 +2563,8 @@ final class AidenBotSessionApprovalTests: XCTestCase {
         await model.answerApproval(.deny)
 
         XCTAssertEqual(transport.approvals.map(\.decision), [.allow, .allow, .deny])
-        XCTAssertEqual(transport.approvals[0].key, transport.approvals[1].key, "the same decision replays under one key")
+        XCTAssertEqual(
+            transport.approvals[0].key, transport.approvals[1].key, "the same decision replays under one key")
         XCTAssertNotEqual(transport.approvals[1].key, transport.approvals[2].key, "another decision is another request")
         XCTAssertNil(model.approval)
     }
@@ -2387,7 +2607,8 @@ private final class QuestionTransport: AidenBotSessionTransport, @unchecked Send
     private(set) var answers: [(waitId: String, key: UUID, request: AidenQuestionRespondRequest)] = []
     /// Thrown by the next answer instead of a receipt.
     var nextAnswerError: Error?
-    private(set) var approvals: [(waitId: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, key: UUID)] = []
+    private(set) var approvals:
+        [(waitId: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, key: UUID)] = []
     /// Thrown by the next approval response instead of a resolution.
     var approvalEntered: XCTestExpectation?
     var nextApprovalError: Error?
@@ -2448,7 +2669,8 @@ private final class QuestionTransport: AidenBotSessionTransport, @unchecked Send
         idempotencyKey: UUID
     ) async throws -> AidenApprovalResponse {
         approvals.append((id, decision, scope, idempotencyKey))
-        approvalEntered?.fulfill(); approvalEntered = nil
+        approvalEntered?.fulfill()
+        approvalEntered = nil
         await answerGate.pass()
         if let error = nextApprovalError {
             nextApprovalError = nil
@@ -2512,12 +2734,14 @@ final class AidenBotActivityContractTests: XCTestCase {
         XCTAssertEqual(session.queued.map(\.mode), [.queue, .steer])
 
         let events = try XCTUnwrap(activity["events"] as? [Any]).map { try decode(AidenBotSessionEvent.self, $0) }
-        XCTAssertEqual(events.map(\.kind), [
-            .activity(AidenBotSessionActivity(phase: "searching", startedAt: started)),
-            .queued([AidenBotQueuedMessage(submissionId: "18", mode: .queue, text: "Also add a shopping list.")]),
-            .activity(AidenBotSessionActivity(phase: "teleporting", startedAt: started)),
-            .activity(nil),
-        ])
+        XCTAssertEqual(
+            events.map(\.kind),
+            [
+                .activity(AidenBotSessionActivity(phase: "searching", startedAt: started)),
+                .queued([AidenBotQueuedMessage(submissionId: "18", mode: .queue, text: "Also add a shopping list.")]),
+                .activity(AidenBotSessionActivity(phase: "teleporting", startedAt: started)),
+                .activity(nil),
+            ])
         // A newer Mac's phase decodes and reads as Working.
         XCTAssertEqual(
             AidenBotActivityPhase.display(phase: "teleporting", wording: .follows, app: nil),
@@ -2583,30 +2807,32 @@ final class AidenBotActivityContractTests: XCTestCase {
         XCTAssertEqual(try decode(AidenBotSession.self, session).queued, [])
         var entry = try XCTUnwrap(entries.first as? [String: Any])
         entry.removeValue(forKey: "label")
-        guard case let .message(message) = try decode(AidenBotSessionEntry.self, entry) else { return XCTFail("a message") }
+        guard case .message(let message) = try decode(AidenBotSessionEntry.self, entry) else {
+            return XCTFail("a message")
+        }
         XCTAssertEqual(message.submissionId, "17")
     }
 
     func testThePersonsMessageCarriesItsSubmissionIdAndEveryMisuseIsRefused() throws {
         let activity = try section("botActivity")
         let session = try decode(AidenBotSession.self, try XCTUnwrap(activity["session"]))
-        guard case let .message(sent) = try XCTUnwrap(session.entries.first) else { return XCTFail("a message") }
+        guard case .message(let sent) = try XCTUnwrap(session.entries.first) else { return XCTFail("a message") }
         XCTAssertEqual(sent.submissionId, "17")
 
         // The queued message 18 was placed in the turn: its bubble now names the same submission.
         let frame = try decode(AidenBotSessionEvent.self, try XCTUnwrap(activity["entryEvent"]))
-        guard case let .entry(.message(placed)) = frame.kind else { return XCTFail("an entry frame") }
+        guard case .entry(.message(let placed)) = frame.kind else { return XCTFail("an entry frame") }
         XCTAssertEqual(placed.submissionId, session.queued.first?.submissionId)
         XCTAssertEqual(placed.submissionId, "18")
 
         // A device without bot:activity is sent the same session and frame without the key.
         let nonHolder = try XCTUnwrap(try section("botActivityPrivacy")["nonHolder"] as? [String: Any])
         let legacy = try decode(AidenBotSession.self, try XCTUnwrap(nonHolder["session"]))
-        guard case let .message(untagged) = try XCTUnwrap(legacy.entries.first) else { return XCTFail("a message") }
+        guard case .message(let untagged) = try XCTUnwrap(legacy.entries.first) else { return XCTFail("a message") }
         XCTAssertNil(untagged.submissionId)
         XCTAssertEqual(untagged.text, sent.text)
         let legacyFrame = try decode(AidenBotSessionEvent.self, try XCTUnwrap(nonHolder["entryEvent"]))
-        guard case let .entry(.message(untaggedPlaced)) = legacyFrame.kind else { return XCTFail("an entry frame") }
+        guard case .entry(.message(let untaggedPlaced)) = legacyFrame.kind else { return XCTFail("an entry frame") }
         XCTAssertNil(untaggedPlaced.submissionId)
         XCTAssertEqual(legacyFrame.seq, frame.seq)
 
@@ -2653,7 +2879,8 @@ final class AidenBotActivityContractTests: XCTestCase {
         }
         // startedAt spans every integer JavaScript represents exactly, 0 through 2^53 − 1.
         let latest = 9_007_199_254_740_991
-        XCTAssertEqual(try decode(AidenBotSessionActivity.self, ["phase": "reading", "startedAt": latest]).startedAt, latest)
+        XCTAssertEqual(
+            try decode(AidenBotSessionActivity.self, ["phase": "reading", "startedAt": latest]).startedAt, latest)
         XCTAssertThrowsError(try decode(AidenBotSessionActivity.self, ["phase": "reading", "startedAt": latest + 1]))
         XCTAssertThrowsError(try decode(AidenBotSessionActivity.self, ["phase": "reading", "startedAt": -1]))
     }
@@ -2662,9 +2889,14 @@ final class AidenBotActivityContractTests: XCTestCase {
         let activity = try section("botActivity")
         let send = try XCTUnwrap((activity["send"] as? [String: Any])?["request"] as? NSDictionary)
         XCTAssertEqual(try encoded(try AidenBotMessageRequest(text: "Keep it vegetarian.", whenBusy: .steer)), send)
-        XCTAssertEqual(try encoded(try AidenBotMessageRequest(text: "Hi")), ["text": "Hi"] as NSDictionary, "no whenBusy unless one was chosen")
+        XCTAssertEqual(
+            try encoded(try AidenBotMessageRequest(text: "Hi")), ["text": "Hi"] as NSDictionary,
+            "no whenBusy unless one was chosen")
         let patch = try XCTUnwrap((activity["identityPatch"] as? [String: Any])?["request"] as? NSDictionary)
-        XCTAssertEqual(try encoded(try AidenBotIdentityPatch(chatActivity: AidenBotChatActivity(level: .detailed, wording: .follows))), patch)
+        XCTAssertEqual(
+            try encoded(
+                try AidenBotIdentityPatch(chatActivity: AidenBotChatActivity(level: .detailed, wording: .follows))),
+            patch)
     }
 
     func testThePhaseTableIsTheOneTheMacDraws() throws {
@@ -2685,7 +2917,8 @@ final class AidenBotActivityContractTests: XCTestCase {
             )
         }
         let app = try XCTUnwrap(activity["app"] as? [String: String])
-        XCTAssertEqual(AidenBotActivityPhase.display(phase: "app", wording: .follows, app: app["app"]).word, app["word"])
+        XCTAssertEqual(
+            AidenBotActivityPhase.display(phase: "app", wording: .follows, app: app["app"]).word, app["word"])
     }
 
     func testElapsedTimeMatchesTheMacIncludingAPhoneWhoseClockIsBehind() throws {
@@ -2708,7 +2941,8 @@ final class AidenBotActivityContractTests: XCTestCase {
         )
         let only = try XCTUnwrap(attachments["attachmentsOnly"] as? [String: Any])
         XCTAssertEqual(
-            try encoded(try AidenBotMessageRequest(text: "", attachmentIds: try XCTUnwrap(only["attachmentIds"] as? [String]))),
+            try encoded(
+                try AidenBotMessageRequest(text: "", attachmentIds: try XCTUnwrap(only["attachmentIds"] as? [String]))),
             only as NSDictionary,
             "photos alone are a message"
         )
@@ -2717,7 +2951,11 @@ final class AidenBotActivityContractTests: XCTestCase {
             XCTAssertThrowsError(try decode(AidenBotMessageRequest.self, rejected), "\(rejected)")
         }
         XCTAssertThrowsError(
-            try AidenBotMessageRequest(text: "Hi", attachmentIds: (0...AidenBotSessionWire.maxMessageAttachments).map { "att_" + String(repeating: Character(UnicodeScalar(UInt8(65 + $0))), count: 43) }),
+            try AidenBotMessageRequest(
+                text: "Hi",
+                attachmentIds: (0...AidenBotSessionWire.maxMessageAttachments).map {
+                    "att_" + String(repeating: Character(UnicodeScalar(UInt8(65 + $0))), count: 43)
+                }),
             "more than the Mac takes in one message"
         )
     }
@@ -2727,10 +2965,13 @@ final class AidenBotActivityContractTests: XCTestCase {
         let image = try XCTUnwrap(attachments["imageUpload"] as? [String: Any])
         let imageRequest = try XCTUnwrap(image["request"] as? [String: Any])
         let png = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(imageRequest["data"] as? String)))
-        XCTAssertEqual(try encoded(AidenAttachmentUpload.image(name: "receipt.png", mimeType: "image/png", data: png)), imageRequest as NSDictionary)
+        XCTAssertEqual(
+            try encoded(AidenAttachmentUpload.image(name: "receipt.png", mimeType: "image/png", data: png)),
+            imageRequest as NSDictionary)
         let text = try XCTUnwrap(attachments["textUpload"] as? [String: Any])
         XCTAssertEqual(
-            try encoded(AidenAttachmentUpload.text(name: "notes.md", mimeType: "text/markdown", text: "# Groceries\n- oats")),
+            try encoded(
+                AidenAttachmentUpload.text(name: "notes.md", mimeType: "text/markdown", text: "# Groceries\n- oats")),
             try XCTUnwrap(text["request"] as? NSDictionary)
         )
         let imageReference = try decode(AidenAttachmentReference.self, try XCTUnwrap(image["response"]))
@@ -2807,7 +3048,8 @@ final class AidenBotSessionActivityTests: XCTestCase {
     /// A step that waits on the person before its card loads still reads as
     /// waiting in the chat title: amber, with no typing dots.
     func testAWaitingStepWithNoCardWarnsInTheChatTitle() async throws {
-        let model = await loaded(FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        let model = await loaded(
+            FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)))
         XCTAssertEqual(
             model.titleStatus(nowMs: started + 1_000, purpose: "Finds the signal", machine: nil),
             AidenChatTitleStatus("Reading", tone: .accent, isActive: true)
@@ -2823,13 +3065,16 @@ final class AidenBotSessionActivityTests: XCTestCase {
 
     // Test 1
     func testTheLineShowsUntilTheReplyStreamsAndFollowsTheChosenWording() async throws {
-        let model = await loaded(FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        let model = await loaded(
+            FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)))
         XCTAssertEqual(model.statusLine(nowMs: started + 1_000)?.display.word, "Reading")
         XCTAssertEqual(model.statusLine(nowMs: started + 1_000)?.display.mark, .scanGrid)
         model.wording = .thinking
         XCTAssertEqual(model.statusLine(nowMs: started + 1_000)?.display.word, "Thinking")
         _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "waiting", startedAt: started))))
-        XCTAssertEqual(model.statusLine(nowMs: started + 1_000)?.display.word, "Waiting for you", "a card that needs the person keeps its word")
+        XCTAssertEqual(
+            model.statusLine(nowMs: started + 1_000)?.display.word, "Waiting for you",
+            "a card that needs the person keeps its word")
         _ = await model.apply(event(seq: 6, .partial("Here is")))
         XCTAssertEqual(
             model.statusLine(nowMs: started + 1_000)?.display.word, "Waiting for you",
@@ -2847,11 +3092,14 @@ final class AidenBotSessionActivityTests: XCTestCase {
         let model = await loaded(FakeBotSessionTransport(), try running(nil, partial: "Let me check"))
         XCTAssertNil(model.statusLine(nowMs: started), "words streaming before the first frame are the signal")
         _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "searching", startedAt: started))))
-        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Searching the web", "a tool that starts mid-narration shows")
+        XCTAssertEqual(
+            model.statusLine(nowMs: started)?.display.word, "Searching the web",
+            "a tool that starts mid-narration shows")
         _ = await model.apply(event(seq: 6, .activity(AidenBotSessionActivity(phase: "thinking", startedAt: started))))
         XCTAssertNil(model.statusLine(nowMs: started))
         _ = await model.apply(event(seq: 7, .activity(AidenBotSessionActivity(phase: "browsing", startedAt: started))))
-        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Working", "a newer Mac's phase is not reply text")
+        XCTAssertEqual(
+            model.statusLine(nowMs: started)?.display.word, "Working", "a newer Mac's phase is not reply text")
 
         let blank = await loaded(FakeBotSessionTransport(), try running(nil, partial: "  \n"))
         XCTAssertEqual(blank.statusLine(nowMs: started)?.display.word, "Getting ready", "whitespace is not a reply")
@@ -2859,7 +3107,8 @@ final class AidenBotSessionActivityTests: XCTestCase {
 
     // Test 2 (Review Focus 3)
     func testAnUnknownPhaseReadsAsWorkingAndElapsedTimeAppearsAfterTwentySeconds() async throws {
-        let model = await loaded(FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "browsing", startedAt: started)))
+        let model = await loaded(
+            FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "browsing", startedAt: started)))
         let early = try XCTUnwrap(model.statusLine(nowMs: started + 19_000))
         XCTAssertEqual(early.display.word, "Working")
         XCTAssertEqual(early.display.mark, .quadShuffle)
@@ -2886,9 +3135,15 @@ final class AidenBotSessionActivityTests: XCTestCase {
     // Test 4 (Review Focus 2)
     func testADroppedStreamReadsReconnectingUntilTheNextConnection() async throws {
         let transport = FakeBotSessionTransport()
-        transport.queueStream([]) // the first connection drops at once
+        transport.queueStream([])  // the first connection drops at once
         transport.queueStream(
-            [event(epoch: "epoch_b", seq: 1, .snapshot(try running(AidenBotSessionActivity(phase: "searching", startedAt: started), epoch: "epoch_b", seq: 1)))],
+            [
+                event(
+                    epoch: "epoch_b", seq: 1,
+                    .snapshot(
+                        try running(
+                            AidenBotSessionActivity(phase: "searching", startedAt: started), epoch: "epoch_b", seq: 1)))
+            ],
             staysOpen: true
         )
         let model = await loaded(
@@ -2926,7 +3181,9 @@ final class AidenBotSessionActivityTests: XCTestCase {
         XCTAssertEqual(model.queued, waiting)
         XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Using Notion")
         _ = await model.apply(event(seq: 5, .activity(nil)))
-        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Getting ready", "a cleared activity never leaves the old phase showing")
+        XCTAssertEqual(
+            model.statusLine(nowMs: started)?.display.word, "Getting ready",
+            "a cleared activity never leaves the old phase showing")
     }
 
     // Test 5
@@ -2943,7 +3200,9 @@ final class AidenBotSessionActivityTests: XCTestCase {
         XCTAssertFalse(resting.offersBusyModes)
         let sentIdle = await resting.send("Hello.", whenBusy: .steer)
         XCTAssertTrue(sentIdle)
-        XCTAssertEqual(transport.sendModes, [.steer, nil, nil], "an older Mac would refuse whenBusy, and an idle Bot has nothing to steer")
+        XCTAssertEqual(
+            transport.sendModes, [.steer, nil, nil],
+            "an older Mac would refuse whenBusy, and an idle Bot has nothing to steer")
     }
 
     // Test 6
@@ -2960,10 +3219,12 @@ final class AidenBotSessionActivityTests: XCTestCase {
     func testTheLineClockTicksOnlyWhileTheLineCanShow() async throws {
         let idleChat = await loaded(FakeBotSessionTransport(), try idle())
         XCTAssertFalse(idleChat.statusLineTicks, "an idle chat runs no timer")
-        let working = await loaded(FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        let working = await loaded(
+            FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)))
         XCTAssertTrue(working.statusLineTicks)
         let olderMac = await loaded(
-            FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)), supported: false
+            FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)),
+            supported: false
         )
         XCTAssertFalse(olderMac.statusLineTicks, "no line on a Mac without bot-activity-v1")
 
@@ -2983,7 +3244,8 @@ final class AidenBotSessionActivityTests: XCTestCase {
         XCTAssertEqual(announcer.offer("Reading", at: 0).announce, "Reading")
         XCTAssertNil(announcer.offer("Reading", at: 0.5).announce)
         announcer.reset()
-        XCTAssertEqual(announcer.offer("Reading", at: 0.6).announce, "Reading", "a new run's first word is news, with no wait")
+        XCTAssertEqual(
+            announcer.offer("Reading", at: 0.6).announce, "Reading", "a new run's first word is news, with no wait")
     }
 
     // Test 7
@@ -3035,13 +3297,17 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
     }
 
     private func user(_ id: String, _ text: String, submissionId: String? = nil) -> AidenBotSessionEntry {
-        .message(AidenBotSessionMessage(
-            id: id, role: .user, text: text, createdAt: nil, label: nil, interrupted: false, submissionId: submissionId
-        ))
+        .message(
+            AidenBotSessionMessage(
+                id: id, role: .user, text: text, createdAt: nil, label: nil, interrupted: false,
+                submissionId: submissionId
+            ))
     }
 
     private func assistant(_ id: String, _ text: String) -> AidenBotSessionEntry {
-        .message(AidenBotSessionMessage(id: id, role: .assistant, text: text, createdAt: nil, label: nil, interrupted: false))
+        .message(
+            AidenBotSessionMessage(id: id, role: .assistant, text: text, createdAt: nil, label: nil, interrupted: false)
+        )
     }
 
     private func event(seq: Int, _ kind: AidenBotSessionEvent.Kind) -> AidenBotSessionEvent {
@@ -3087,7 +3353,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
     }
 
     private func temporaryStore(now: @escaping @Sendable () -> Date = { Date() }) -> (AidenBotOutboxStore, URL) {
-        let root = FileManager.default.temporaryDirectory.appending(path: "bot-outbox-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let root = FileManager.default.temporaryDirectory.appending(
+            path: "bot-outbox-\(UUID().uuidString)", directoryHint: .isDirectory)
         roots.append(root)
         return (AidenBotOutboxStore(root: root, now: now), root)
     }
@@ -3119,10 +3386,11 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
     /// Every bubble of one text the chat would draw: transcript, the Mac's Queued, and outgoing.
     private func bubbles(_ text: String, in model: AidenBotSessionModel) -> Int {
         let transcript = model.entries.filter { entry in
-            if case let .message(message) = entry { return message.role == .user && message.text == text }
+            if case .message(let message) = entry { return message.role == .user && message.text == text }
             return false
         }.count
-        return transcript + model.queued.filter { $0.text == text }.count + model.outgoing.filter { $0.text == text }.count
+        return transcript + model.queued.filter { $0.text == text }.count
+            + model.outgoing.filter { $0.text == text }.count
     }
 
     // MARK: Sending
@@ -3142,7 +3410,9 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.releaseSend()
         let taken = await sending.value
         XCTAssertTrue(taken)
-        XCTAssertEqual(model.look(of: try XCTUnwrap(model.outgoing.first)), .sent, "it is the turn the Bot now works on, not a queued message")
+        XCTAssertEqual(
+            model.look(of: try XCTUnwrap(model.outgoing.first)), .sent,
+            "it is the turn the Bot now works on, not a queued message")
         XCTAssertEqual(model.state, .running)
     }
 
@@ -3175,9 +3445,15 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
 
         // A fresh snapshot reconciles the same way.
         _ = await model.send("Thanks")
-        _ = await model.apply(event(seq: 7, .snapshot(try session(.running, seq: 7, entries: [
-            user("entry_1", "Hi"), user("entry_2", "Hi"), user("entry_3", "Thanks"),
-        ]))))
+        _ = await model.apply(
+            event(
+                seq: 7,
+                .snapshot(
+                    try session(
+                        .running, seq: 7,
+                        entries: [
+                            user("entry_1", "Hi"), user("entry_2", "Hi"), user("entry_3", "Thanks"),
+                        ]))))
         XCTAssertEqual(bubbles("Thanks", in: model), 1)
     }
 
@@ -3216,9 +3492,11 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertEqual(bubbles("Hi", in: model), 2, "an entry settles one message for good")
         XCTAssertEqual(model.outgoing.map(\.key), [second.key])
 
-        transport.queueSession(.success(try session(.running, seq: 6, entries: [user("entry_1", "Hi"), assistant("entry_2", "Hello!")])))
+        transport.queueSession(
+            .success(try session(.running, seq: 6, entries: [user("entry_1", "Hi"), assistant("entry_2", "Hello!")])))
         await model.load()
-        XCTAssertEqual(transport.sendKeys.suffix(2), [second.key, second.key], "the deferred Hi went out under its key")
+        XCTAssertEqual(
+            transport.sendKeys.suffix(2), [second.key, second.key], "the deferred Hi went out under its key")
         XCTAssertEqual(bubbles("Hi", in: model), 2)
         _ = await model.apply(event(seq: 7, .entry(user("entry_3", "Hi"))))
         XCTAssertEqual(model.outgoing, [])
@@ -3242,11 +3520,14 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
 
     func testWhileTheBotWorksAMessageIsQueuedInItsModeAndTheMacsBubbleReplacesIt() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        let model = await loaded(
+            transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
         transport.holdSend = true
         let sending = Task { await model.send("Keep it vegetarian.", whenBusy: .steer) }
         try await waitUntil({ transport.isHoldingSend }, what: "the request")
-        XCTAssertEqual(model.look(of: try XCTUnwrap(model.outgoing.first)), .queued(.steer), "Queued at once, before the Mac answers")
+        XCTAssertEqual(
+            model.look(of: try XCTUnwrap(model.outgoing.first)), .queued(.steer),
+            "Queued at once, before the Mac answers")
         XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Reading", "the running turn keeps its line")
 
         // The Mac's Queued frame can arrive before its receipt.
@@ -3287,7 +3568,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
 
         clock = clock.addingTimeInterval(AidenBotSessionModel.unheldGrace)
         _ = await model.apply(event(seq: 7, .activity(AidenBotSessionActivity(phase: "searching", startedAt: started))))
-        XCTAssertEqual(bubbles("Also add a shopping list.", in: model), 0, "nothing held it for the whole grace: it goes")
+        XCTAssertEqual(
+            bubbles("Also add a shopping list.", in: model), 0, "nothing held it for the whole grace: it goes")
     }
 
     func testATakenMessageTheMacShowsAgainAfterAMissIsHeldAgain() async throws {
@@ -3334,7 +3616,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertEqual(second.outgoing.map(\.text), ["Also add a shopping list."], "it waits for the Mac's word")
         transport.queueSession(.success(try session(.idle, seq: 30, entries: newer)))
         await second.load()
-        XCTAssertEqual(bubbles("Also add a shopping list.", in: second), 0, "nothing on the Mac shows it: no Sent bubble")
+        XCTAssertEqual(
+            bubbles("Also add a shopping list.", in: second), 0, "nothing on the Mac shows it: no Sent bubble")
         second.release()
 
         // Open again before its grace ran out: it stays hidden while connecting.
@@ -3581,7 +3864,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
 
         // Access is lost while the restore is held.
         let blocked = try session(.interrupted, blocked: .accessChanged)
-        _ = await relaunched.apply(AidenBotSessionEvent(botId: botID, epoch: "epoch_a", seq: 4, kind: .snapshot(blocked)))
+        _ = await relaunched.apply(
+            AidenBotSessionEvent(botId: botID, epoch: "epoch_a", seq: 4, kind: .snapshot(blocked)))
         XCTAssertEqual(relaunched.outbox, [])
 
         gate.releaseAll()
@@ -3659,7 +3943,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
     func testARepairedPhoneNeverRestoresTheOldPairingsMessages() async throws {
         let (store, _) = temporaryStore()
         let transport = FakeBotSessionTransport()
-        let old = model(transport, key: AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID), store: store)
+        let old = model(
+            transport, key: AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID), store: store)
         _ = await old.send("Plan my week.")
         try await stored(store, AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID), count: 1)
 
@@ -3724,7 +4009,9 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         // A Bot whose access changed loses what waited for it too.
         let other = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: "bot_fixture_02")
         let blockedTransport = FakeBotSessionTransport()
-        let blocked = AidenBotSessionModel(botID: botID, transport: blockedTransport, owner: botOwner(of: other), cacheKey: other, cache: cache, outboxStore: store)
+        let blocked = AidenBotSessionModel(
+            botID: botID, transport: blockedTransport, owner: botOwner(of: other), cacheKey: other, cache: cache,
+            outboxStore: store)
         _ = await blocked.send("Hello")
         try await stored(store, other, count: 1)
         blockedTransport.queueSession(.success(try session(.interrupted, blocked: .accessChanged)))
@@ -3739,27 +4026,35 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         let cache = AidenBotSessionCache()
         let transport = FakeBotSessionTransport()
         transport.queueSession(.success(try session(.idle, entries: [user("entry_1", "Hi")])))
-        let first = model(transport, key: AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID), cache: cache)
+        let first = model(
+            transport, key: AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID), cache: cache)
         await first.load()
         _ = await first.apply(event(seq: 5, .entry(assistant("entry_2", "Hello!"))))
 
-        let reopened = model(transport, key: AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID), cache: cache)
+        let reopened = model(
+            transport, key: AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID), cache: cache)
         XCTAssertEqual(reopened.entries.map(\.id), ["entry_1", "entry_2"], "frames update the cache too")
         XCTAssertFalse(reopened.showsSkeleton)
         XCTAssertFalse(reopened.hasLoaded, "cards and answers wait for the Mac")
         XCTAssertTrue(reopened.isConnecting)
 
-        let otherMac = model(transport, key: AidenBotSessionKey(instanceId: "mac_b", deviceId: "device_1", botID: botID), cache: cache)
+        let otherMac = model(
+            transport, key: AidenBotSessionKey(instanceId: "mac_b", deviceId: "device_1", botID: botID), cache: cache)
         XCTAssertTrue(otherMac.showsSkeleton)
         cache.purge(instanceId: "mac_a")
-        XCTAssertTrue(model(transport, key: AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID), cache: cache).showsSkeleton, "unpairing forgets it")
+        XCTAssertTrue(
+            model(
+                transport, key: AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID),
+                cache: cache
+            ).showsSkeleton, "unpairing forgets it")
     }
 
     // MARK: Turn controls
 
     func testStopSaysStoppingAtOnceAndGoesBackWhenItFails() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        let model = await loaded(
+            transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
         transport.holdStop = true
         transport.queueStop(.failure(URLError(.notConnectedToInternet)))
         let stopping = Task { await model.stop() }
@@ -3769,7 +4064,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.releaseStop()
         await stopping.value
         XCTAssertFalse(model.isStopping)
-        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Reading", "a Stop the Mac didn't take goes back")
+        XCTAssertEqual(
+            model.statusLine(nowMs: started)?.display.word, "Reading", "a Stop the Mac didn't take goes back")
 
         // Taken while the turn winds down: "Stopping" holds until the Mac speaks.
         transport.holdStop = false
@@ -3781,14 +4077,16 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         _ = await model.apply(event(seq: 6, .state(try AidenBotSessionStateView(state: .idle))))
         _ = await model.apply(event(seq: 7, .activity(nil)))
         _ = await model.apply(event(seq: 8, .state(try AidenBotSessionStateView(state: .running))))
-        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Getting ready", "the next turn never starts at Stopping")
+        XCTAssertEqual(
+            model.statusLine(nowMs: started)?.display.word, "Getting ready", "the next turn never starts at Stopping")
     }
 
     /// The avatar sees a Stop even when the Stop and the turn's end land in one
     /// update, so the header settles quietly instead of playing done.
     func testAStoppedTurnsAvatarSettlesQuietlyEvenWhenTheEndLandsWithTheStop() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        let model = await loaded(
+            transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
         var settler = AidenBotAvatarStateSettler(signal: AidenBotAvatarSignal(model: model), at: 0)
         XCTAssertEqual(settler.shown, .reading)
         transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
@@ -3802,7 +4100,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
 
         // The next turn is not stopped: it ends with done.
         _ = await model.apply(event(seq: 7, .state(try AidenBotSessionStateView(state: .running))))
-        _ = await model.apply(event(seq: 8, .activity(AidenBotSessionActivity(phase: "reading", startedAt: started + 9_000))))
+        _ = await model.apply(
+            event(seq: 8, .activity(AidenBotSessionActivity(phase: "reading", startedAt: started + 9_000))))
         settler.receive(AidenBotAvatarSignal(model: model), at: 3)
         settler.advance(to: 3.25)
         XCTAssertEqual(settler.shown, .reading)
@@ -3816,13 +4115,15 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
     /// between them, is not stopped: it still ends with done.
     func testAQueuedTurnAfterAStoppedOneWithNoIdleGapStillEndsWithDone() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        let model = await loaded(
+            transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
         var settler = AidenBotAvatarStateSettler(signal: AidenBotAvatarSignal(model: model), at: 0)
         transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
         await model.stop()
         settler.receive(AidenBotAvatarSignal(model: model), at: 1)
         // The queued follow-up replaces the run while the state stays running.
-        _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "editing", startedAt: started + 9_000))))
+        _ = await model.apply(
+            event(seq: 5, .activity(AidenBotSessionActivity(phase: "editing", startedAt: started + 9_000))))
         XCTAssertFalse(model.stopRequestedThisTurn)
         settler.receive(AidenBotAvatarSignal(model: model), at: 2)
         settler.advance(to: 2.25)
@@ -3835,13 +4136,15 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
 
     func testAStopPressedAsANewRunStartsLeavesTheNewRunAlone() async throws {
         let transport = FakeBotSessionTransport()
-        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        let model = await loaded(
+            transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
         transport.holdStop = true
         transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
         let stopping = Task { await model.stop() }
         try await waitUntil({ transport.isHoldingStop }, what: "the Stop request")
         // A queued follow-up replaced the run while the state stayed running.
-        _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "searching", startedAt: started + 9_000))))
+        _ = await model.apply(
+            event(seq: 5, .activity(AidenBotSessionActivity(phase: "searching", startedAt: started + 9_000))))
         XCTAssertFalse(model.isStopping)
         XCTAssertEqual(model.statusLine(nowMs: started + 9_000)?.display.word, "Searching the web")
         transport.releaseStop()
@@ -3857,14 +4160,15 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         try await waitUntil({ transport.isHoldingSend }, what: "the request")
         _ = await model.apply(event(seq: 5, .state(try AidenBotSessionStateView(state: .running))))
         _ = await model.apply(event(seq: 6, .state(try AidenBotSessionStateView(state: .idle))))
-        transport.releaseSend() // the receipt says running
+        transport.releaseSend()  // the receipt says running
         _ = await sending.value
         XCTAssertEqual(model.state, .idle, "the frames are newer than the receipt")
     }
 
     func testRetryShowsAtOnceThroughTheOutbox() async throws {
         let transport = FakeBotSessionTransport()
-        let turn = AidenBotSessionEntry.failedTurn(AidenBotFailedTurn(id: "t1:failed", createdAt: nil, retryText: "Plan my week."))
+        let turn = AidenBotSessionEntry.failedTurn(
+            AidenBotFailedTurn(id: "t1:failed", createdAt: nil, retryText: "Plan my week."))
         let model = await loaded(transport, try session(.idle, entries: [turn]))
         transport.holdSend = true
         let retrying = Task { await model.retry() }
@@ -3920,28 +4224,31 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.queueProposalResult(.failure(URLError(.notConnectedToInternet)))
         let answering = Task { await model.respondToProposal(card.proposalId, decision: .accept) }
         try await waitUntil({ transport.proposalGate.isHolding }, what: "the answer")
-        guard case let .routineProposal(shown) = model.entries.first else { return XCTFail("the card") }
+        guard case .routineProposal(let shown) = model.entries.first else { return XCTFail("the card") }
         XCTAssertEqual(shown.status, .accepted, "Added at once")
         transport.proposalGate.release()
         _ = await answering.value
-        guard case let .routineProposal(back) = model.entries.first else { return XCTFail("the card") }
+        guard case .routineProposal(let back) = model.entries.first else { return XCTFail("the card") }
         XCTAssertEqual(back.status, .pending, "the actions come back")
         XCTAssertNotNil(model.errorMessage)
     }
 
     func testQuestionAndApprovalAnswersApplyAtOnceAndComeBackOnFailure() async throws {
-        let question = #"{"waitId":"5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c","toolCallId":"call_1","questions":[{"question":"Which colour should the banner use?","header":"Colour","multiSelect":false,"options":[{"label":"Blue","description":"Calm and cool."},{"label":"Red","description":"Loud and warm."}]}]}"#
+        let question =
+            #"{"waitId":"5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c","toolCallId":"call_1","questions":[{"question":"Which colour should the banner use?","header":"Colour","multiSelect":false,"options":[{"label":"Blue","description":"Calm and cool."},{"label":"Red","description":"Loud and warm."}]}]}"#
         let json = """
-        {"botId":"bot_fixture_01","epoch":"epoch_1","seq":0,"state":"running","interrupted":false,"entries":[],"hasOlder":false,"question":\(question),"approval":null}
-        """
-        let transport = QuestionTransport(snapshot: try JSONDecoder().decode(AidenBotSession.self, from: Data(json.utf8)))
+            {"botId":"bot_fixture_01","epoch":"epoch_1","seq":0,"state":"running","interrupted":false,"entries":[],"hasOlder":false,"question":\(question),"approval":null}
+            """
+        let transport = QuestionTransport(
+            snapshot: try JSONDecoder().decode(AidenBotSession.self, from: Data(json.utf8)))
         let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
         await model.load()
         XCTAssertNotNil(model.question)
         transport.answerGate.hold()
         transport.nextAnswerError = URLError(.notConnectedToInternet)
         let answering = Task {
-            await model.answerQuestion(AidenQuestionRespondRequest(cancelled: false, answers: [.option(questionIndex: 0, answer: "Blue")]))
+            await model.answerQuestion(
+                AidenQuestionRespondRequest(cancelled: false, answers: [.option(questionIndex: 0, answer: "Blue")]))
         }
         try await waitUntil({ transport.answerGate.isHolding }, what: "the answer")
         XCTAssertNil(model.question, "the card goes at once")
@@ -3992,13 +4299,16 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
     }
 
     func testAFailedQuestionOrApprovalAnswerComesBackEvenAfterAnUnrelatedFrame() async throws {
-        let question = #"{"waitId":"5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c","toolCallId":"call_1","questions":[{"question":"Which colour should the banner use?","header":"Colour","multiSelect":false,"options":[{"label":"Blue","description":"Calm and cool."},{"label":"Red","description":"Loud and warm."}]}]}"#
-        let approval = #"{"waitId":"8d1e2f3a-4b5c-4d6e-9f70-a1b2c3d4e5f6","toolCallId":"call_2","toolName":"mcp__mail__send_email","summary":"Send an email to dana@example.com","canAllow":true}"#
+        let question =
+            #"{"waitId":"5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c","toolCallId":"call_1","questions":[{"question":"Which colour should the banner use?","header":"Colour","multiSelect":false,"options":[{"label":"Blue","description":"Calm and cool."},{"label":"Red","description":"Loud and warm."}]}]}"#
+        let approval =
+            #"{"waitId":"8d1e2f3a-4b5c-4d6e-9f70-a1b2c3d4e5f6","toolCallId":"call_2","toolName":"mcp__mail__send_email","summary":"Send an email to dana@example.com","canAllow":true}"#
         for card in ["question", "approval"] {
             let json = """
-            {"botId":"bot_fixture_01","epoch":"epoch_1","seq":0,"state":"running","interrupted":false,"entries":[],"hasOlder":false,"question":\(card == "question" ? question : "null"),"approval":\(card == "approval" ? approval : "null")}
-            """
-            let transport = QuestionTransport(snapshot: try JSONDecoder().decode(AidenBotSession.self, from: Data(json.utf8)))
+                {"botId":"bot_fixture_01","epoch":"epoch_1","seq":0,"state":"running","interrupted":false,"entries":[],"hasOlder":false,"question":\(card == "question" ? question : "null"),"approval":\(card == "approval" ? approval : "null")}
+                """
+            let transport = QuestionTransport(
+                snapshot: try JSONDecoder().decode(AidenBotSession.self, from: Data(json.utf8)))
             let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
             await model.load()
             transport.answerGate.hold()
@@ -4006,7 +4316,9 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
             if card == "question" {
                 transport.nextAnswerError = URLError(.notConnectedToInternet)
                 task = Task {
-                    await model.answerQuestion(AidenQuestionRespondRequest(cancelled: false, answers: [.option(questionIndex: 0, answer: "Blue")]))
+                    await model.answerQuestion(
+                        AidenQuestionRespondRequest(
+                            cancelled: false, answers: [.option(questionIndex: 0, answer: "Blue")]))
                 }
             } else {
                 transport.nextApprovalError = URLError(.notConnectedToInternet)
@@ -4014,7 +4326,8 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
             }
             try await waitUntil({ transport.answerGate.isHolding }, what: "the answer")
             XCTAssertNil(card == "question" ? model.question?.waitId : model.approval?.waitId, "\(card) goes at once")
-            _ = await model.apply(AidenBotSessionEvent(botId: botID, epoch: "epoch_1", seq: 1, kind: .partial("Working on it")))
+            _ = await model.apply(
+                AidenBotSessionEvent(botId: botID, epoch: "epoch_1", seq: 1, kind: .partial("Working on it")))
             transport.answerGate.release()
             await task.value
             if card == "question" {
@@ -4089,7 +4402,9 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         try await stored(store, key, count: 1)
         unreadable.queueSession(.success(try session(.idle, seq: 5)))
         await model.load()
-        guard unreadable.sendKeys.count == 2 else { return XCTFail("the next load sends it again: \(unreadable.sendKeys.count)") }
+        guard unreadable.sendKeys.count == 2 else {
+            return XCTFail("the next load sends it again: \(unreadable.sendKeys.count)")
+        }
         XCTAssertEqual(unreadable.sendKeys[0], unreadable.sendKeys[1], "the same message, the same key")
     }
 
@@ -4109,7 +4424,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         try await stored(store, key, count: 0)
 
         transport.queueSession(.failure(try serverError(status: 401, code: "credential_revoked")))
-        await model.load() // the refresh is refused as revoked too: the notice stays
+        await model.load()  // the refresh is refused as revoked too: the notice stays
         XCTAssertEqual(model.errorMessage, "That message wasn’t sent. Please try again.")
     }
 
@@ -4121,7 +4436,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         try await waitUntil({ transport.isHoldingSend }, what: "the request")
         _ = await model.apply(event(seq: 5, .entry(user("entry_1", "Hi", submissionId: "99"))))
         XCTAssertEqual(bubbles("Hi", in: model), 1)
-        transport.releaseSend() // the receipt names 17
+        transport.releaseSend()  // the receipt names 17
         _ = await sending.value
         XCTAssertEqual(model.outgoing.map(\.status), [.sent(submissionId: "17")], "entry_1 was submission 99's")
         XCTAssertEqual(bubbles("Hi", in: model), 2)
@@ -4212,7 +4527,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.queueSession(.success(try session(.idle)))
         let loading = Task { await model.load() }
         try await waitUntil({ transport.isHoldingSend }, what: "the first try")
-        loading.cancel() // the chat is dismissed
+        loading.cancel()  // the chat is dismissed
         await loading.value
         transport.holdSend = false
         XCTAssertEqual(model.look(of: try XCTUnwrap(model.outgoing.first)), .sending)
@@ -4292,13 +4607,15 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
 
     func testAHungRequestBecomesARetryNotEndlessSending() async throws {
         let transport = FakeBotSessionTransport()
-        transport.queueSession(.success(try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started))))
+        transport.queueSession(
+            .success(try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started))))
         let model = model(transport, retryDelays: [.milliseconds(20)], requestLimit: .milliseconds(100))
         await model.load()
-        transport.holdSend = true // the link is dead: no request ever answers
+        transport.holdSend = true  // the link is dead: no request ever answers
         let began = ContinuousClock.now
         _ = await model.send("Plan my week.")
-        try await waitUntil({ model.outgoing.first.map { model.look(of: $0) } == .failed }, what: "the tries to run out")
+        try await waitUntil(
+            { model.outgoing.first.map { model.look(of: $0) } == .failed }, what: "the tries to run out")
         XCTAssertLessThan(ContinuousClock.now - began, .seconds(3))
         XCTAssertEqual(transport.sendKeys.count, AidenBotSessionModel.maxConnectionAttempts)
         XCTAssertEqual(Set(transport.sendKeys).count, 1, "a hung request may have arrived: the key is kept")
@@ -4324,7 +4641,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         try await stored(store, key, count: 1)
 
         await store.purge(instanceId: "mac_a")
-        _ = await open.send("Second") // a chat still on screen after the unpair
+        _ = await open.send("Second")  // a chat still on screen after the unpair
         try await Task.sleep(for: .milliseconds(200))
         let afterUnpair = await store.load(key)
         XCTAssertEqual(afterUnpair, [], "a late write never brings the file back")
@@ -4353,7 +4670,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
             transport.holdSend = true
             let sending = Task { await model.send("Plan my week.") }
             try await waitUntil({ transport.isHoldingSend }, what: "the request")
-            sending.cancel() // leaving the chat cuts the request off; it may have arrived
+            sending.cancel()  // leaving the chat cuts the request off; it may have arrived
             _ = await sending.value
             transport.holdSend = false
 
@@ -4364,7 +4681,9 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
             let retried = await model.retrySend(try XCTUnwrap(model.outgoing.first).id)
             XCTAssertTrue(retried)
             XCTAssertEqual(transport.sendKeys.count, 2)
-            XCTAssertEqual(transport.sendKeys[0], transport.sendKeys[1], "\(refusal): Try again replays the key the cut-off request used")
+            XCTAssertEqual(
+                transport.sendKeys[0], transport.sendKeys[1],
+                "\(refusal): Try again replays the key the cut-off request used")
         }
     }
 
@@ -4397,7 +4716,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         let transport = FakeBotSessionTransport()
         let model = await loaded(transport, try session(.idle))
         transport.holdSend = true
-        transport.releaseSend() // before the request arrives
+        transport.releaseSend()  // before the request arrives
         let taken = await model.send("Hi")
         XCTAssertTrue(taken)
         XCTAssertEqual(model.outgoing.first?.status, .sent(submissionId: "17"), "the early release was not lost")
@@ -4408,10 +4727,12 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
 
     /// The records of the one chat file under `root`, as stored.
     private func diskRecords(_ root: URL) throws -> [[String: Any]] {
-        let files = (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
+        let files =
+            (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
             .filter { $0.pathExtension == "json" }
         guard let file = files.first,
-              let envelope = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any] else { return [] }
+            let envelope = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        else { return [] }
         return envelope["messages"] as? [[String: Any]] ?? []
     }
 
@@ -4424,7 +4745,9 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
     }
 
     /// Runs one message out of tries while another submission's same-text entry lands mid-flight.
-    private func failBesideAnotherSubmission(_ model: AidenBotSessionModel, _ transport: FakeBotSessionTransport) async throws {
+    private func failBesideAnotherSubmission(_ model: AidenBotSessionModel, _ transport: FakeBotSessionTransport)
+        async throws
+    {
         for _ in 0..<AidenBotSessionModel.maxConnectionAttempts {
             transport.failNextSend(with: try serverError(status: 500, code: "internal_error"))
         }
@@ -4464,9 +4787,12 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         first.release()
 
         let relaunched = model(transport, key: key, cache: AidenBotSessionCache(), store: store)
-        transport.queueSession(.success(try session(.idle, seq: 9, entries: [user("entry_1", "Hi", submissionId: "99")])))
+        transport.queueSession(
+            .success(try session(.idle, seq: 9, entries: [user("entry_1", "Hi", submissionId: "99")])))
         await relaunched.load()
-        XCTAssertEqual(relaunched.outgoing.map { relaunched.look(of: $0) }, [.failed], "the other submission's entry doesn't settle it")
+        XCTAssertEqual(
+            relaunched.outgoing.map { relaunched.look(of: $0) }, [.failed],
+            "the other submission's entry doesn't settle it")
 
         // Try again: while it is on its way, the other submission's entry still isn't it.
         transport.holdSend = true
@@ -4489,7 +4815,7 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.holdSend = true
         let sending = Task { await first.send("Plan my week.") }
         try await waitUntil({ transport.isHoldingSend }, what: "the request")
-        sending.cancel() // leaving the chat cuts the request off; it may have arrived
+        sending.cancel()  // leaving the chat cuts the request off; it may have arrived
         _ = await sending.value
         transport.holdSend = false
         try await waitForDisk(root, what: "the request") { $0.first?["request"] is [String: Any] }
@@ -4500,12 +4826,14 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.queueSession(.success(try session(.idle, seq: 9)))
         await relaunched.load()
         XCTAssertEqual(transport.sendKeys.count, 2)
-        XCTAssertEqual(transport.sendKeys[0], transport.sendKeys[1], "the next launch replays the key the cut-off request used")
+        XCTAssertEqual(
+            transport.sendKeys[0], transport.sendKeys[1], "the next launch replays the key the cut-off request used")
         let refused = try XCTUnwrap(relaunched.outgoing.first)
         XCTAssertEqual(relaunched.look(of: refused), .failed)
         _ = await relaunched.retrySend(refused.id)
         XCTAssertEqual(transport.sendKeys.count, 3)
-        XCTAssertNotEqual(transport.sendKeys[2], transport.sendKeys[1], "a refusal is definite: Try again is a new request")
+        XCTAssertNotEqual(
+            transport.sendKeys[2], transport.sendKeys[1], "a refusal is definite: Try again is a new request")
         XCTAssertEqual(relaunched.outgoing.first?.status, .sent(submissionId: "17"))
     }
 
@@ -4526,12 +4854,14 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.queueSession(.success(try session(.idle, seq: 9)))
         await relaunched.load()
         XCTAssertEqual(transport.sendKeys.count, 2)
-        XCTAssertEqual(transport.sendKeys[0], transport.sendKeys[1], "the next launch replays the key the timed-out request used")
+        XCTAssertEqual(
+            transport.sendKeys[0], transport.sendKeys[1], "the next launch replays the key the timed-out request used")
         let refused = try XCTUnwrap(relaunched.outgoing.first)
         XCTAssertEqual(relaunched.look(of: refused), .failed)
         _ = await relaunched.retrySend(refused.id)
         XCTAssertEqual(transport.sendKeys.count, 3)
-        XCTAssertNotEqual(transport.sendKeys[2], transport.sendKeys[1], "a refusal is definite: Try again is a new request")
+        XCTAssertNotEqual(
+            transport.sendKeys[2], transport.sendKeys[1], "a refusal is definite: Try again is a new request")
         XCTAssertEqual(relaunched.outgoing.first?.status, .sent(submissionId: "17"))
     }
 
@@ -4553,12 +4883,14 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         transport.queueSession(.success(try session(.idle, seq: 9)))
         await second.load()
         XCTAssertEqual(transport.sendKeys.count, 2)
-        XCTAssertEqual(transport.sendKeys[0], transport.sendKeys[1], "the next visit replays the key the cut-off request used")
+        XCTAssertEqual(
+            transport.sendKeys[0], transport.sendKeys[1], "the next visit replays the key the cut-off request used")
         let refused = try XCTUnwrap(second.outgoing.first)
         XCTAssertEqual(second.look(of: refused), .failed)
         _ = await second.retrySend(refused.id)
         XCTAssertEqual(transport.sendKeys.count, 3)
-        XCTAssertNotEqual(transport.sendKeys[2], transport.sendKeys[1], "a refusal is definite: Try again is a new request")
+        XCTAssertNotEqual(
+            transport.sendKeys[2], transport.sendKeys[1], "a refusal is definite: Try again is a new request")
         XCTAssertEqual(second.outgoing.first?.status, .sent(submissionId: "17"))
     }
 
@@ -4619,9 +4951,9 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
             let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_\(index)", botID: botID)
             keys.append(key)
             let open = model(transport, key: key, store: store)
-            _ = await open.send("First") // handed to the store, maybe not made yet
+            _ = await open.send("First")  // handed to the store, maybe not made yet
             await store.purge(instanceId: "mac_a")
-            _ = await open.send("Second") // the chat is still on screen after the unpair
+            _ = await open.send("Second")  // the chat is still on screen after the unpair
         }
         try await Task.sleep(for: .milliseconds(300))
         for key in keys {
@@ -4634,11 +4966,14 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         let transport = FakeBotSessionTransport()
         let damages: [(String, (Data) throws -> Data)] = [
             ("garbage", { _ in Data("not an outbox".utf8) }),
-            ("a newer version", { original in
-                var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
-                envelope["version"] = 2
-                return try JSONSerialization.data(withJSONObject: envelope)
-            }),
+            (
+                "a newer version",
+                { original in
+                    var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+                    envelope["version"] = 2
+                    return try JSONSerialization.data(withJSONObject: envelope)
+                }
+            ),
             ("oversized", { _ in Data(repeating: 0x20, count: 2 * AidenBotOutboxStore.maxBytes + 1) }),
         ]
         for (name, damage) in damages {
@@ -4648,8 +4983,11 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
             _ = await writer.send("Plan my week.")
             try await stored(store, key, count: 1)
             writer.release()
-            let files = { (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
-                .filter { !$0.hasDirectoryPath } }
+            let files = {
+                (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }
+                    ?? [])
+                    .filter { !$0.hasDirectoryPath }
+            }
             let file = try XCTUnwrap(files().first, name)
             let damaged = try damage(Data(contentsOf: file))
             try damaged.write(to: file)
@@ -4677,13 +5015,17 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         _ = await writer.send("Plan my week.")
         try await stored(store, key, count: 1)
         writer.release()
-        let files = { (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
-            .filter { !$0.hasDirectoryPath } }
+        let files = {
+            (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
+                .filter { !$0.hasDirectoryPath }
+        }
         let file = try XCTUnwrap(files().first)
         let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
         defer {
-            for unreadable in files() { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable.path) }
+            for unreadable in files() {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable.path)
+            }
         }
 
         let reader = model(transport, key: key, cache: AidenBotSessionCache(), store: store)
@@ -4721,7 +5063,9 @@ final class AidenBotConnectionHintTests: XCTestCase {
     private let botID = "bot_fixture_01"
     private let started = 1_760_450_000_000
 
-    private func session(_ state: AidenBotSessionStateKind, epoch: String = "epoch_a", seq: Int = 4) throws -> AidenBotSession {
+    private func session(_ state: AidenBotSessionStateKind, epoch: String = "epoch_a", seq: Int = 4) throws
+        -> AidenBotSession
+    {
         AidenBotSession(
             botId: botID,
             epoch: epoch,
@@ -4748,7 +5092,7 @@ final class AidenBotConnectionHintTests: XCTestCase {
         let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
         XCTAssertEqual(aidenBotConnectionHint(for: model, nowMs: started), .connecting, "before the first snapshot")
 
-        await model.load() // nothing queued: the Mac can't be reached
+        await model.load()  // nothing queued: the Mac can't be reached
         guard case .unreachable = aidenBotConnectionHint(for: model, nowMs: started) else {
             return XCTFail("a failed first load is a quiet hint with Try again, not a blocking screen")
         }
@@ -4762,7 +5106,7 @@ final class AidenBotConnectionHintTests: XCTestCase {
         for (state, expected) in [(AidenBotSessionStateKind.running, nil), (.idle, AidenBotConnectionHint.connecting)] {
             let transport = FakeBotSessionTransport()
             transport.queueSession(.success(try session(state)))
-            transport.queueStream([]) // the first connection drops at once
+            transport.queueStream([])  // the first connection drops at once
             transport.queueStream([], staysOpen: true)
             let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
             model.activitySupported = true
@@ -4788,14 +5132,18 @@ final class AidenBotChatActivityTests: XCTestCase {
         let shared = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         var object = try XCTUnwrap(shared["botDetail"] as? [String: Any])
         object["revision"] = revision
-        if let activity { object["chatActivity"] = ["level": activity.level.rawValue, "wording": activity.wording.rawValue] }
-        return try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: object))
+        if let activity {
+            object["chatActivity"] = ["level": activity.level.rawValue, "wording": activity.wording.rawValue]
+        }
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     private func conflict() throws -> Error {
         let body = try AidenRemoteJSONDecoder.decode(
             AidenRemoteErrorEnvelope.Body.self,
-            from: Data(#"{"code":"revision_conflict","message":"changed","requestId":"req_test_1","retryable":false}"#.utf8)
+            from: Data(
+                #"{"code":"revision_conflict","message":"changed","requestId":"req_test_1","retryable":false}"#.utf8)
         )
         return AidenRemoteClientError.server(statusCode: 409, body: body)
     }
@@ -4857,14 +5205,16 @@ final class AidenBotChatActivityTests: XCTestCase {
         var paired = true
         var saves = 0
         var saved: [AidenBotDetail] = []
-        let model = try model(save: { next, _ in
-            saves += 1
-            return try self.detail(revision: "rev_2", next)
-        }, onSaved: { saved.append($0) }, waitForConnection: { _ in
-            // The person switches Macs during the hold; the new pairing comes up connected.
-            paired = false
-            return true
-        }, isCurrent: { paired })
+        let model = try model(
+            save: { next, _ in
+                saves += 1
+                return try self.detail(revision: "rev_2", next)
+            }, onSaved: { saved.append($0) },
+            waitForConnection: { _ in
+                // The person switches Macs during the hold; the new pairing comes up connected.
+                paired = false
+                return true
+            }, isCurrent: { paired })
 
         await model.pick(AidenBotChatActivity(level: .detailed, wording: .follows))
         XCTAssertEqual(saves, 0, "nothing reaches the Mac that replaced the one this pick was for")
@@ -4879,13 +5229,15 @@ final class AidenBotChatActivityTests: XCTestCase {
         let hold = Hold()
         var saved: [AidenBotDetail] = []
         var refreshes = 0
-        let model = try model(save: { next, _ in
-            try await hold.wait()
-            return try self.detail(revision: "rev_2", next)
-        }, refresh: {
-            refreshes += 1
-            return try self.detail(revision: "rev_3", .standard)
-        }, onSaved: { saved.append($0) }, isCurrent: { paired })
+        let model = try model(
+            save: { next, _ in
+                try await hold.wait()
+                return try self.detail(revision: "rev_2", next)
+            },
+            refresh: {
+                refreshes += 1
+                return try self.detail(revision: "rev_3", .standard)
+            }, onSaved: { saved.append($0) }, isCurrent: { paired })
 
         let pick = Task { await model.pick(AidenBotChatActivity(level: .detailed, wording: .follows)) }
         try await untilSaving { hold.isHeld }
@@ -4903,10 +5255,11 @@ final class AidenBotChatActivityTests: XCTestCase {
     func testAPickSavesAtOnceWithTheBotsRevisionAndTheNextPickUsesTheNewOne() async throws {
         var calls: [(AidenBotChatActivity, String)] = []
         var saved: [AidenBotDetail] = []
-        let model = try model(save: { next, revision in
-            calls.append((next, revision))
-            return try self.detail(revision: revision == "rev_1" ? "rev_2" : "rev_3", next)
-        }, onSaved: { saved.append($0) })
+        let model = try model(
+            save: { next, revision in
+                calls.append((next, revision))
+                return try self.detail(revision: revision == "rev_1" ? "rev_2" : "rev_3", next)
+            }, onSaved: { saved.append($0) })
         XCTAssertEqual(model.value, .standard, "a Bot that never chose reads as Quiet, Follows the work")
 
         await model.pick(AidenBotChatActivity(level: .summary, wording: .follows))
@@ -4922,11 +5275,13 @@ final class AidenBotChatActivityTests: XCTestCase {
     func testAFailedSaveReturnsToTheSavedChoiceAndSaysSo() async throws {
         var revisions: [String] = []
         var fail = true
-        let model = try model(AidenBotChatActivity(level: .quiet, wording: .follows), save: { next, revision in
-            revisions.append(revision)
-            if fail { throw SaveFailure() }
-            return try self.detail(revision: "rev_2", next)
-        })
+        let model = try model(
+            AidenBotChatActivity(level: .quiet, wording: .follows),
+            save: { next, revision in
+                revisions.append(revision)
+                if fail { throw SaveFailure() }
+                return try self.detail(revision: "rev_2", next)
+            })
         await model.pick(AidenBotChatActivity(level: .detailed, wording: .follows))
         XCTAssertEqual(model.value, AidenBotChatActivity(level: .quiet, wording: .follows))
         XCTAssertEqual(model.errorMessage, "Aiden couldn’t save that choice.")
@@ -4943,11 +5298,15 @@ final class AidenBotChatActivityTests: XCTestCase {
         var adopted: [AidenBotDetail] = []
         var conflicts = true
         let macsChoice = AidenBotChatActivity(level: .summary, wording: .thinking)
-        let model = try model(save: { next, revision in
-            revisions.append(revision)
-            if conflicts { conflicts = false; throw try self.conflict() }
-            return try self.detail(revision: "rev_6", next)
-        }, refresh: { try self.detail(revision: "rev_5", macsChoice) }, onSaved: { adopted.append($0) })
+        let model = try model(
+            save: { next, revision in
+                revisions.append(revision)
+                if conflicts {
+                    conflicts = false
+                    throw try self.conflict()
+                }
+                return try self.detail(revision: "rev_6", next)
+            }, refresh: { try self.detail(revision: "rev_5", macsChoice) }, onSaved: { adopted.append($0) })
 
         await model.pick(AidenBotChatActivity(level: .detailed, wording: .follows))
         XCTAssertEqual(model.value, macsChoice, "the radio shows what the Mac has now")
@@ -4962,7 +5321,8 @@ final class AidenBotChatActivityTests: XCTestCase {
     }
 
     func testAConflictWhoseRefreshFailsStillRollsBack() async throws {
-        let model = try model(AidenBotChatActivity(level: .quiet, wording: .follows), save: { _, _ in throw try self.conflict() })
+        let model = try model(
+            AidenBotChatActivity(level: .quiet, wording: .follows), save: { _, _ in throw try self.conflict() })
         await model.pick(AidenBotChatActivity(level: .detailed, wording: .follows))
         XCTAssertEqual(model.value.level, .quiet)
         XCTAssertEqual(model.saveFailure, .conflict)
@@ -4988,7 +5348,8 @@ final class AidenBotChatActivityTests: XCTestCase {
 
         hold.release()
         await first.value
-        XCTAssertEqual(calls.map(\.1), ["rev_1", "rev_2"], "the follow-up carries the revision the first save returned")
+        XCTAssertEqual(
+            calls.map(\.1), ["rev_1", "rev_2"], "the follow-up carries the revision the first save returned")
         XCTAssertEqual(model.value.level, .detailed)
         XCTAssertFalse(model.isSaving)
         XCTAssertNil(model.errorMessage)
@@ -5009,10 +5370,12 @@ final class AidenBotChatActivityTests: XCTestCase {
         await model.pick(AidenBotChatActivity(level: .quiet, wording: .thinking))
         hold.release()
         await first.value
-        XCTAssertEqual(calls, [
-            AidenBotChatActivity(level: .summary, wording: .follows),
-            AidenBotChatActivity(level: .quiet, wording: .thinking),
-        ])
+        XCTAssertEqual(
+            calls,
+            [
+                AidenBotChatActivity(level: .summary, wording: .follows),
+                AidenBotChatActivity(level: .quiet, wording: .thinking),
+            ])
         XCTAssertEqual(model.value, AidenBotChatActivity(level: .quiet, wording: .thinking))
     }
 
@@ -5020,11 +5383,13 @@ final class AidenBotChatActivityTests: XCTestCase {
         var calls: [AidenBotChatActivity] = []
         let hold = Hold()
         let original = AidenBotChatActivity(level: .quiet, wording: .follows)
-        let model = try model(original, save: { next, _ in
-            calls.append(next)
-            if calls.count == 1 { try await hold.wait() }
-            return try self.detail(revision: "rev_\(calls.count + 1)", next)
-        })
+        let model = try model(
+            original,
+            save: { next, _ in
+                calls.append(next)
+                if calls.count == 1 { try await hold.wait() }
+                return try self.detail(revision: "rev_\(calls.count + 1)", next)
+            })
         let first = Task { await model.pick(AidenBotChatActivity(level: .detailed, wording: .follows)) }
         try await untilSaving { hold.isHeld }
         await model.pick(original)
@@ -5051,10 +5416,15 @@ final class AidenBotChatActivityTests: XCTestCase {
     func testAPickMadeWhileConnectingGoesOutOnceTheMacIsReachable() async throws {
         var asked: [Duration] = []
         var calls = 0
-        let model = try model(save: { next, _ in
-            calls += 1
-            return try self.detail(revision: "rev_2", next)
-        }, waitForConnection: { hold in asked.append(hold); return true }, connectionHold: .seconds(8))
+        let model = try model(
+            save: { next, _ in
+                calls += 1
+                return try self.detail(revision: "rev_2", next)
+            },
+            waitForConnection: { hold in
+                asked.append(hold)
+                return true
+            }, connectionHold: .seconds(8))
         await model.pick(AidenBotChatActivity(level: .summary, wording: .follows))
         XCTAssertEqual(asked, [.seconds(8)], "it holds the pick for about 8 seconds")
         XCTAssertEqual(calls, 1)
@@ -5063,25 +5433,29 @@ final class AidenBotChatActivityTests: XCTestCase {
 
     func testAPickThatNeverGetsAConnectionRollsBackWithoutSending() async throws {
         var calls = 0
-        let model = try model(save: { next, _ in
-            calls += 1
-            return try self.detail(revision: "rev_2", next)
-        }, waitForConnection: { _ in false })
+        let model = try model(
+            save: { next, _ in
+                calls += 1
+                return try self.detail(revision: "rev_2", next)
+            }, waitForConnection: { _ in false })
         await model.pick(AidenBotChatActivity(level: .summary, wording: .follows))
         XCTAssertEqual(calls, 0)
         XCTAssertEqual(model.value, .standard)
         XCTAssertEqual(model.saveFailure, .offline)
-        XCTAssertEqual(model.errorMessage, "Aiden couldn’t reach your computer to save that choice.", "offline says so, not a generic failure")
+        XCTAssertEqual(
+            model.errorMessage, "Aiden couldn’t reach your computer to save that choice.",
+            "offline says so, not a generic failure")
     }
 
     func testARequestOnADeadLinkIsBoundedAndTheNextPickStillUsesTheSameRevision() async throws {
         var revisions: [String] = []
         var hang = true
-        let model = try model(save: { next, revision in
-            revisions.append(revision)
-            if hang { try await Task.sleep(for: .seconds(60)) }
-            return try self.detail(revision: "rev_2", next)
-        }, requestLimit: .milliseconds(50))
+        let model = try model(
+            save: { next, revision in
+                revisions.append(revision)
+                if hang { try await Task.sleep(for: .seconds(60)) }
+                return try self.detail(revision: "rev_2", next)
+            }, requestLimit: .milliseconds(50))
         let started = ContinuousClock.now
         await model.pick(AidenBotChatActivity(level: .summary, wording: .follows))
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "it does not wait out the URLSession timeout")
@@ -5147,7 +5521,9 @@ final class AidenBotChatActivityTests: XCTestCase {
 
     func testTheAdvancedRowSummarizesTheChoice() {
         XCTAssertEqual(AidenBotChatActivityCopy.summary(nil), "Quiet · Follows the work")
-        XCTAssertEqual(AidenBotChatActivityCopy.summary(AidenBotChatActivity(level: .detailed, wording: .thinking)), "Detailed · Always “Thinking”")
+        XCTAssertEqual(
+            AidenBotChatActivityCopy.summary(AidenBotChatActivity(level: .detailed, wording: .thinking)),
+            "Detailed · Always “Thinking”")
     }
 
     func testAdvancedOffersChatActivityOnlyForAMacThatAnnouncesItAndAGrantedPhoneWithABot() {
@@ -5159,11 +5535,23 @@ final class AidenBotChatActivityTests: XCTestCase {
             )
         }
         let announced = [AidenServer.botActivityFeature]
-        XCTAssertTrue(aidenBotShowsChatActivity(server: server(features: announced, grants: [.botActivity]), installation: nil, hasBaseline: true))
-        XCTAssertFalse(aidenBotShowsChatActivity(server: server(features: [], grants: [.botActivity]), installation: nil, hasBaseline: true), "an older Mac")
-        XCTAssertFalse(aidenBotShowsChatActivity(server: server(features: announced, grants: []), installation: nil, hasBaseline: true), "no grant")
-        XCTAssertFalse(aidenBotShowsChatActivity(server: nil, installation: nil, hasBaseline: true), "no server read and nothing known")
-        XCTAssertFalse(aidenBotShowsChatActivity(server: server(features: announced, grants: [.botActivity]), installation: nil, hasBaseline: false), "no Bot detail yet")
+        XCTAssertTrue(
+            aidenBotShowsChatActivity(
+                server: server(features: announced, grants: [.botActivity]), installation: nil, hasBaseline: true))
+        XCTAssertFalse(
+            aidenBotShowsChatActivity(
+                server: server(features: [], grants: [.botActivity]), installation: nil, hasBaseline: true),
+            "an older Mac")
+        XCTAssertFalse(
+            aidenBotShowsChatActivity(
+                server: server(features: announced, grants: []), installation: nil, hasBaseline: true), "no grant")
+        XCTAssertFalse(
+            aidenBotShowsChatActivity(server: nil, installation: nil, hasBaseline: true),
+            "no server read and nothing known")
+        XCTAssertFalse(
+            aidenBotShowsChatActivity(
+                server: server(features: announced, grants: [.botActivity]), installation: nil, hasBaseline: false),
+            "no Bot detail yet")
     }
 
     // MARK: Timeouts, offline copy and late saves
@@ -5171,10 +5559,12 @@ final class AidenBotChatActivityTests: XCTestCase {
     func testASaveThatTimedOutButLandedShowsAsSavedWithNoError() async throws {
         var reported: [String] = []
         let picked = AidenBotChatActivity(level: .detailed, wording: .follows)
-        let model = try model(save: { _, _ in
-            try await Task.sleep(for: .seconds(60))
-            throw SaveFailure()
-        }, refresh: { try self.detail(revision: "rev_9", picked) }, onSaved: { reported.append($0.revision) }, requestLimit: .milliseconds(50))
+        let model = try model(
+            save: { _, _ in
+                try await Task.sleep(for: .seconds(60))
+                throw SaveFailure()
+            }, refresh: { try self.detail(revision: "rev_9", picked) }, onSaved: { reported.append($0.revision) },
+            requestLimit: .milliseconds(50))
         await model.pick(picked)
         XCTAssertEqual(model.value, picked, "the Mac took it after all: no rollback")
         XCTAssertNil(model.errorMessage)
@@ -5186,11 +5576,12 @@ final class AidenBotChatActivityTests: XCTestCase {
         var calls: [(AidenBotChatActivity, String)] = []
         let first = AidenBotChatActivity(level: .summary, wording: .follows)
         let second = AidenBotChatActivity(level: .detailed, wording: .thinking)
-        let model = try model(save: { next, revision in
-            calls.append((next, revision))
-            if calls.count == 1 { try await Task.sleep(for: .seconds(60)) }
-            return try self.detail(revision: "rev_3", next)
-        }, refresh: { try self.detail(revision: "rev_2", first) }, requestLimit: .milliseconds(400))
+        let model = try model(
+            save: { next, revision in
+                calls.append((next, revision))
+                if calls.count == 1 { try await Task.sleep(for: .seconds(60)) }
+                return try self.detail(revision: "rev_3", next)
+            }, refresh: { try self.detail(revision: "rev_2", first) }, requestLimit: .milliseconds(400))
 
         let pick = Task { await model.pick(first) }
         try await untilSaving { calls.count == 1 }
@@ -5205,10 +5596,13 @@ final class AidenBotChatActivityTests: XCTestCase {
     }
 
     func testASaveThatTimedOutAndDidNotLandRollsBackAndSaysTheMacWasUnreachable() async throws {
-        let model = try model(AidenBotChatActivity(level: .quiet, wording: .follows), save: { _, _ in
-            try await Task.sleep(for: .seconds(60))
-            throw SaveFailure()
-        }, refresh: { try self.detail(revision: "rev_2", AidenBotChatActivity(level: .quiet, wording: .follows)) }, requestLimit: .milliseconds(50))
+        let model = try model(
+            AidenBotChatActivity(level: .quiet, wording: .follows),
+            save: { _, _ in
+                try await Task.sleep(for: .seconds(60))
+                throw SaveFailure()
+            }, refresh: { try self.detail(revision: "rev_2", AidenBotChatActivity(level: .quiet, wording: .follows)) },
+            requestLimit: .milliseconds(50))
         await model.pick(AidenBotChatActivity(level: .summary, wording: .follows))
         XCTAssertEqual(model.value.level, .quiet)
         XCTAssertEqual(model.saveFailure, .offline)
@@ -5346,8 +5740,10 @@ final class AidenBotChatPolishTests: XCTestCase {
                 for setting in [0, 25, 50, 75, 100] {
                     let palette = base.applyingContrast(setting, baseline: scheme == .dark ? 60 : 45)
                     let text = aidenBotPendingTextHex(palette)
-                    XCTAssertGreaterThanOrEqual(contrast(text, palette.raisedHex), 4.5, "\(preset) \(scheme) \(setting)")
-                    XCTAssertNotEqual(text.uppercased(), palette.foregroundHex.uppercased(), "still reads as waiting, not as sent")
+                    XCTAssertGreaterThanOrEqual(
+                        contrast(text, palette.raisedHex), 4.5, "\(preset) \(scheme) \(setting)")
+                    XCTAssertNotEqual(
+                        text.uppercased(), palette.foregroundHex.uppercased(), "still reads as waiting, not as sent")
                 }
             }
         }
@@ -5371,18 +5767,21 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         supported: Bool = true,
         clock: Clock? = nil
     ) async throws -> AidenBotSessionModel {
-        transport.queueSession(.success(AidenBotSession(
-            botId: botID,
-            epoch: "epoch_a",
-            seq: 4,
-            stateView: try AidenBotSessionStateView(state: .idle),
-            partial: nil,
-            entries: [],
-            hasOlder: false
-        )))
-        let model = clock.map { clock in
-            AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine, now: { clock.now })
-        } ?? AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        transport.queueSession(
+            .success(
+                AidenBotSession(
+                    botId: botID,
+                    epoch: "epoch_a",
+                    seq: 4,
+                    stateView: try AidenBotSessionStateView(state: .idle),
+                    partial: nil,
+                    entries: [],
+                    hasOlder: false
+                )))
+        let model =
+            clock.map { clock in
+                AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine, now: { clock.now })
+            } ?? AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
         model.attachmentsSupported = supported
         await model.load()
         return model
@@ -5505,7 +5904,8 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         model.cancelUploads()
         _ = await attaching.value
 
-        XCTAssertEqual(model.pendingAttachments.map(\.name), ["receipt.png"], "what reached the Mac stays ready to send")
+        XCTAssertEqual(
+            model.pendingAttachments.map(\.name), ["receipt.png"], "what reached the Mac stays ready to send")
         XCTAssertNil(model.uploadProgress, "the bar goes away")
         XCTAssertFalse(model.isAttaching)
         XCTAssertTrue(model.canAttach, "the + opens again")
@@ -5592,7 +5992,8 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         }
 
         let stagedFirst = try XCTUnwrap(model.pendingAttachments.first)
-        XCTAssertNotNil(model.pendingAttachmentPreviewImage(stagedFirst.id), "preview hands off synchronously with zero flash")
+        XCTAssertNotNil(
+            model.pendingAttachmentPreviewImage(stagedFirst.id), "preview hands off synchronously with zero flash")
 
         // Cancel the third item while its upload response is in flight, then release the gate.
         model.cancelStagingAttachment(id: thirdID)
@@ -5603,7 +6004,8 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         XCTAssertEqual(model.pendingAttachments.map(\.name), ["first.png"])
         XCTAssertTrue(model.stagingAttachments.isEmpty)
         XCTAssertEqual(transport.uploads.count, 2, "cancelled queued middle item never left the phone")
-        XCTAssertTrue(transport.removedAttachmentIds.isEmpty, "in-flight cancel aborts cleanly and keeps already-staged photo")
+        XCTAssertTrue(
+            transport.removedAttachmentIds.isEmpty, "in-flight cancel aborts cleanly and keeps already-staged photo")
         XCTAssertTrue(model.canAttach)
     }
 
@@ -5614,11 +6016,12 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         transport.uploadGate.hold()
         defer { transport.uploadGate.releaseAll() }
 
-        let task = try XCTUnwrap(model.stageAndAttach([
-            AidenAttachmentStageItem(kind: .file, displayName: "raced.txt") { _, _ in
-                .text(name: "raced.txt", mimeType: "text/plain", text: "ok")
-            },
-        ]))
+        let task = try XCTUnwrap(
+            model.stageAndAttach([
+                AidenAttachmentStageItem(kind: .file, displayName: "raced.txt") { _, _ in
+                    .text(name: "raced.txt", mimeType: "text/plain", text: "ok")
+                }
+            ]))
 
         let deadline = Date().addingTimeInterval(5)
         while !transport.uploadGate.isHolding {
@@ -5635,9 +6038,11 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
 
-        XCTAssertTrue(model.pendingAttachments.isEmpty, "cancelled raced upload must not resurrect in pendingAttachments")
+        XCTAssertTrue(
+            model.pendingAttachments.isEmpty, "cancelled raced upload must not resurrect in pendingAttachments")
         XCTAssertEqual(transport.removedAttachmentIds.count, 1, "server cleanup DELETE runs for raced acceptance")
-        XCTAssertEqual(transport.lastRemoveTaskWasCancelled, false, "server cleanup DELETE executes inside an uncancelled Task")
+        XCTAssertEqual(
+            transport.lastRemoveTaskWasCancelled, false, "server cleanup DELETE executes inside an uncancelled Task")
     }
 }
 
@@ -5650,10 +6055,15 @@ private final class HandoffTransport: AidenBotSessionTransport, @unchecked Senda
     var accessAnswerError: Error?
     var accessAnswerResponse = #"{"answered":true}"#
     var accessGate: TestGate?
-    func answerBotAccessRequest(botId: String, waitId: String, request: AidenBotAccessAnswerRequest, idempotencyKey: UUID) async throws -> AidenBotAccessAnswerReceipt {
+    func answerBotAccessRequest(
+        botId: String, waitId: String, request: AidenBotAccessAnswerRequest, idempotencyKey: UUID
+    ) async throws -> AidenBotAccessAnswerReceipt {
         accessAnswers.append((waitId, idempotencyKey, request))
         await accessGate?.pass()
-        if let error = accessAnswerError { accessAnswerError = nil; throw error }
+        if let error = accessAnswerError {
+            accessAnswerError = nil
+            throw error
+        }
         return try JSONDecoder().decode(AidenBotAccessAnswerReceipt.self, from: Data(accessAnswerResponse.utf8))
     }
 
@@ -5680,7 +6090,9 @@ private final class HandoffTransport: AidenBotSessionTransport, @unchecked Senda
         AsyncThrowingStream { continuation in continuation.finish() }
     }
 
-    func sendBotMessage(botId: String, request: AidenBotMessageRequest, idempotencyKey: UUID) async throws -> AidenBotMessageReceipt {
+    func sendBotMessage(botId: String, request: AidenBotMessageRequest, idempotencyKey: UUID) async throws
+        -> AidenBotMessageReceipt
+    {
         throw URLError(.unsupportedURL)
     }
 
@@ -5742,10 +6154,13 @@ private final class HandoffTransport: AidenBotSessionTransport, @unchecked Senda
             nextAnswerError = nil
             throw error
         }
-        return try JSONDecoder().decode(AidenBotHandoffAnswerReceipt.self, from: Data("{\"waitId\":\"\(waitId)\"}".utf8))
+        return try JSONDecoder().decode(
+            AidenBotHandoffAnswerReceipt.self, from: Data("{\"waitId\":\"\(waitId)\"}".utf8))
     }
 
-    func openBotHandoffOnMac(botId: String, waitId: String, idempotencyKey: UUID) async throws -> AidenBotHandoffOpenOnMacReceipt {
+    func openBotHandoffOnMac(botId: String, waitId: String, idempotencyKey: UUID) async throws
+        -> AidenBotHandoffOpenOnMacReceipt
+    {
         opens.append((waitId, idempotencyKey))
         return try JSONDecoder().decode(
             AidenBotHandoffOpenOnMacReceipt.self,
@@ -5754,14 +6169,17 @@ private final class HandoffTransport: AidenBotSessionTransport, @unchecked Senda
     }
 
     func uploadBotAttachment(botId: String, upload: AidenAttachmentUpload) async throws -> AidenAttachmentReference {
-        let (name, mimeType, kind, size): (String, String, String, Int) = switch upload {
-        case let .image(name, mimeType, data): (name, mimeType, "image", data.count)
-        case let .text(name, mimeType, text): (name, mimeType, "text", text.utf8.count)
-        }
+        let (name, mimeType, kind, size): (String, String, String, Int) =
+            switch upload {
+            case .image(let name, let mimeType, let data): (name, mimeType, "image", data.count)
+            case .text(let name, let mimeType, let text): (name, mimeType, "text", text.utf8.count)
+            }
         let id = "att_" + String(repeating: "H", count: 43)
         return try AidenRemoteJSONDecoder.decode(
             AidenAttachmentReference.self,
-            from: Data(#"{"id":"\#(id)","name":"\#(name)","mimeType":"\#(mimeType)","kind":"\#(kind)","size":\#(size),"expiresAt":"2099-01-01T00:00:00.000Z"}"#.utf8)
+            from: Data(
+                #"{"id":"\#(id)","name":"\#(name)","mimeType":"\#(mimeType)","kind":"\#(kind)","size":\#(size),"expiresAt":"2099-01-01T00:00:00.000Z"}"#
+                    .utf8)
         )
     }
 
@@ -5801,12 +6219,14 @@ final class AidenBotSessionHandoffTests: XCTestCase {
     private func session(_ edit: (inout [String: Any]) throws -> Void = { _ in }) throws -> AidenBotSession {
         var object = try XCTUnwrap(try section()["session"] as? [String: Any])
         try edit(&object)
-        return try AidenRemoteJSONDecoder.decode(AidenBotSession.self, from: JSONSerialization.data(withJSONObject: object))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotSession.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     private func frames() throws -> [AidenBotSessionEvent] {
         try XCTUnwrap(try section()["events"] as? [[String: Any]]).map {
-            try AidenRemoteJSONDecoder.decode(AidenBotSessionEvent.self, from: JSONSerialization.data(withJSONObject: $0))
+            try AidenRemoteJSONDecoder.decode(
+                AidenBotSessionEvent.self, from: JSONSerialization.data(withJSONObject: $0))
         }
     }
 
@@ -5835,7 +6255,9 @@ final class AidenBotSessionHandoffTests: XCTestCase {
         let answered = await model.answerHandoff(.done, note: "  The code was from 9:01.\n")
         XCTAssertTrue(answered)
         XCTAssertEqual(transport.answers.map(\.waitId), [waitID])
-        XCTAssertEqual(transport.answers.first?.request, try AidenBotHandoffAnswerRequest(outcome: .done, note: "The code was from 9:01."))
+        XCTAssertEqual(
+            transport.answers.first?.request,
+            try AidenBotHandoffAnswerRequest(outcome: .done, note: "The code was from 9:01."))
         XCTAssertNil(model.handoff)
         XCTAssertFalse(model.composerAnswersHandoff)
         XCTAssertTrue(model.canAttach)
@@ -5859,7 +6281,8 @@ final class AidenBotSessionHandoffTests: XCTestCase {
 
         let withPhoto = await model.answerHandoffFromComposer("The code was from 9:01.", connected: true)
         XCTAssertFalse(withPhoto)
-        XCTAssertEqual(model.errorMessage, AidenBotSessionCopy.handoffPhotosWait, "Send says why instead of doing nothing")
+        XCTAssertEqual(
+            model.errorMessage, AidenBotSessionCopy.handoffPhotosWait, "Send says why instead of doing nothing")
         XCTAssertTrue(transport.answers.isEmpty)
         XCTAssertEqual(model.pendingAttachments.count, 1, "the photo stays for the next message")
         XCTAssertEqual(model.handoff?.waitId, waitID, "the card still waits")
@@ -5873,7 +6296,9 @@ final class AidenBotSessionHandoffTests: XCTestCase {
         let done = await model.answerHandoffFromComposer("The code was from 9:01.", connected: true)
         XCTAssertTrue(done)
         XCTAssertEqual(transport.answers.map(\.waitId), [waitID])
-        XCTAssertEqual(transport.answers.first?.request, try AidenBotHandoffAnswerRequest(outcome: .done, note: "The code was from 9:01."))
+        XCTAssertEqual(
+            transport.answers.first?.request,
+            try AidenBotHandoffAnswerRequest(outcome: .done, note: "The code was from 9:01."))
     }
 
     func testALostAnswerKeepsItsKeyAndAnExpiredCardStaysGone() async throws {
@@ -5897,11 +6322,12 @@ final class AidenBotSessionHandoffTests: XCTestCase {
     }
 
     func testACardThatTakesNoNoteHoldsTheComposerAndIsAnsweredOnlyBare() async throws {
-        let (model, transport) = await loadedModel(try session { object in
-            var card = try XCTUnwrap(object["handoff"] as? [String: Any])
-            card["takesNote"] = false
-            object["handoff"] = card
-        })
+        let (model, transport) = await loadedModel(
+            try session { object in
+                var card = try XCTUnwrap(object["handoff"] as? [String: Any])
+                card["takesNote"] = false
+                object["handoff"] = card
+            })
         XCTAssertEqual(model.handoff?.takesNote, false)
         XCTAssertFalse(model.composerAnswersHandoff, "a code typed in the composer would reach the Bot")
         XCTAssertTrue(model.composerHeldForNoNote)
@@ -5920,12 +6346,13 @@ final class AidenBotSessionHandoffTests: XCTestCase {
     }
 
     func testASignInIsFinishedOnTheMacOrSkippedNeverMarkedDone() async throws {
-        let (model, transport) = await loadedModel(try session { object in
-            var card = try XCTUnwrap(object["handoff"] as? [String: Any])
-            card["kind"] = "sign_in"
-            card["action"] = "Sign in to bank.example.com"
-            object["handoff"] = card
-        })
+        let (model, transport) = await loadedModel(
+            try session { object in
+                var card = try XCTUnwrap(object["handoff"] as? [String: Any])
+                card["kind"] = "sign_in"
+                card["action"] = "Sign in to bank.example.com"
+                object["handoff"] = card
+            })
         XCTAssertEqual(model.handoff?.kind, .signIn)
         XCTAssertFalse(model.composerAnswersHandoff, "a sign-in has no note to send")
 
@@ -5949,12 +6376,13 @@ final class AidenBotSessionHandoffTests: XCTestCase {
     }
 
     func testAStepOnTheBotsOwnScreenIsFinishedOnTheMacOrAnsweredDoneOrSkip() async throws {
-        let (model, transport) = await loadedModel(try session { object in
-            var card = try XCTUnwrap(object["handoff"] as? [String: Any])
-            card.removeValue(forKey: "open")
-            card["onMac"] = true
-            object["handoff"] = card
-        })
+        let (model, transport) = await loadedModel(
+            try session { object in
+                var card = try XCTUnwrap(object["handoff"] as? [String: Any])
+                card.removeValue(forKey: "open")
+                card["onMac"] = true
+                object["handoff"] = card
+            })
         XCTAssertEqual(model.handoff?.onMac, true)
         XCTAssertTrue(model.composerAnswersHandoff, "a note still marks the step done")
 
@@ -5975,10 +6403,11 @@ final class AidenBotSessionHandoffTests: XCTestCase {
     func testFixtureFramesShowSettleRecordAndPauseAndAlertOnceForANewWait() async throws {
         let frames = try frames()
         let first = try XCTUnwrap(frames.first)
-        let (model, _) = await loadedModel(try session { object in
-            object["handoff"] = NSNull()
-            object["seq"] = first.seq - 1
-        })
+        let (model, _) = await loadedModel(
+            try session { object in
+                object["handoff"] = NSNull()
+                object["seq"] = first.seq - 1
+            })
         var alerted: [String] = []
         model.onHandoffArrived = { alerted.append($0.waitId) }
         XCTAssertNil(model.handoff)
@@ -5991,7 +6420,7 @@ final class AidenBotSessionHandoffTests: XCTestCase {
         await model.apply(frames[1])
         XCTAssertNil(model.handoff)
         await model.apply(frames[2])
-        guard case let .message(result) = try XCTUnwrap(model.entries.last) else {
+        guard case .message(let result) = try XCTUnwrap(model.entries.last) else {
             return XCTFail("the answer is the person's own message")
         }
         XCTAssertEqual(result.role, .user)
@@ -6004,10 +6433,11 @@ final class AidenBotSessionHandoffTests: XCTestCase {
     }
 
     func testResumeOnAPausedBotWaitsForTheMacAndTakesItsAnswer() async throws {
-        let (model, transport) = await loadedModel(try session { object in
-            object["handoff"] = NSNull()
-            object["state"] = "paused"
-        })
+        let (model, transport) = await loadedModel(
+            try session { object in
+                object["handoff"] = NSNull()
+                object["state"] = "paused"
+            })
         XCTAssertTrue(model.isPaused)
         XCTAssertFalse(model.canSend, "a paused Bot takes no message")
 
@@ -6047,7 +6477,8 @@ final class AidenBotIssueTests: XCTestCase {
     private func session(_ edit: (inout [String: Any]) throws -> Void = { _ in }) throws -> AidenBotSession {
         var object = try XCTUnwrap(try section()["session"] as? [String: Any])
         try edit(&object)
-        return try AidenRemoteJSONDecoder.decode(AidenBotSession.self, from: JSONSerialization.data(withJSONObject: object))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotSession.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     private func object(_ json: String) throws -> [String: Any] {
@@ -6062,25 +6493,30 @@ final class AidenBotIssueTests: XCTestCase {
     /// The routine card the fixture's `resume_routine` action names.
     private func routineCard() throws -> AidenRemoteBotIssue {
         let session = try session()
-        return try XCTUnwrap(session.issues.first(where: { issue in
-            issue.actions.contains(where: { $0.kind == .resumeRoutine })
-        }))
+        return try XCTUnwrap(
+            session.issues.first(where: { issue in
+                issue.actions.contains(where: { $0.kind == .resumeRoutine })
+            }))
     }
 
     func testTheSharedFixtureDecodesTheCardsTheirFrameAndTheActRoute() throws {
         let fixture = try contract()
         let issues = try XCTUnwrap(fixture.botIssues)
         XCTAssertEqual(issues.capability, .botIssues)
-        XCTAssertEqual(issues.session.issues.map(\.id), [
-            "issue_fixture_preflight_01",
-            "issue_fixture_routine_01",
-            "issue_fixture_stall_01",
-            "issue_fixture_fixed_01",
-        ])
+        XCTAssertEqual(
+            issues.session.issues.map(\.id),
+            [
+                "issue_fixture_preflight_01",
+                "issue_fixture_routine_01",
+                "issue_fixture_stall_01",
+                "issue_fixture_fixed_01",
+            ])
         XCTAssertEqual(issues.session.issues.map(\.resolved), [false, false, false, true])
-        XCTAssertEqual(issues.session.issues.map(\.kind), [
-            .preflightFailed, .routinePaused, .runStalled, .routineFailed,
-        ])
+        XCTAssertEqual(
+            issues.session.issues.map(\.kind),
+            [
+                .preflightFailed, .routinePaused, .runStalled, .routineFailed,
+            ])
         // A card that only the Mac can answer keeps its title and body but no action.
         let noAction = issues.session.issues[0]
         XCTAssertEqual(noAction.actions, [])
@@ -6095,7 +6531,7 @@ final class AidenBotIssueTests: XCTestCase {
 
         // The frame carries the same shapes, with one card settled.
         let frame = try XCTUnwrap(issues.events.first)
-        guard case let .issues(shown) = frame.kind else {
+        guard case .issues(let shown) = frame.kind else {
             return XCTFail("the fixture's frame must be an issues frame")
         }
         XCTAssertEqual(frame.wireType, "issues")
@@ -6118,7 +6554,8 @@ final class AidenBotIssueTests: XCTestCase {
         // session still reads.
         var legacy = try XCTUnwrap(try section()["session"] as? [String: Any])
         legacy.removeValue(forKey: "issues")
-        let older = try AidenRemoteJSONDecoder.decode(AidenBotSession.self, from: JSONSerialization.data(withJSONObject: legacy))
+        let older = try AidenRemoteJSONDecoder.decode(
+            AidenBotSession.self, from: JSONSerialization.data(withJSONObject: legacy))
         XCTAssertEqual(older.issues, [])
 
         // A card this build cannot read fails closed rather than rendering wrongly.
@@ -6164,7 +6601,8 @@ final class AidenBotIssueTests: XCTestCase {
             rows.removeAll { ($0["id"] as? String) == "issue_fixture_routine_01" }
             object["issues"] = rows
         }
-        _ = await model.apply(AidenBotSessionEvent(botId: botID, epoch: next.epoch, seq: next.seq + 1, kind: .issues(next.issues)))
+        _ = await model.apply(
+            AidenBotSessionEvent(botId: botID, epoch: next.epoch, seq: next.seq + 1, kind: .issues(next.issues)))
         XCTAssertEqual(model.openIssues.map(\.id), ["issue_fixture_preflight_01", "issue_fixture_stall_01"])
     }
 
@@ -6177,24 +6615,30 @@ final class AidenBotIssueTests: XCTestCase {
         let stopAction = try XCTUnwrap(stop.actions.first)
         XCTAssertEqual(stopAction.kind, .stopRun)
 
-        transport.queueIssueResult(.failure(try XCTUnwrap(
-            AidenRemoteClientError.server(
-                statusCode: 409,
-                body: try AidenRemoteJSONDecoder.decode(
-                    AidenRemoteErrorEnvelope.Body.self,
-                    from: Data(#"{"code":"operation_stale","message":"This card changed.","requestId":"req_issue_1","retryable":true}"#.utf8)
-                )
-            )
-        )))
+        transport.queueIssueResult(
+            .failure(
+                try XCTUnwrap(
+                    AidenRemoteClientError.server(
+                        statusCode: 409,
+                        body: try AidenRemoteJSONDecoder.decode(
+                            AidenRemoteErrorEnvelope.Body.self,
+                            from: Data(
+                                #"{"code":"operation_stale","message":"This card changed.","requestId":"req_issue_1","retryable":true}"#
+                                    .utf8)
+                        )
+                    )
+                )))
         let refused = await model.actOnIssue(stop, action: stopAction)
         XCTAssertFalse(refused)
         XCTAssertEqual(model.errorMessage, AidenBotSessionCopy.issueStale)
         XCTAssertTrue(model.openIssues.contains(where: { $0.id == stop.id }), "the card comes back")
 
         // `not_open` is a success: nothing is open any more, so the card stays gone.
-        transport.queueIssueResult(.success(
-            try AidenRemoteJSONDecoder.decode(AidenBotIssueActReceipt.self, from: Data(#"{"result":"not_open"}"#.utf8))
-        ))
+        transport.queueIssueResult(
+            .success(
+                try AidenRemoteJSONDecoder.decode(
+                    AidenBotIssueActReceipt.self, from: Data(#"{"result":"not_open"}"#.utf8))
+            ))
         let gone = await model.actOnIssue(stop, action: stopAction)
         XCTAssertTrue(gone)
         XCTAssertFalse(model.openIssues.contains(where: { $0.id == stop.id }))
@@ -6294,18 +6738,32 @@ private actor ConsentSessionResumeTransport: AidenBotResumeTransport {
     var heldStatus: CheckedContinuation<AidenBotResumeStatus, Error>?
     func setStatus(_ requiresCost: Bool) { self.requiresCost = requiresCost }
     func holdStatusRead() { holdStatus = true }
-    func releaseStatusRead() throws { heldStatus?.resume(returning: try statusValue()); heldStatus = nil }
+    func releaseStatusRead() throws {
+        heldStatus?.resume(returning: try statusValue())
+        heldStatus = nil
+    }
     private func statusValue() throws -> AidenBotResumeStatus {
         var object: [String: Any] = ["requiresUnknownCostAcknowledgement": requiresCost]
-        if requiresCost { object["interruptedSubmissionId"] = "9007199254740993"; object["costReceiptId"] = costReceiptId }
+        if requiresCost {
+            object["interruptedSubmissionId"] = "9007199254740993"
+            object["costReceiptId"] = costReceiptId
+        }
         return try JSONDecoder().decode(AidenBotResumeStatus.self, from: JSONSerialization.data(withJSONObject: object))
     }
     func botRoutineResumeStatus(botId: String) async throws -> AidenBotResumeStatus {
-        if holdStatus { holdStatus = false; return try await withCheckedThrowingContinuation { heldStatus = $0 } }
+        if holdStatus {
+            holdStatus = false
+            return try await withCheckedThrowingContinuation { heldStatus = $0 }
+        }
         return try statusValue()
     }
-    func resumeBotSession(botId: String, idempotencyKey: UUID, acknowledgeUnknownCost: Bool, expectedSubmissionId: String?, expectedCostReceiptId: String?) async throws -> AidenBotSessionStateView {
-        guard acknowledgeUnknownCost == (expectedSubmissionId != nil), acknowledgeUnknownCost == (expectedCostReceiptId != nil) else { throw AidenRemoteClientError.invalidResponse }
+    func resumeBotSession(
+        botId: String, idempotencyKey: UUID, acknowledgeUnknownCost: Bool, expectedSubmissionId: String?,
+        expectedCostReceiptId: String?
+    ) async throws -> AidenBotSessionStateView {
+        guard acknowledgeUnknownCost == (expectedSubmissionId != nil),
+            acknowledgeUnknownCost == (expectedCostReceiptId != nil)
+        else { throw AidenRemoteClientError.invalidResponse }
         calls.append((idempotencyKey, expectedSubmissionId, expectedCostReceiptId))
         if !replies.isEmpty { return try replies.removeFirst().get() }
         return try AidenBotSessionStateView(state: .running)
@@ -6314,38 +6772,57 @@ private actor ConsentSessionResumeTransport: AidenBotResumeTransport {
 
 extension AidenBotSessionTests {
     private func messagingFixture() throws -> [String: Any] {
-        let url = try XCTUnwrap(Bundle(for: AidenBotSessionTests.self).url(forResource: "contract", withExtension: "json"))
+        let url = try XCTUnwrap(
+            Bundle(for: AidenBotSessionTests.self).url(forResource: "contract", withExtension: "json"))
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
     }
 
     func testMessagingDetailListAndStrictBooleanBounds() throws {
         let root = try messagingFixture()
-        let sharedDetail = try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(root["botMessagingDetail"])))
+        let sharedDetail = try AidenRemoteJSONDecoder.decode(
+            AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(root["botMessagingDetail"])))
         XCTAssertEqual(sharedDetail.botMessaging, AidenBotMessaging(receive: true, send: true))
-        let sharedPatch = try AidenRemoteJSONDecoder.decode(AidenBotIdentityPatch.self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(root["botMessagingPatch"])))
+        let sharedPatch = try AidenRemoteJSONDecoder.decode(
+            AidenBotIdentityPatch.self,
+            from: JSONSerialization.data(withJSONObject: XCTUnwrap(root["botMessagingPatch"])))
         XCTAssertEqual(sharedPatch.botMessaging?.receive, false)
         XCTAssertNil(sharedPatch.botMessaging?.send)
-        let sharedSettings = try AidenRemoteJSONDecoder.decode(AidenBotMessagingSettings.self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(root["botMessagingSettings"])))
+        let sharedSettings = try AidenRemoteJSONDecoder.decode(
+            AidenBotMessagingSettings.self,
+            from: JSONSerialization.data(withJSONObject: XCTUnwrap(root["botMessagingSettings"])))
         XCTAssertFalse(sharedSettings.enabled)
-        let sharedNotification = try AidenRemoteJSONDecoder.decode(AidenBotRoutineNotification.self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(root["botMessageNotification"])))
+        let sharedNotification = try AidenRemoteJSONDecoder.decode(
+            AidenBotRoutineNotification.self,
+            from: JSONSerialization.data(withJSONObject: XCTUnwrap(root["botMessageNotification"])))
         XCTAssertEqual(sharedNotification.kind, .message)
         var detail = try XCTUnwrap(root["botDetail"] as? [String: Any])
         detail["botMessaging"] = ["receive": false, "send": true]
-        let decoded = try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: detail))
+        let decoded = try AidenRemoteJSONDecoder.decode(
+            AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: detail))
         XCTAssertEqual(decoded.botMessaging, AidenBotMessaging(receive: false, send: true))
         var list = try XCTUnwrap(root["botList"] as? [String: Any])
         list["messaging"] = ["enabled": false]
-        let bots = try AidenRemoteJSONDecoder.decode(AidenBotList.self, from: JSONSerialization.data(withJSONObject: list))
+        let bots = try AidenRemoteJSONDecoder.decode(
+            AidenBotList.self, from: JSONSerialization.data(withJSONObject: list))
         XCTAssertEqual(bots.messaging?.enabled, false)
         XCTAssertEqual(try bots.removing(botID: decoded.id).messaging?.enabled, false)
         detail.removeValue(forKey: "botMessaging")
-        XCTAssertNil(try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: detail)).botMessaging)
-        for invalid in [#"{}"#, #"{"receive":null}"#, #"{"receive":"false"}"#, #"{"receive":1}"#, #"{"send":true,"path":"private"}"#] {
-            XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenBotMessagingPatch.self, from: Data(invalid.utf8)))
+        XCTAssertNil(
+            try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: detail))
+                .botMessaging)
+        for invalid in [
+            #"{}"#, #"{"receive":null}"#, #"{"receive":"false"}"#, #"{"receive":1}"#,
+            #"{"send":true,"path":"private"}"#,
+        ] {
+            XCTAssertThrowsError(
+                try AidenRemoteJSONDecoder.decode(AidenBotMessagingPatch.self, from: Data(invalid.utf8)))
         }
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenBotMessagingSettings.self, from: Data(#"{"enabled":"false"}"#.utf8)))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decode(AidenBotMessagingSettings.self, from: Data(#"{"enabled":"false"}"#.utf8)))
         detail["botMessaging"] = ["receive": true]
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: detail)))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: detail))
+        )
     }
 
     func testMessagingChangedFieldRequestAndGlobalPutUseContractHeaders() async throws {
@@ -6354,12 +6831,19 @@ extension AidenBotSessionTests {
         detail["botMessaging"] = ["receive": false, "send": true]
         MessagingURLProtocol.response = try JSONSerialization.data(withJSONObject: detail)
         MessagingURLProtocol.requests = []
-        defer { MessagingURLProtocol.requests = []; MessagingURLProtocol.response = Data() }
+        defer {
+            MessagingURLProtocol.requests = []
+            MessagingURLProtocol.response = Data()
+        }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MessagingURLProtocol.self]
-        let client = AidenRemoteClient(endpoint: URL(string: "https://messaging.test/api/aiden/v1")!, credential: "test-only", session: URLSession(configuration: configuration))
+        let client = AidenRemoteClient(
+            endpoint: URL(string: "https://messaging.test/api/aiden/v1")!, credential: "test-only",
+            session: URLSession(configuration: configuration))
         let id = try XCTUnwrap(detail["id"] as? String)
-        _ = try await client.updateBotIdentity(id: id, revision: "revision_current", patch: AidenBotIdentityPatch(botMessaging: AidenBotMessagingPatch(receive: false)))
+        _ = try await client.updateBotIdentity(
+            id: id, revision: "revision_current",
+            patch: AidenBotIdentityPatch(botMessaging: AidenBotMessagingPatch(receive: false)))
         let patch = try XCTUnwrap(MessagingURLProtocol.requests.first)
         XCTAssertEqual(patch.method, "PATCH")
         XCTAssertEqual(patch.path, "/api/aiden/v1/bots/\(id)")
@@ -6382,26 +6866,38 @@ extension AidenBotSessionTests {
         let context = AidenRemoteRequestContext(instanceId: "mac", deviceId: "phone", generation: 1)
         let model = AidenBotMessagingModel()
         model.adopt(AidenBotMessagingSettings(enabled: true), context: context)
-        await model.save(enabled: false, context: context, send: {
-            XCTAssertEqual(model.value(for: context)?.enabled, false)
-            XCTAssertTrue(model.isSaving(for: context))
-            throw URLError(.networkConnectionLost)
-        }, read: { AidenBotMessagingSettings(enabled: true) }, isCurrent: { true })
+        await model.save(
+            enabled: false, context: context,
+            send: {
+                XCTAssertEqual(model.value(for: context)?.enabled, false)
+                XCTAssertTrue(model.isSaving(for: context))
+                throw URLError(.networkConnectionLost)
+            }, read: { AidenBotMessagingSettings(enabled: true) }, isCurrent: { true })
         XCTAssertEqual(model.value(for: context)?.enabled, true)
         XCTAssertNotNil(model.error(for: context))
         XCTAssertFalse(model.isSaving(for: context))
-        await model.save(enabled: false, context: context, send: {
-            throw URLError(.networkConnectionLost)
-        }, read: { AidenBotMessagingSettings(enabled: false) }, isCurrent: { true })
+        await model.save(
+            enabled: false, context: context,
+            send: {
+                throw URLError(.networkConnectionLost)
+            }, read: { AidenBotMessagingSettings(enabled: false) }, isCurrent: { true })
         XCTAssertEqual(model.value(for: context)?.enabled, false)
         XCTAssertNil(model.error(for: context))
         model.adopt(AidenBotMessagingSettings(enabled: true), context: context, generation: 0)
-        XCTAssertEqual(model.value(for: context)?.enabled, false, "A list read started before Save must not replace its result")
+        XCTAssertEqual(
+            model.value(for: context)?.enabled, false, "A list read started before Save must not replace its result")
         XCTAssertFalse(aidenBotMessagingControlsEnabled(settings: nil, canWrite: true, saving: false))
-        XCTAssertFalse(aidenBotMessagingControlsEnabled(settings: model.value(for: context), canWrite: true, saving: false))
-        XCTAssertFalse(aidenBotMessagingControlsEnabled(settings: AidenBotMessagingSettings(enabled: true), canWrite: false, saving: false))
-        XCTAssertFalse(aidenBotMessagingControlsEnabled(settings: AidenBotMessagingSettings(enabled: true), canWrite: true, saving: true))
-        XCTAssertTrue(aidenBotMessagingControlsEnabled(settings: AidenBotMessagingSettings(enabled: true), canWrite: true, saving: false))
+        XCTAssertFalse(
+            aidenBotMessagingControlsEnabled(settings: model.value(for: context), canWrite: true, saving: false))
+        XCTAssertFalse(
+            aidenBotMessagingControlsEnabled(
+                settings: AidenBotMessagingSettings(enabled: true), canWrite: false, saving: false))
+        XCTAssertFalse(
+            aidenBotMessagingControlsEnabled(
+                settings: AidenBotMessagingSettings(enabled: true), canWrite: true, saving: true))
+        XCTAssertTrue(
+            aidenBotMessagingControlsEnabled(
+                settings: AidenBotMessagingSettings(enabled: true), canWrite: true, saving: false))
         let other = AidenRemoteRequestContext(instanceId: "other", deviceId: "phone", generation: 2)
         XCTAssertNil(model.value(for: other))
         model.adopt(nil, context: other)
@@ -6421,21 +6917,25 @@ extension AidenBotSessionTests {
         XCTAssertEqual(model.value(for: studio)?.enabled, true)
         XCTAssertEqual(model.value(for: laptop)?.enabled, false)
 
-        await model.save(enabled: false, context: studio, send: {
-            // Advanced opens on the laptop's Bot while the studio's save is out.
-            model.adopt(AidenBotMessagingSettings(enabled: true), context: laptop)
-            XCTAssertFalse(model.isSaving(for: laptop))
-            return AidenBotMessagingSettings(enabled: false)
-        }, read: { nil }, isCurrent: { true })
+        await model.save(
+            enabled: false, context: studio,
+            send: {
+                // Advanced opens on the laptop's Bot while the studio's save is out.
+                model.adopt(AidenBotMessagingSettings(enabled: true), context: laptop)
+                XCTAssertFalse(model.isSaving(for: laptop))
+                return AidenBotMessagingSettings(enabled: false)
+            }, read: { nil }, isCurrent: { true })
 
         XCTAssertEqual(model.value(for: studio)?.enabled, false, "The studio's save result landed")
         XCTAssertFalse(model.isSaving(for: studio))
         XCTAssertEqual(model.value(for: laptop)?.enabled, true)
         // The same machine through an owner page reads the same state.
-        let studioOwner = AidenRemoteRequestContext(instanceId: "studio", deviceId: "phone", generation: 4, scope: .owner)
+        let studioOwner = AidenRemoteRequestContext(
+            instanceId: "studio", deviceId: "phone", generation: 4, scope: .owner)
         XCTAssertEqual(model.value(for: studioOwner)?.enabled, false)
         // A new pairing of a machine starts over.
-        let repaired = AidenRemoteRequestContext(instanceId: "studio", deviceId: "phone", generation: 1, hostGeneration: 1)
+        let repaired = AidenRemoteRequestContext(
+            instanceId: "studio", deviceId: "phone", generation: 1, hostGeneration: 1)
         XCTAssertNil(model.value(for: repaired))
     }
 
@@ -6447,15 +6947,16 @@ extension AidenBotSessionTests {
         var authoritative = try decoded(detail)
         var revisions: [String] = []
         var loseResponse = false
-        let saver = AidenBotIdentitySaver(send: { patch, revision in
-            revisions.append(revision)
-            if loseResponse { throw URLError(.networkConnectionLost) }
-            let next = try XCTUnwrap(patch.botMessaging).applying(to: XCTUnwrap(authoritative.botMessaging))
-            detail["botMessaging"] = ["receive": next.receive, "send": next.send]
-            detail["revision"] = "revision_next"
-            authoritative = try decoded(detail)
-            return authoritative
-        }, refresh: { authoritative })
+        let saver = AidenBotIdentitySaver(
+            send: { patch, revision in
+                revisions.append(revision)
+                if loseResponse { throw URLError(.networkConnectionLost) }
+                let next = try XCTUnwrap(patch.botMessaging).applying(to: XCTUnwrap(authoritative.botMessaging))
+                detail["botMessaging"] = ["receive": next.receive, "send": next.send]
+                detail["revision"] = "revision_next"
+                authoritative = try decoded(detail)
+                return authoritative
+            }, refresh: { authoritative })
         saver.adopt(authoritative)
         let originalRevision = authoritative.revision
         let first = try AidenBotIdentityPatch(botMessaging: AidenBotMessagingPatch(receive: false))
@@ -6472,25 +6973,45 @@ extension AidenBotSessionTests {
     }
 
     func testMessagingNotificationOpensBotChatAndKeepsRedactedPreview() throws {
-        let item = try AidenRemoteJSONDecoder.decode(AidenBotRoutineNotification.self, from: Data(#"{"id":"message_1","kind":"message","botId":"bot_fixture_01","botName":"COS","routineName":"COS replied","finishedAt":"2026-11-03T12:00:00.000Z","preview":"[redacted]"}"#.utf8))
+        let item = try AidenRemoteJSONDecoder.decode(
+            AidenBotRoutineNotification.self,
+            from: Data(
+                #"{"id":"message_1","kind":"message","botId":"bot_fixture_01","botName":"COS","routineName":"COS replied","finishedAt":"2026-11-03T12:00:00.000Z","preview":"[redacted]"}"#
+                    .utf8))
         let request = AidenBotRoutineNotifier.request(for: item, instanceId: "mac-1")
         XCTAssertEqual(item.kind, .message)
         XCTAssertEqual(request.content.body, "COS replied: [redacted]")
-        XCTAssertEqual(request.content.userInfo[AidenRunAlertNotifier.deepLinkUserInfoKey] as? String,
-                       AidenDeepLink.botChatURL(instanceId: "mac-1", botId: "bot_fixture_01")?.absoluteString)
+        XCTAssertEqual(
+            request.content.userInfo[AidenRunAlertNotifier.deepLinkUserInfoKey] as? String,
+            AidenDeepLink.botChatURL(instanceId: "mac-1", botId: "bot_fixture_01")?.absoluteString)
         XCTAssertNil(item.routineId)
         XCTAssertNil(item.status)
-        let emptyPreview = try AidenRemoteJSONDecoder.decode(AidenBotRoutineNotification.self, from: Data(#"{"id":"message_2","kind":"message","botId":"bot_fixture_01","botName":"COS","routineName":"COS replied","finishedAt":"2026-11-03T12:00:00.000Z","preview":""}"#.utf8))
-        XCTAssertEqual(AidenBotRoutineNotifier.request(for: emptyPreview, instanceId: "mac-1").content.body, "COS replied")
+        let emptyPreview = try AidenRemoteJSONDecoder.decode(
+            AidenBotRoutineNotification.self,
+            from: Data(
+                #"{"id":"message_2","kind":"message","botId":"bot_fixture_01","botName":"COS","routineName":"COS replied","finishedAt":"2026-11-03T12:00:00.000Z","preview":""}"#
+                    .utf8))
+        XCTAssertEqual(
+            AidenBotRoutineNotifier.request(for: emptyPreview, instanceId: "mac-1").content.body, "COS replied")
     }
 
     func testMessagingLabelAndPausedSavedAnswerRemainVisibleWithoutResume() async throws {
-        let clean = try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: Data(#"{"id":"request_1","type":"message","role":"user","label":"Jester asked","text":"Check the calendar"}"#.utf8))
-        let saved = try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: Data(#"{"id":"reply_1","type":"message","role":"user","label":"COS","text":"COS replied while this Bot was paused.\nThere are three events."}"#.utf8))
+        let clean = try AidenRemoteJSONDecoder.decode(
+            AidenBotSessionEntry.self,
+            from: Data(
+                #"{"id":"request_1","type":"message","role":"user","label":"Jester asked","text":"Check the calendar"}"#
+                    .utf8))
+        let saved = try AidenRemoteJSONDecoder.decode(
+            AidenBotSessionEntry.self,
+            from: Data(
+                #"{"id":"reply_1","type":"message","role":"user","label":"COS","text":"COS replied while this Bot was paused.\nThere are three events."}"#
+                    .utf8))
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 1, state: .paused, entries: [clean, saved]))
         XCTAssertEqual(model.entries, [clean, saved])
-        guard case .message(let row) = model.entries[0], case .message(let answer) = model.entries[1] else { return XCTFail("Expected visible messages") }
+        guard case .message(let row) = model.entries[0], case .message(let answer) = model.entries[1] else {
+            return XCTFail("Expected visible messages")
+        }
         XCTAssertEqual(row.label, "Jester asked")
         XCTAssertEqual(row.text, "Check the calendar")
         XCTAssertFalse(row.text.contains("<bot_message"))
@@ -6498,12 +7019,14 @@ extension AidenBotSessionTests {
         XCTAssertTrue(answer.text.contains("There are three events."))
         XCTAssertTrue(transport.resumeKeys.isEmpty)
         XCTAssertTrue(transport.sendKeys.isEmpty)
-        let excessive = #"{"id":"reply_2","type":"message","role":"user","label":"COS","text":""# + String(repeating: "x", count: AidenBotSessionWire.maxTextLength + 1) + #""}"#
+        let excessive =
+            #"{"id":"reply_2","type":"message","role":"user","label":"COS","text":""#
+            + String(repeating: "x", count: AidenBotSessionWire.maxTextLength + 1) + #""}"#
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: Data(excessive.utf8)))
     }
 }
 
-private final class MessagingURLProtocol: URLProtocol, @unchecked Sendable {
+private final class MessagingURLProtocol: URLProtocol {
     struct Request {
         let method: String?
         let path: String?
@@ -6527,10 +7050,13 @@ private final class MessagingURLProtocol: URLProtocol, @unchecked Sendable {
                 body.append(contentsOf: buffer.prefix(count))
             }
         }
-        Self.requests.append(Request(method: request.httpMethod, path: request.url?.path,
-            revision: request.value(forHTTPHeaderField: "If-Match"),
-            protocolVersion: request.value(forHTTPHeaderField: "Aiden-Protocol-Version"), body: body))
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        Self.requests.append(
+            Request(
+                method: request.httpMethod, path: request.url?.path,
+                revision: request.value(forHTTPHeaderField: "If-Match"),
+                protocolVersion: request.value(forHTTPHeaderField: "Aiden-Protocol-Version"), body: body))
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Self.response)
         client?.urlProtocolDidFinishLoading(self)
@@ -6558,8 +7084,12 @@ final class AidenBotAccessRequestsTests: XCTestCase {
         return (model, transport)
     }
     private func event(card: Any, seq: Int) throws -> AidenBotSessionEvent {
-        try decode(AidenBotSessionEvent.self, ["protocolVersion": 1, "botId": "bot_fixture_01", "epoch": "epoch_fixture_55", "seq": seq,
-            "type": "access_request", "payload": ["accessRequest": card]])
+        try decode(
+            AidenBotSessionEvent.self,
+            [
+                "protocolVersion": 1, "botId": "bot_fixture_01", "epoch": "epoch_fixture_55", "seq": seq,
+                "type": "access_request", "payload": ["accessRequest": card],
+            ])
     }
 
     func testFixtureCardChoicesSnapshotFramesIssueAndLegacySettlement() async throws {
@@ -6660,8 +7190,18 @@ final class AidenBotAccessRequestsTests: XCTestCase {
     }
 
     func testSameChoiceUncertainRetryReusesBodyAndKey() async throws {
-        let body = try decode(AidenRemoteErrorEnvelope.self, ["error": ["code": "internal_error", "message": "Unknown outcome", "requestId": "access-test", "retryable": false]]).error
-        for failure: Error in [URLError(.networkConnectionLost), AidenRemoteClientError.server(statusCode: 503, body: body)] {
+        let body = try decode(
+            AidenRemoteErrorEnvelope.self,
+            [
+                "error": [
+                    "code": "internal_error", "message": "Unknown outcome", "requestId": "access-test",
+                    "retryable": false,
+                ]
+            ]
+        ).error
+        for failure: Error in [
+            URLError(.networkConnectionLost), AidenRemoteClientError.server(statusCode: 503, body: body),
+        ] {
             let (model, transport) = try await model()
             transport.accessAnswerError = failure
             _ = await model.answerAccessRequest(.always)
@@ -6734,7 +7274,8 @@ final class AidenBotAccessRequestsTests: XCTestCase {
         _ = try decode(AidenBotAccessAnswerReceipt.self, ["answered": true])
         _ = try decode(AidenBotAccessAnswerReceipt.self, ["answered": true, "savedForFuture": true])
         for flag: Any in [false, "true", 1, NSNull()] {
-            XCTAssertThrowsError(try decode(AidenBotAccessAnswerReceipt.self, ["answered": true, "savedForFuture": flag]))
+            XCTAssertThrowsError(
+                try decode(AidenBotAccessAnswerReceipt.self, ["answered": true, "savedForFuture": flag]))
         }
         for extra in ["authorization", "grant", "unknown"] {
             XCTAssertThrowsError(try decode(AidenBotAccessAnswerReceipt.self, ["answered": true, extra: true]))
@@ -6750,22 +7291,29 @@ final class AidenBotAccessRequestsTests: XCTestCase {
         XCTAssertEqual(AidenBotSessionModel.issueActionTitle(card.actions[0]), "Not now")
         issue["kind"] = "run_stalled"
         XCTAssertThrowsError(try decode(AidenRemoteBotIssue.self, issue))
-        for action: [String: Any] in [["kind": "dismiss_access", "routineId": "routine-1"],
-                                      ["kind": "dismiss_access", "routineId": NSNull()],
-                                      ["kind": "dismiss_access", "authorization": true], ["kind": "dismiss_unknown"]] {
+        for action: [String: Any] in [
+            ["kind": "dismiss_access", "routineId": "routine-1"],
+            ["kind": "dismiss_access", "routineId": NSNull()],
+            ["kind": "dismiss_access", "authorization": true], ["kind": "dismiss_unknown"],
+        ] {
             XCTAssertThrowsError(try decode(AidenBotIssueAction.self, action))
         }
     }
 
     func testFeedReplacementWinsOverFailedAnswerAndDuplicateTap() async throws {
         let (model, transport) = try await model()
-        let gate = TestGate(); gate.hold(); transport.accessGate = gate
+        let gate = TestGate()
+        gate.hold()
+        transport.accessGate = gate
         transport.accessAnswerError = URLError(.networkConnectionLost)
         let answer = Task { await model.answerAccessRequest(.once) }
         let deadline = ContinuousClock.now + .seconds(3)
         while !gate.isHolding && ContinuousClock.now < deadline { await Task.yield() }
         XCTAssertTrue(gate.isHolding)
-        guard gate.isHolding else { answer.cancel(); return }
+        guard gate.isHolding else {
+            answer.cancel()
+            return
+        }
         XCTAssertNil(model.accessRequest, "Claim before the request completes")
         let duplicate = await model.answerAccessRequest(.always)
         XCTAssertFalse(duplicate)
@@ -6780,1189 +7328,1250 @@ final class AidenBotAccessRequestsTests: XCTestCase {
 }
 
 #if DEBUG
-// MARK: - Drafts and voice
+    // MARK: - Drafts and voice
 
-/// A machine that can transcribe. Its speech status is the shape `/speech` answers.
-private final class FakeMachineSpeech: AidenMacSpeechTransport, @unchecked Sendable {
-    let gate = TestGate()
-    private let transcript: String
-    init(transcript: String) { self.transcript = transcript }
+    /// A machine that can transcribe. Its speech status is the shape `/speech` answers.
+    private final class FakeMachineSpeech: AidenMacSpeechTransport, @unchecked Sendable {
+        let gate = TestGate()
+        private let transcript: String
+        init(transcript: String) { self.transcript = transcript }
 
-    func speechStatus() async throws -> AidenSpeechStatus {
-        try JSONDecoder().decode(AidenSpeechStatus.self, from: Data(#"{"engine":{"ready":true,"error":null},"selectedModelId":"parakeet-v3","models":[{"id":"parakeet-v3","name":"Parakeet","description":"Local speech","sizeLabel":"620 MB","languagesLabel":"25 languages","recommended":true,"installed":true}],"input":{"encoding":"pcm_s16le","sampleRate":16000,"channels":1,"maximumSeconds":60,"partialResults":false}}"#.utf8))
-    }
-
-    func selectSpeechModel(_ modelId: String) async throws -> AidenSpeechStatus { try await speechStatus() }
-
-    func transcribeSpeech(pcm16: Data, modelId: String) async throws -> AidenSpeechTranscription {
-        await gate.pass()
-        return AidenSpeechTranscription(text: transcript, modelId: modelId)
-    }
-}
-
-/// A recording that has just ended: what was said goes to the machine, and its
-/// text lands in the draft. The way `ComposerVoiceInputController` ends one.
-@MainActor
-private final class FakeMachineDictation: AidenComposerVoiceCapture {
-    var isListening = false
-    var isBusy = false
-    var errorMessage: String?
-    private(set) var failure: Error?
-
-    func toggle(
-        currentDraft: String,
-        updateDraft: @escaping (String) -> Void,
-        macTranscriber: @escaping (Data) async throws -> String
-    ) async {
-        do { updateDraft(currentDraft + (try await macTranscriber(Data([0, 0])))) } catch { failure = error }
-    }
-
-    func cancelDiscardingRecording() {}
-}
-
-@MainActor
-@Observable
-private final class AidenBotViewHost {
-    let session: AidenComposerSession
-    var showsBot = true
-    var scenePhase = ScenePhase.active
-    var selectedTab = 0
-
-    init(session: AidenComposerSession) { self.session = session }
-}
-
-/// The real Bot screen, over the demo machines.
-private struct AidenBotViewHostView: View {
-    let host: AidenBotViewHost
-    let coordinator: AidenRemoteCoordinator
-    let botID: String
-
-    var body: some View {
-        NavigationStack {
-            if host.showsBot {
-                AidenBotSessionChatView(coordinator: coordinator, botID: botID, composerSession: host.session, machine: "studio")
-            } else {
-                Text("Bots")
-            }
+        func speechStatus() async throws -> AidenSpeechStatus {
+            try JSONDecoder().decode(
+                AidenSpeechStatus.self,
+                from: Data(
+                    #"{"engine":{"ready":true,"error":null},"selectedModelId":"parakeet-v3","models":[{"id":"parakeet-v3","name":"Parakeet","description":"Local speech","sizeLabel":"620 MB","languagesLabel":"25 languages","recommended":true,"installed":true}],"input":{"encoding":"pcm_s16le","sampleRate":16000,"channels":1,"maximumSeconds":60,"partialResults":false}}"#
+                        .utf8))
         }
-        .environment(\.scenePhase, host.scenePhase)
-    }
-}
 
-@MainActor
-@Observable
-private final class AidenBotFoldHost {
-    var besideList = false
-    var showsBot = true
-}
+        func selectSpeechModel(_ modelId: String) async throws -> AidenSpeechStatus { try await speechStatus() }
 
-/// A Bot's route, as the shell draws it: on its screen the shell keeps, and
-/// built again when the iPhone Duo opens or closes (`.id(besideList)`).
-private struct AidenBotFoldHostView: View {
-    let host: AidenBotFoldHost
-    let coordinator: AidenRemoteCoordinator
-    let screen: AidenChatScreens.BotScreen
-
-    var body: some View {
-        NavigationStack {
-            if host.showsBot {
-                AidenBotRouteView(coordinator: coordinator, screen: screen, initialSummary: nil)
-            } else {
-                Text("Bots")
-            }
+        func transcribeSpeech(pcm16: Data, modelId: String) async throws -> AidenSpeechTranscription {
+            await gate.pass()
+            return AidenSpeechTranscription(text: transcript, modelId: modelId)
         }
-        .id(host.besideList)
     }
-}
 
-/// A Bot screen another tab can cover. The tab switch ends its load, as a return
-/// from another area of the app does, while its state stays.
-private struct AidenBotTabHostView: View {
-    @Bindable var host: AidenBotViewHost
-    let coordinator: AidenRemoteCoordinator
-    let botID: String
+    /// A recording that has just ended: what was said goes to the machine, and its
+    /// text lands in the draft. The way `ComposerVoiceInputController` ends one.
+    @MainActor
+    private final class FakeMachineDictation: AidenComposerVoiceCapture {
+        var isListening = false
+        var isBusy = false
+        var errorMessage: String?
+        private(set) var failure: Error?
 
-    var body: some View {
-        TabView(selection: $host.selectedTab) {
+        func toggle(
+            currentDraft: String,
+            updateDraft: @escaping (String) -> Void,
+            macTranscriber: @escaping (Data) async throws -> String
+        ) async {
+            do { updateDraft(currentDraft + (try await macTranscriber(Data([0, 0])))) } catch { failure = error }
+        }
+
+        func cancelDiscardingRecording() {}
+    }
+
+    @MainActor
+    @Observable
+    private final class AidenBotViewHost {
+        let session: AidenComposerSession
+        var showsBot = true
+        var scenePhase = ScenePhase.active
+        var selectedTab = 0
+
+        init(session: AidenComposerSession) { self.session = session }
+    }
+
+    /// The real Bot screen, over the demo machines.
+    private struct AidenBotViewHostView: View {
+        let host: AidenBotViewHost
+        let coordinator: AidenRemoteCoordinator
+        let botID: String
+
+        var body: some View {
             NavigationStack {
-                AidenBotSessionChatView(coordinator: coordinator, botID: botID, composerSession: host.session, machine: "studio")
+                if host.showsBot {
+                    AidenBotSessionChatView(
+                        coordinator: coordinator, botID: botID, composerSession: host.session, machine: "studio")
+                } else {
+                    Text("Bots")
+                }
             }
-            .tag(0)
-            Text("Elsewhere").tag(1)
+            .environment(\.scenePhase, host.scenePhase)
         }
     }
-}
 
-extension AidenBotSessionTests {
-    private static let demoBot = "bot_scout"
-
-    private func temporaryDrafts() -> AidenChatDraftStore {
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: "bot-drafts-\(UUID().uuidString)", directoryHint: .isDirectory)
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        return AidenChatDraftStore(root: root)
+    @MainActor
+    @Observable
+    private final class AidenBotFoldHost {
+        var besideList = false
+        var showsBot = true
     }
 
-    private func draftModel(
-        on instanceId: String = "studio",
-        drafts: AidenChatDraftStore,
-        transport: FakeBotSessionTransport = FakeBotSessionTransport(),
-        isOwnerLive: @escaping @MainActor () -> Bool = { true },
-        isOwnerRetained: @escaping @MainActor () -> Bool = { true },
-        outboxStore: AidenBotOutboxStore? = nil,
-        speech: (any AidenMacSpeechTransport)? = nil
-    ) -> AidenBotSessionModel {
-        let key = AidenBotSessionKey(instanceId: instanceId, deviceId: "phone", botID: botID)
-        return AidenBotSessionModel(
-            botID: botID,
-            transport: transport,
-            owner: botOwner(of: key),
-            isOwnerLive: isOwnerLive,
-            cacheKey: key,
-            cache: AidenBotSessionCache(),
-            outboxStore: outboxStore,
-            isOwnerRetained: isOwnerRetained,
-            draftStore: drafts,
-            speech: speech
-        )
-    }
+    /// A Bot's route, as the shell draws it: on its screen the shell keeps, and
+    /// built again when the iPhone Duo opens or closes (`.id(besideList)`).
+    private struct AidenBotFoldHostView: View {
+        let host: AidenBotFoldHost
+        let coordinator: AidenRemoteCoordinator
+        let screen: AidenChatScreens.BotScreen
 
-    /// The draft a new visit to this chat would open with.
-    private func savedDraft(on instanceId: String = "studio", in drafts: AidenChatDraftStore) async -> String {
-        let model = draftModel(on: instanceId, drafts: drafts)
-        await model.load()
-        model.release()
-        return model.draft
-    }
-
-    private func composer(for model: AidenBotSessionModel, voice: (any AidenComposerVoiceCapture)? = nil) -> AidenComposerSession {
-        AidenComposerSession(draftOwner: model, voice: voice ?? AidenComposerFakeVoice())
-    }
-
-    // MARK: The draft
-
-    func testABotDraftSurvivesLeavingAndComingBack() async throws {
-        let drafts = temporaryDrafts()
-        let first = draftModel(drafts: drafts)
-        await first.load()
-        composer(for: first).text = "Ask about the invoice"
-
-        first.release()
-        await first.waitForDraftPersistence()
-
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "Ask about the invoice")
-    }
-
-    func testABotDraftLeftInOneBreathStillSaves() async throws {
-        let drafts = temporaryDrafts()
-        var model: AidenBotSessionModel? = draftModel(drafts: drafts)
-        await model?.load()
-        model?.draft = "Typed as the back button went down"
-
-        // The screen owns its model, so leaving lets go of it mid-delay.
-        model?.release()
-        model = nil
-        try await Task.sleep(for: .milliseconds(400))
-
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "Typed as the back button went down")
-    }
-
-    func testABotDraftOnOneMachineDoesNotShowOnAnother() async throws {
-        let drafts = temporaryDrafts()
-        let studio = draftModel(on: "studio", drafts: drafts)
-        await studio.load()
-        studio.draft = "For the studio only"
-        await studio.waitForDraftPersistence()
-
-        let laptop = draftModel(on: "laptop", drafts: drafts)
-        await laptop.load()
-        XCTAssertEqual(laptop.draft, "", "The same Bot id on another machine is another Bot")
-
-        laptop.draft = "For the laptop only"
-        await laptop.waitForDraftPersistence()
-        let studioDraft = await savedDraft(on: "studio", in: drafts)
-        let laptopDraft = await savedDraft(on: "laptop", in: drafts)
-        XCTAssertEqual(studioDraft, "For the studio only")
-        XCTAssertEqual(laptopDraft, "For the laptop only")
-    }
-
-    func testABotDraftIsNotAChatDraftOfTheSameID() async throws {
-        let drafts = temporaryDrafts()
-        let chat = await drafts.beginSession(instanceId: "studio", chatId: botID)
-        _ = try await drafts.save("Words for a chat", session: chat)
-
-        let saved = await savedDraft(in: drafts)
-
-        XCTAssertEqual(saved, "")
-    }
-
-    func testADraftKeepsSavingWhileTheMachineIsOffline() async throws {
-        let drafts = temporaryDrafts()
-        let model = draftModel(drafts: drafts, isOwnerLive: { false })
-        await model.load()
-
-        model.draft = "Written on the train"
-        await model.waitForDraftPersistence()
-
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "Written on the train")
-    }
-
-    func testAForgottenMachineTakesNoNewDraft() async throws {
-        let drafts = temporaryDrafts()
-        var isRetained = true
-        let model = draftModel(drafts: drafts, isOwnerRetained: { isRetained })
-        await model.load()
-        model.draft = "Kept"
-        await model.waitForDraftPersistence()
-
-        isRetained = false
-        model.draft = "Written after the machine was forgotten"
-        await model.waitForDraftPersistence()
-
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "Kept")
-    }
-
-    func testAForgottenMachinesDraftDoesNotComeBackFromALateWrite() async throws {
-        let drafts = temporaryDrafts()
-        let model = draftModel(drafts: drafts)
-        await model.load()
-        model.draft = "On its way to disk"
-
-        await drafts.purge(instanceId: "studio")
-        await model.waitForDraftPersistence()
-
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "")
-    }
-
-    func testWordsTypedBeforeTheSavedDraftArrivesWin() async throws {
-        let drafts = temporaryDrafts()
-        let first = draftModel(drafts: drafts)
-        await first.load()
-        first.draft = "The old draft"
-        await first.waitForDraftPersistence()
-
-        let second = draftModel(drafts: drafts)
-        second.draft = "New words"
-        await second.load()
-        await second.waitForDraftPersistence()
-
-        XCTAssertEqual(second.draft, "New words")
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "New words", "Typed before the store opened, and still saved")
-    }
-
-    func testSendingClearsTheSavedDraft() async throws {
-        let drafts = temporaryDrafts()
-        let transport = FakeBotSessionTransport()
-        transport.queueSession(.success(try session(seq: 1, entries: [])))
-        let model = draftModel(drafts: drafts, transport: transport)
-        await model.load()
-        let composer = composer(for: model)
-        composer.text = "Send this once"
-        await model.waitForDraftPersistence()
-
-        composer.text = ""
-        let taken = await model.send("Send this once")
-        await model.waitForDraftPersistence()
-
-        XCTAssertTrue(taken)
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "")
-    }
-
-    func testASendDuringTheDraftReadLeavesTheOldWordsOut() async throws {
-        let drafts = temporaryDrafts()
-        let first = draftModel(drafts: drafts)
-        await first.load()
-        composer(for: first).text = "Sent while the disk was read"
-        await first.waitForDraftPersistence()
-        first.release()
-
-        var model: AidenBotSessionModel?
-        var checks = 0
-        var sent = false
-        model = draftModel(drafts: drafts, isOwnerRetained: {
-            checks += 1
-            // The second check comes straight after the read: typed, sent, cleared.
-            if checks == 2, let model {
-                model.draft = "Sent while the disk was read"
-                model.draft = ""
-                sent = true
+        var body: some View {
+            NavigationStack {
+                if host.showsBot {
+                    AidenBotRouteView(coordinator: coordinator, screen: screen, initialSummary: nil)
+                } else {
+                    Text("Bots")
+                }
             }
-            return true
-        })
-        await model?.load()
-        await model?.waitForDraftPersistence()
-
-        XCTAssertTrue(sent)
-        XCTAssertEqual(model?.draft, "")
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "")
-    }
-
-    func testLosingAccessDropsTheOutboxButNotTheWordsBeingWritten() async throws {
-        let drafts = temporaryDrafts()
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: "bot-outbox-\(UUID().uuidString)", directoryHint: .isDirectory)
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        let transport = FakeBotSessionTransport()
-        // No snapshot queued at first: the machine doesn't answer, so the message waits.
-        let model = draftModel(drafts: drafts, transport: transport, outboxStore: AidenBotOutboxStore(root: root))
-        await model.load()
-        let taken = await model.send("Waits for the machine")
-        XCTAssertTrue(taken)
-        XCTAssertEqual(model.outgoing.map(\.text), ["Waits for the machine"])
-        model.draft = "Not sent, not lost"
-        transport.queueSession(.failure(try serverError(status: 401, code: "credential_revoked", message: "Pair again.")))
-
-        await model.load()
-        await model.waitForDraftPersistence()
-
-        XCTAssertEqual(model.outgoing, [], "The outbox goes with the access")
-        XCTAssertEqual(model.draft, "Not sent, not lost")
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "Not sent, not lost")
-    }
-
-    // MARK: The outbox
-
-    func testOfflineBotOutboxStillAcceptsAMessage() async throws {
-        let drafts = temporaryDrafts()
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: "bot-outbox-\(UUID().uuidString)", directoryHint: .isDirectory)
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        let transport = FakeBotSessionTransport()
-        // No snapshot queued: the machine doesn't answer.
-        let model = draftModel(drafts: drafts, transport: transport, outboxStore: AidenBotOutboxStore(root: root))
-        await model.load()
-        let composer = composer(for: model)
-        composer.text = "Waits for the machine"
-        await model.waitForDraftPersistence()
-
-        let words = composer.text
-        composer.text = ""
-        let taken = await model.send(words)
-        await model.waitForDraftPersistence()
-
-        XCTAssertTrue(taken)
-        XCTAssertEqual(model.outgoing.map(\.text), ["Waits for the machine"])
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "", "The words are in the outbox, so the draft mustn't offer them too")
-
-        transport.queueSession(.success(try session(seq: 1, entries: [])))
-        await model.load()
-        XCTAssertEqual(transport.sendTexts, ["Waits for the machine"])
-    }
-
-    // MARK: Voice
-
-    func testVoiceInputFillsTheBotComposer() async throws {
-        let drafts = temporaryDrafts()
-        let model = draftModel(drafts: drafts, speech: FakeMachineSpeech(transcript: " and book the table"))
-        await model.load()
-        let voice = FakeMachineDictation()
-        let composer = composer(for: model, voice: voice)
-        composer.text = "Call Sam"
-
-        await composer.toggleVoice()
-        await model.waitForDraftPersistence()
-
-        XCTAssertNil(voice.failure)
-        XCTAssertEqual(composer.text, "Call Sam and book the table")
-        let saved = await savedDraft(in: drafts)
-        XCTAssertEqual(saved, "Call Sam and book the table", "Spoken words are saved like typed ones")
-    }
-
-    func testATranscriptOfAMachineThatWentAwayIsDropped() async throws {
-        var isLive = true
-        let speech = FakeMachineSpeech(transcript: "Too late")
-        speech.gate.hold()
-        let model = draftModel(drafts: temporaryDrafts(), isOwnerLive: { isLive }, speech: speech)
-        let voice = FakeMachineDictation()
-        let composer = composer(for: model, voice: voice)
-
-        let dictation = Task { await composer.toggleVoice() }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !speech.gate.isHolding, ContinuousClock.now < deadline { await Task.yield() }
-        isLive = false
-        speech.gate.release()
-        await dictation.value
-
-        XCTAssertTrue(voice.failure is CancellationError)
-        XCTAssertEqual(composer.text, "")
-    }
-
-    func testATranscriptArrivingAfterLeavingIsDropped() async throws {
-        let speech = FakeMachineSpeech(transcript: "Too late")
-        speech.gate.hold()
-        let model = draftModel(drafts: temporaryDrafts(), speech: speech)
-        let voice = FakeMachineDictation()
-        let composer = composer(for: model, voice: voice)
-
-        let dictation = Task { await composer.toggleVoice() }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !speech.gate.isHolding, ContinuousClock.now < deadline { await Task.yield() }
-        model.release()
-        speech.gate.release()
-        await dictation.value
-
-        XCTAssertTrue(voice.failure is CancellationError)
-        XCTAssertEqual(composer.text, "")
-    }
-
-    // MARK: Who may dictate
-
-    private func demoCoordinator(_ installation: AidenInstallation? = nil) -> (AidenRemoteCoordinator, AidenDemoResponder) {
-        let responder = AidenDemoResponder()
-        if let installation {
-            return (AidenDemoHosts.coordinator(installations: [installation], responder: responder), responder)
+            .id(host.besideList)
         }
-        return (AidenDemoHosts.coordinator(.four, responder: responder), responder)
     }
 
-    private func demoModel(
-        _ coordinator: AidenRemoteCoordinator,
-        transport: FakeBotSessionTransport = FakeBotSessionTransport()
-    ) throws -> AidenBotSessionModel {
-        AidenBotSessionModel(
-            botID: botID,
-            transport: transport,
-            owner: try coordinator.ownerContext(for: "studio"),
-            outboxStore: nil,
-            draftStore: nil
-        )
+    /// A Bot screen another tab can cover. The tab switch ends its load, as a return
+    /// from another area of the app does, while its state stays.
+    private struct AidenBotTabHostView: View {
+        @Bindable var host: AidenBotViewHost
+        let coordinator: AidenRemoteCoordinator
+        let botID: String
+
+        var body: some View {
+            TabView(selection: $host.selectedTab) {
+                NavigationStack {
+                    AidenBotSessionChatView(
+                        coordinator: coordinator, botID: botID, composerSession: host.session, machine: "studio")
+                }
+                .tag(0)
+                Text("Elsewhere").tag(1)
+            }
+        }
     }
 
-    func testABotComposerOffersTheMicButNoModelChip() {
-        let config = AidenComposerConfig.bot()
+    extension AidenBotSessionTests {
+        private static let demoBot = "bot_scout"
 
-        XCTAssertTrue(config.showsMic)
-        XCTAssertFalse(config.showsModelChip)
-    }
+        private func temporaryDrafts() -> AidenChatDraftStore {
+            let root = FileManager.default.temporaryDirectory
+                .appending(path: "bot-drafts-\(UUID().uuidString)", directoryHint: .isDirectory)
+            addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+            return AidenChatDraftStore(root: root)
+        }
 
-    func testARevokedMachineCannotDictateIntoABot() throws {
-        let (coordinator, _) = demoCoordinator()
-        let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
-        let model = try demoModel(coordinator)
-        XCTAssertTrue(model.composerControls(connection: connection, hasContent: false).micIsEnabled)
+        private func draftModel(
+            on instanceId: String = "studio",
+            drafts: AidenChatDraftStore,
+            transport: FakeBotSessionTransport = FakeBotSessionTransport(),
+            isOwnerLive: @escaping @MainActor () -> Bool = { true },
+            isOwnerRetained: @escaping @MainActor () -> Bool = { true },
+            outboxStore: AidenBotOutboxStore? = nil,
+            speech: (any AidenMacSpeechTransport)? = nil
+        ) -> AidenBotSessionModel {
+            let key = AidenBotSessionKey(instanceId: instanceId, deviceId: "phone", botID: botID)
+            return AidenBotSessionModel(
+                botID: botID,
+                transport: transport,
+                owner: botOwner(of: key),
+                isOwnerLive: isOwnerLive,
+                cacheKey: key,
+                cache: AidenBotSessionCache(),
+                outboxStore: outboxStore,
+                isOwnerRetained: isOwnerRetained,
+                draftStore: drafts,
+                speech: speech
+            )
+        }
 
-        connection.markRevokedWithPurgePending()
+        /// The draft a new visit to this chat would open with.
+        private func savedDraft(on instanceId: String = "studio", in drafts: AidenChatDraftStore) async -> String {
+            let model = draftModel(on: instanceId, drafts: drafts)
+            await model.load()
+            model.release()
+            return model.draft
+        }
 
-        let controls = model.composerControls(connection: connection, hasContent: true)
-        XCTAssertFalse(controls.micIsEnabled, "Dictating into a Bot that can't take the message")
-        XCTAssertTrue(controls.fieldIsDisabled)
-    }
+        private func composer(for model: AidenBotSessionModel, voice: (any AidenComposerVoiceCapture)? = nil)
+            -> AidenComposerSession
+        {
+            AidenComposerSession(draftOwner: model, voice: voice ?? AidenComposerFakeVoice())
+        }
 
-    func testAMachineWaitingToPairAgainCannotTakeDictation() throws {
-        let (coordinator, _) = demoCoordinator()
-        let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
-        let model = try demoModel(coordinator)
+        // MARK: The draft
 
-        connection.adopt(connectionState: .needsPairing)
+        func testABotDraftSurvivesLeavingAndComingBack() async throws {
+            let drafts = temporaryDrafts()
+            let first = draftModel(drafts: drafts)
+            await first.load()
+            composer(for: first).text = "Ask about the invoice"
 
-        let controls = model.composerControls(connection: connection, hasContent: true)
-        XCTAssertFalse(controls.micIsEnabled)
-        XCTAssertTrue(controls.fieldIsDisabled)
-    }
+            first.release()
+            await first.waitForDraftPersistence()
 
-    func testAPhoneWithoutBotWriteCannotDictateIntoABot() throws {
-        var installation = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
-        installation.deviceCapabilities.removeAll { $0 == .botWrite }
-        let (coordinator, _) = demoCoordinator(installation)
-        let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
-        let model = try demoModel(coordinator)
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "Ask about the invoice")
+        }
 
-        let controls = model.composerControls(connection: connection, hasContent: true)
+        func testABotDraftLeftInOneBreathStillSaves() async throws {
+            let drafts = temporaryDrafts()
+            var model: AidenBotSessionModel? = draftModel(drafts: drafts)
+            await model?.load()
+            model?.draft = "Typed as the back button went down"
 
-        XCTAssertFalse(controls.micIsEnabled)
-        XCTAssertTrue(controls.fieldIsDisabled)
-    }
+            // The screen owns its model, so leaving lets go of it mid-delay.
+            model?.release()
+            model = nil
+            try await Task.sleep(for: .milliseconds(400))
 
-    func testAnOfflineBotTakesDictationOnThisPhoneButNotThroughItsMachine() throws {
-        let (coordinator, _) = demoCoordinator()
-        let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
-        connection.adopt(connectionState: .offline(message: "Not reachable"))
-        let model = try demoModel(coordinator)
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "Typed as the back button went down")
+        }
 
-        XCTAssertTrue(
-            model.composerControls(connection: connection, hasContent: false, voiceMode: .onDevice).micIsEnabled,
-            "The outbox takes the message, so the words can be spoken"
-        )
-        XCTAssertFalse(
-            model.composerControls(connection: connection, hasContent: false, voiceMode: .pairedMac).micIsEnabled,
-            "What was said would have nowhere to go, and the recording would be lost"
-        )
-    }
+        func testABotDraftOnOneMachineDoesNotShowOnAnother() async throws {
+            let drafts = temporaryDrafts()
+            let studio = draftModel(on: "studio", drafts: drafts)
+            await studio.load()
+            studio.draft = "For the studio only"
+            await studio.waitForDraftPersistence()
 
-    func testAMicFollowsTheChatWhileABotWorks() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
-        let transport = FakeBotSessionTransport()
-        transport.queueSession(.success(try session(seq: 1, state: .running, entries: [])))
-        let model = try demoModel(coordinator, transport: transport)
-        model.activitySupported = true
-        await model.load()
+            let laptop = draftModel(on: "laptop", drafts: drafts)
+            await laptop.load()
+            XCTAssertEqual(laptop.draft, "", "The same Bot id on another machine is another Bot")
 
-        let controls = model.composerControls(connection: connection, hasContent: false)
+            laptop.draft = "For the laptop only"
+            await laptop.waitForDraftPersistence()
+            let studioDraft = await savedDraft(on: "studio", in: drafts)
+            let laptopDraft = await savedDraft(on: "laptop", in: drafts)
+            XCTAssertEqual(studioDraft, "For the studio only")
+            XCTAssertEqual(laptopDraft, "For the laptop only")
+        }
 
-        XCTAssertTrue(model.isRunning)
-        XCTAssertFalse(controls.micIsEnabled, "Dictation is off while a reply runs, as in a chat")
-        XCTAssertFalse(controls.offersMic, "The busy pill takes the mic's place")
-    }
+        func testABotDraftIsNotAChatDraftOfTheSameID() async throws {
+            let drafts = temporaryDrafts()
+            let chat = await drafts.beginSession(instanceId: "studio", chatId: botID)
+            _ = try await drafts.save("Words for a chat", session: chat)
 
-    func testAHeldBotComposerTakesNoDictation() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
-        let transport = FakeBotSessionTransport()
-        transport.queueSession(.success(try session(seq: 1, state: .paused, entries: [])))
-        let model = try demoModel(coordinator, transport: transport)
-        await model.load()
+            let saved = await savedDraft(in: drafts)
 
-        let controls = model.composerControls(connection: connection, hasContent: false)
+            XCTAssertEqual(saved, "")
+        }
 
-        XCTAssertTrue(controls.fieldIsDisabled)
-        XCTAssertFalse(controls.micIsEnabled, "The field takes nothing, so nor does the mic")
-    }
+        func testADraftKeepsSavingWhileTheMachineIsOffline() async throws {
+            let drafts = temporaryDrafts()
+            let model = draftModel(drafts: drafts, isOwnerLive: { false })
+            await model.load()
 
-    // MARK: The real screen
+            model.draft = "Written on the train"
+            await model.waitForDraftPersistence()
 
-    /// A started demo machine, and a screen on it with its model loaded.
-    private func showBot(
-        _ session: AidenComposerSession,
-        coordinator: AidenRemoteCoordinator,
-        tabs: Bool = false
-    ) async throws -> (AidenBotViewHost, UIWindow) {
-        await coordinator.start()
-        await AidenChatDraftStore.shared.purge(instanceId: "studio")
-        await AidenChatDraftStore.shared.purge(instanceId: "laptop")
-        addTeardownBlock {
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "Written on the train")
+        }
+
+        func testAForgottenMachineTakesNoNewDraft() async throws {
+            let drafts = temporaryDrafts()
+            var isRetained = true
+            let model = draftModel(drafts: drafts, isOwnerRetained: { isRetained })
+            await model.load()
+            model.draft = "Kept"
+            await model.waitForDraftPersistence()
+
+            isRetained = false
+            model.draft = "Written after the machine was forgotten"
+            await model.waitForDraftPersistence()
+
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "Kept")
+        }
+
+        func testAForgottenMachinesDraftDoesNotComeBackFromALateWrite() async throws {
+            let drafts = temporaryDrafts()
+            let model = draftModel(drafts: drafts)
+            await model.load()
+            model.draft = "On its way to disk"
+
+            await drafts.purge(instanceId: "studio")
+            await model.waitForDraftPersistence()
+
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "")
+        }
+
+        func testWordsTypedBeforeTheSavedDraftArrivesWin() async throws {
+            let drafts = temporaryDrafts()
+            let first = draftModel(drafts: drafts)
+            await first.load()
+            first.draft = "The old draft"
+            await first.waitForDraftPersistence()
+
+            let second = draftModel(drafts: drafts)
+            second.draft = "New words"
+            await second.load()
+            await second.waitForDraftPersistence()
+
+            XCTAssertEqual(second.draft, "New words")
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "New words", "Typed before the store opened, and still saved")
+        }
+
+        func testSendingClearsTheSavedDraft() async throws {
+            let drafts = temporaryDrafts()
+            let transport = FakeBotSessionTransport()
+            transport.queueSession(.success(try session(seq: 1, entries: [])))
+            let model = draftModel(drafts: drafts, transport: transport)
+            await model.load()
+            let composer = composer(for: model)
+            composer.text = "Send this once"
+            await model.waitForDraftPersistence()
+
+            composer.text = ""
+            let taken = await model.send("Send this once")
+            await model.waitForDraftPersistence()
+
+            XCTAssertTrue(taken)
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "")
+        }
+
+        func testASendDuringTheDraftReadLeavesTheOldWordsOut() async throws {
+            let drafts = temporaryDrafts()
+            let first = draftModel(drafts: drafts)
+            await first.load()
+            composer(for: first).text = "Sent while the disk was read"
+            await first.waitForDraftPersistence()
+            first.release()
+
+            var model: AidenBotSessionModel?
+            var checks = 0
+            var sent = false
+            model = draftModel(
+                drafts: drafts,
+                isOwnerRetained: {
+                    checks += 1
+                    // The second check comes straight after the read: typed, sent, cleared.
+                    if checks == 2, let model {
+                        model.draft = "Sent while the disk was read"
+                        model.draft = ""
+                        sent = true
+                    }
+                    return true
+                })
+            await model?.load()
+            await model?.waitForDraftPersistence()
+
+            XCTAssertTrue(sent)
+            XCTAssertEqual(model?.draft, "")
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "")
+        }
+
+        func testLosingAccessDropsTheOutboxButNotTheWordsBeingWritten() async throws {
+            let drafts = temporaryDrafts()
+            let root = FileManager.default.temporaryDirectory
+                .appending(path: "bot-outbox-\(UUID().uuidString)", directoryHint: .isDirectory)
+            addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+            let transport = FakeBotSessionTransport()
+            // No snapshot queued at first: the machine doesn't answer, so the message waits.
+            let model = draftModel(drafts: drafts, transport: transport, outboxStore: AidenBotOutboxStore(root: root))
+            await model.load()
+            let taken = await model.send("Waits for the machine")
+            XCTAssertTrue(taken)
+            XCTAssertEqual(model.outgoing.map(\.text), ["Waits for the machine"])
+            model.draft = "Not sent, not lost"
+            transport.queueSession(
+                .failure(try serverError(status: 401, code: "credential_revoked", message: "Pair again.")))
+
+            await model.load()
+            await model.waitForDraftPersistence()
+
+            XCTAssertEqual(model.outgoing, [], "The outbox goes with the access")
+            XCTAssertEqual(model.draft, "Not sent, not lost")
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "Not sent, not lost")
+        }
+
+        // MARK: The outbox
+
+        func testOfflineBotOutboxStillAcceptsAMessage() async throws {
+            let drafts = temporaryDrafts()
+            let root = FileManager.default.temporaryDirectory
+                .appending(path: "bot-outbox-\(UUID().uuidString)", directoryHint: .isDirectory)
+            addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+            let transport = FakeBotSessionTransport()
+            // No snapshot queued: the machine doesn't answer.
+            let model = draftModel(drafts: drafts, transport: transport, outboxStore: AidenBotOutboxStore(root: root))
+            await model.load()
+            let composer = composer(for: model)
+            composer.text = "Waits for the machine"
+            await model.waitForDraftPersistence()
+
+            let words = composer.text
+            composer.text = ""
+            let taken = await model.send(words)
+            await model.waitForDraftPersistence()
+
+            XCTAssertTrue(taken)
+            XCTAssertEqual(model.outgoing.map(\.text), ["Waits for the machine"])
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "", "The words are in the outbox, so the draft mustn't offer them too")
+
+            transport.queueSession(.success(try session(seq: 1, entries: [])))
+            await model.load()
+            XCTAssertEqual(transport.sendTexts, ["Waits for the machine"])
+        }
+
+        // MARK: Voice
+
+        func testVoiceInputFillsTheBotComposer() async throws {
+            let drafts = temporaryDrafts()
+            let model = draftModel(drafts: drafts, speech: FakeMachineSpeech(transcript: " and book the table"))
+            await model.load()
+            let voice = FakeMachineDictation()
+            let composer = composer(for: model, voice: voice)
+            composer.text = "Call Sam"
+
+            await composer.toggleVoice()
+            await model.waitForDraftPersistence()
+
+            XCTAssertNil(voice.failure)
+            XCTAssertEqual(composer.text, "Call Sam and book the table")
+            let saved = await savedDraft(in: drafts)
+            XCTAssertEqual(saved, "Call Sam and book the table", "Spoken words are saved like typed ones")
+        }
+
+        func testATranscriptOfAMachineThatWentAwayIsDropped() async throws {
+            var isLive = true
+            let speech = FakeMachineSpeech(transcript: "Too late")
+            speech.gate.hold()
+            let model = draftModel(drafts: temporaryDrafts(), isOwnerLive: { isLive }, speech: speech)
+            let voice = FakeMachineDictation()
+            let composer = composer(for: model, voice: voice)
+
+            let dictation = Task { await composer.toggleVoice() }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !speech.gate.isHolding, ContinuousClock.now < deadline { await Task.yield() }
+            isLive = false
+            speech.gate.release()
+            await dictation.value
+
+            XCTAssertTrue(voice.failure is CancellationError)
+            XCTAssertEqual(composer.text, "")
+        }
+
+        func testATranscriptArrivingAfterLeavingIsDropped() async throws {
+            let speech = FakeMachineSpeech(transcript: "Too late")
+            speech.gate.hold()
+            let model = draftModel(drafts: temporaryDrafts(), speech: speech)
+            let voice = FakeMachineDictation()
+            let composer = composer(for: model, voice: voice)
+
+            let dictation = Task { await composer.toggleVoice() }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !speech.gate.isHolding, ContinuousClock.now < deadline { await Task.yield() }
+            model.release()
+            speech.gate.release()
+            await dictation.value
+
+            XCTAssertTrue(voice.failure is CancellationError)
+            XCTAssertEqual(composer.text, "")
+        }
+
+        // MARK: Who may dictate
+
+        private func demoCoordinator(_ installation: AidenInstallation? = nil) -> (
+            AidenRemoteCoordinator, AidenDemoResponder
+        ) {
+            let responder = AidenDemoResponder()
+            if let installation {
+                return (AidenDemoHosts.coordinator(installations: [installation], responder: responder), responder)
+            }
+            return (AidenDemoHosts.coordinator(.four, responder: responder), responder)
+        }
+
+        private func demoModel(
+            _ coordinator: AidenRemoteCoordinator,
+            transport: FakeBotSessionTransport = FakeBotSessionTransport()
+        ) throws -> AidenBotSessionModel {
+            AidenBotSessionModel(
+                botID: botID,
+                transport: transport,
+                owner: try coordinator.ownerContext(for: "studio"),
+                outboxStore: nil,
+                draftStore: nil
+            )
+        }
+
+        func testABotComposerOffersTheMicButNoModelChip() {
+            let config = AidenComposerConfig.bot()
+
+            XCTAssertTrue(config.showsMic)
+            XCTAssertFalse(config.showsModelChip)
+        }
+
+        func testARevokedMachineCannotDictateIntoABot() throws {
+            let (coordinator, _) = demoCoordinator()
+            let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+            let model = try demoModel(coordinator)
+            XCTAssertTrue(model.composerControls(connection: connection, hasContent: false).micIsEnabled)
+
+            connection.markRevokedWithPurgePending()
+
+            let controls = model.composerControls(connection: connection, hasContent: true)
+            XCTAssertFalse(controls.micIsEnabled, "Dictating into a Bot that can't take the message")
+            XCTAssertTrue(controls.fieldIsDisabled)
+        }
+
+        func testAMachineWaitingToPairAgainCannotTakeDictation() throws {
+            let (coordinator, _) = demoCoordinator()
+            let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+            let model = try demoModel(coordinator)
+
+            connection.adopt(connectionState: .needsPairing)
+
+            let controls = model.composerControls(connection: connection, hasContent: true)
+            XCTAssertFalse(controls.micIsEnabled)
+            XCTAssertTrue(controls.fieldIsDisabled)
+        }
+
+        func testAPhoneWithoutBotWriteCannotDictateIntoABot() throws {
+            var installation = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+            installation.deviceCapabilities.removeAll { $0 == .botWrite }
+            let (coordinator, _) = demoCoordinator(installation)
+            let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+            let model = try demoModel(coordinator)
+
+            let controls = model.composerControls(connection: connection, hasContent: true)
+
+            XCTAssertFalse(controls.micIsEnabled)
+            XCTAssertTrue(controls.fieldIsDisabled)
+        }
+
+        func testAnOfflineBotTakesDictationOnThisPhoneButNotThroughItsMachine() throws {
+            let (coordinator, _) = demoCoordinator()
+            let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+            connection.adopt(connectionState: .offline(message: "Not reachable"))
+            let model = try demoModel(coordinator)
+
+            XCTAssertTrue(
+                model.composerControls(connection: connection, hasContent: false, voiceMode: .onDevice).micIsEnabled,
+                "The outbox takes the message, so the words can be spoken"
+            )
+            XCTAssertFalse(
+                model.composerControls(connection: connection, hasContent: false, voiceMode: .pairedMac).micIsEnabled,
+                "What was said would have nowhere to go, and the recording would be lost"
+            )
+        }
+
+        func testAMicFollowsTheChatWhileABotWorks() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+            let transport = FakeBotSessionTransport()
+            transport.queueSession(.success(try session(seq: 1, state: .running, entries: [])))
+            let model = try demoModel(coordinator, transport: transport)
+            model.activitySupported = true
+            await model.load()
+
+            let controls = model.composerControls(connection: connection, hasContent: false)
+
+            XCTAssertTrue(model.isRunning)
+            XCTAssertFalse(controls.micIsEnabled, "Dictation is off while a reply runs, as in a chat")
+            XCTAssertFalse(controls.offersMic, "The busy pill takes the mic's place")
+        }
+
+        func testAHeldBotComposerTakesNoDictation() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let connection = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+            let transport = FakeBotSessionTransport()
+            transport.queueSession(.success(try session(seq: 1, state: .paused, entries: [])))
+            let model = try demoModel(coordinator, transport: transport)
+            await model.load()
+
+            let controls = model.composerControls(connection: connection, hasContent: false)
+
+            XCTAssertTrue(controls.fieldIsDisabled)
+            XCTAssertFalse(controls.micIsEnabled, "The field takes nothing, so nor does the mic")
+        }
+
+        // MARK: The real screen
+
+        /// A started demo machine, and a screen on it with its model loaded.
+        private func showBot(
+            _ session: AidenComposerSession,
+            coordinator: AidenRemoteCoordinator,
+            tabs: Bool = false
+        ) async throws -> (AidenBotViewHost, UIWindow) {
+            await coordinator.start()
             await AidenChatDraftStore.shared.purge(instanceId: "studio")
             await AidenChatDraftStore.shared.purge(instanceId: "laptop")
+            addTeardownBlock {
+                await AidenChatDraftStore.shared.purge(instanceId: "studio")
+                await AidenChatDraftStore.shared.purge(instanceId: "laptop")
+            }
+            Self.setAccessibilityAutomation(true)
+            addTeardownBlock { await MainActor.run { Self.setAccessibilityAutomation(false) } }
+            let host = AidenBotViewHost(session: session)
+            let window: UIWindow
+            if tabs {
+                window = try await show(AidenBotTabHostView(host: host, coordinator: coordinator, botID: Self.demoBot))
+            } else {
+                window = try await show(AidenBotViewHostView(host: host, coordinator: coordinator, botID: Self.demoBot))
+            }
+            // Read the screen only once this settles: the accessibility tree is built
+            // on first use, and doesn't follow what changes after it.
+            await assertSettles({ self.model(of: session)?.hasLoaded == true }, "The Bot never loaded", timeout: 15)
+            await settle()
+            return (host, window)
         }
-        Self.setAccessibilityAutomation(true)
-        addTeardownBlock { await MainActor.run { Self.setAccessibilityAutomation(false) } }
-        let host = AidenBotViewHost(session: session)
-        let window: UIWindow
-        if tabs {
-            window = try await show(AidenBotTabHostView(host: host, coordinator: coordinator, botID: Self.demoBot))
-        } else {
-            window = try await show(AidenBotViewHostView(host: host, coordinator: coordinator, botID: Self.demoBot))
+
+        private func model(of session: AidenComposerSession) -> AidenBotSessionModel? {
+            session.draftOwner as? AidenBotSessionModel
         }
-        // Read the screen only once this settles: the accessibility tree is built
-        // on first use, and doesn't follow what changes after it.
-        await assertSettles({ self.model(of: session)?.hasLoaded == true }, "The Bot never loaded", timeout: 15)
-        await settle()
-        return (host, window)
-    }
 
-    private func model(of session: AidenComposerSession) -> AidenBotSessionModel? {
-        session.draftOwner as? AidenBotSessionModel
-    }
-
-    func testTheBotScreenSavesAndBringsBackItsDraft() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (host, window) = try await showBot(session, coordinator: coordinator)
-        session.text = "Finish this later"
-        await model(of: session)?.waitForDraftPersistence()
-        host.showsBot = false
-        await settle()
-        close(window)
-
-        let returned = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let again = try await show(AidenBotViewHostView(
-            host: AidenBotViewHost(session: returned), coordinator: coordinator, botID: Self.demoBot
-        ))
-        defer { close(again) }
-
-        await assertSettles({ returned.text == "Finish this later" }, timeout: 15)
-    }
-
-    /// The screen of a Bot route the shell keeps, on a machine that's started.
-    private func botFoldScreen(
-        _ coordinator: AidenRemoteCoordinator,
-        isOpen: @escaping @MainActor () -> Bool,
-        session: AidenComposerSession? = nil
-    ) async throws -> AidenChatScreens.BotScreen {
-        await coordinator.start()
-        await AidenChatDraftStore.shared.purge(instanceId: "studio")
-        addTeardownBlock { await AidenChatDraftStore.shared.purge(instanceId: "studio") }
-        let studio = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
-        let id = AidenHostObjectID(instanceId: "studio", deviceId: studio.installation.deviceId, objectId: Self.demoBot)
-        return AidenChatScreens.BotScreen(
-            route: AidenBotRouteModel(id: id),
-            chat: AidenChatScreen(isOpen: isOpen),
-            session: AidenBotSessionScreenParts(composerSession: session ?? AidenComposerSession())
-        )
-    }
-
-    /// Opening or closing an iPhone Duo builds a Bot's durable chat again. The
-    /// new screen takes over the conversation the old one had: its feed keeps
-    /// running, so the machine isn't asked for the session again, and the
-    /// draft, the staged photo and a recording under way all stay. Leaving
-    /// the chat for real still ends the feed and the recording.
-    func testAFoldKeepsADurableBotChatGoing() async throws {
-        var studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
-        studio.serverFeatures.append(AidenBotHostFeature.attachments)
-        let (coordinator, responder) = demoCoordinator(studio)
-        let staged = try JSONSerialization.data(withJSONObject: [
-            "id": "att_" + String(repeating: "b", count: 43), "name": "receipt.png", "mimeType": "image/png",
-            "kind": "image", "size": 4, "expiresAt": "2099-01-01T00:00:00.000Z",
-        ])
-        responder.reply(instanceId: "studio", method: "POST", path: "/bots/\(Self.demoBot)/attachments", status: 201, json: staged)
-        let voice = AidenComposerFakeVoice()
-        let session = AidenComposerSession(voice: voice)
-        var open = true
-        let screen = try await botFoldScreen(coordinator, isOpen: { open }, session: session)
-        let host = AidenBotFoldHost()
-        let window = try await show(AidenBotFoldHostView(host: host, coordinator: coordinator, screen: screen))
-        defer { close(window) }
-        await assertSettles({ self.model(of: session)?.hasLoaded == true }, "The Bot never loaded", timeout: 15)
-        let model = try XCTUnwrap(model(of: session))
-        session.text = "Plan my week"
-        let failures = await model.attach([{ .image(name: "receipt.png", mimeType: "image/png", data: Data([0x89, 0x50, 0x4e, 0x47])) }])
-        XCTAssertEqual(failures, 0)
-        await session.toggleVoice()
-        XCTAssertTrue(voice.isListening)
-        func sessionLoads() -> Int {
-            responder.requests(instanceId: "studio").filter { $0 == "GET /bots/\(Self.demoBot)/session" }.count
-        }
-        let loads = sessionLoads()
-
-        screen.chat.rebuilding()
-        host.besideList = true
-        await assertSettles({ screen.chat.isShowing && !screen.chat.isRebuilding }, "The new screen never appeared")
-        await settle()
-
-        XCTAssertTrue(self.model(of: session) === model, "A new conversation took over the composer")
-        XCTAssertEqual(sessionLoads(), loads, "The rebuilt screen asked for the session again")
-        XCTAssertEqual(session.text, "Plan my week")
-        XCTAssertEqual(model.pendingAttachments.map(\.name), ["receipt.png"])
-        XCTAssertTrue(voice.isListening, "The fold ended the recording")
-        XCTAssertEqual(voice.discards, 0)
-        XCTAssertTrue(screen.session.model === model, "The fold ended the feed")
-
-        open = false
-        host.showsBot = false
-        await assertSettles({ !voice.isListening }, "Leaving the chat left the recording running")
-        XCTAssertEqual(voice.discards, 1)
-        XCTAssertNil(screen.session.model, "Leaving the chat left its feed running")
-    }
-
-    /// A Bot on a machine from before durable sessions opens its newest chat.
-    /// Opening or closing an iPhone Duo builds that chat's screen again, on
-    /// the parts it had: the same chat, draft and staged attachment, and the
-    /// Bot isn't looked up again from scratch.
-    func testAFoldKeepsALegacyBotChatsScreen() async throws {
-        var older = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
-        older.serverFeatures.removeAll { $0 == "bot-durable-session-v1" }
-        let (coordinator, responder) = demoCoordinator(older)
-        let chat = try JSONSerialization.data(withJSONObject: [
-            "id": "chat_bot_scout", "workspaceId": "workspace_app", "botId": Self.demoBot, "title": "Scout",
-            "createdAt": "2026-11-05T09:00:00.000Z", "updatedAt": "2026-11-05T09:00:01.000Z", "revision": "r1",
-            "messages": [[
-                "id": "m1", "role": "assistant", "text": "Flagged the flaky upload test again this week",
-                "createdAt": "2026-11-05T09:00:00.000Z",
-            ]],
-        ])
-        responder.reply(instanceId: "studio", path: "/chats/chat_bot_scout", status: 200, json: chat)
-        let screen = try await botFoldScreen(coordinator, isOpen: { true })
-        let host = AidenBotFoldHost()
-        let window = try await show(AidenBotFoldHostView(host: host, coordinator: coordinator, screen: screen))
-        defer { close(window) }
-        await assertSettles({ screen.chat.parts != nil && screen.chat.isShowing }, "The Bot's chat never opened", timeout: 15)
-        let parts = try XCTUnwrap(screen.chat.parts)
-        XCTAssertEqual(parts.model.chat.id, "chat_bot_scout")
-        parts.composerSession.text = "Ask about the upload test"
-        parts.model.pendingAttachments = [AidenDemoStagedAttachment.reference]
-        func conversationLookups() -> Int {
-            responder.requests(instanceId: "studio").filter { $0 == "GET /bot-conversations" }.count
-        }
-        let lookups = conversationLookups()
-
-        screen.chat.rebuilding()
-        host.besideList = true
-        await assertSettles({ screen.chat.isShowing && !screen.chat.isRebuilding }, "The new screen never appeared")
-        await settle()
-
-        XCTAssertTrue(screen.chat.parts === parts, "The rebuilt chat made new parts")
-        XCTAssertEqual(conversationLookups(), lookups, "The rebuilt route looked the Bot's chat up again")
-        XCTAssertEqual(parts.composerSession.text, "Ask about the upload test")
-        XCTAssertTrue(parts.composerSession.holdsAttachments)
-        guard case .chat(let shown, _) = screen.route.state else { return XCTFail("\(screen.route.state)") }
-        XCTAssertEqual(shown.id, "chat_bot_scout")
-    }
-
-    /// A feed ends by itself once its machine's pairing is gone, and its
-    /// conversation is released. A rebuilt screen then finds nothing running
-    /// to take over, so it opens a new conversation and feed of its own.
-    func testABotChatWhoseFeedEndedOpensAFreshOneOnTheNextBuild() async throws {
-        var live = true
-        let parts = AidenBotSessionScreenParts()
-        let ended = draftModel(drafts: temporaryDrafts(), isOwnerLive: { live })
-        let feed = parts.run(ended, for: "studio|0")
-        XCTAssertTrue(parts.runningModel(for: "studio|0") === ended)
-
-        live = false
-        await feed.value
-
-        XCTAssertNil(parts.runningModel(for: "studio|0"), "A rebuilt screen would take over a released conversation")
-        XCTAssertNil(parts.model)
-        let fresh = draftModel(drafts: temporaryDrafts())
-        let next = parts.run(fresh, for: "studio|0")
-        defer { parts.stop() }
-        XCTAssertTrue(parts.runningModel(for: "studio|0") === fresh)
-        XCTAssertNotNil(next)
-    }
-
-    /// A feed another start replaced finishes after the new one opened. It
-    /// leaves the new feed's conversation running.
-    func testAReplacedBotFeedFinishingLateLeavesTheNewFeedRunning() async throws {
-        let parts = AidenBotSessionScreenParts()
-        let first = parts.run(draftModel(drafts: temporaryDrafts()), for: "studio|0")
-        let second = draftModel(drafts: temporaryDrafts())
-        parts.run(second, for: "studio|1")
-        defer { parts.stop() }
-
-        await first.value
-
-        XCTAssertTrue(parts.runningModel(for: "studio|1") === second)
-    }
-
-    /// A machine that revokes this phone while its Bot chat is open keeps its
-    /// data until the chat goes, as a chat's machine does: the words being
-    /// written aren't purged from under the person.
-    func testARevokedMachineWaitsForItsOpenBotChatToGo() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (host, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-        let studio = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
-        let json = Data("""
-        {"error":{"code":"credential_revoked","message":"Pair this device again.",
-        "requestId":"request-revoked","retryable":false}}
-        """.utf8)
-        let body = try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: json).error
-
-        let handled = await coordinator.handleCredentialRevocation(
-            AidenRemoteClientError.server(statusCode: 401, body: body),
-            context: try coordinator.ownerContext(for: "studio")
-        )
-        await settle()
-
-        XCTAssertTrue(handled)
-        XCTAssertTrue(studio.isPurgePending, "The open Bot chat holds the purge")
-        XCTAssertNotNil(coordinator.hosts.connection(for: "studio"))
-
-        host.showsBot = false
-        await assertSettles({ coordinator.hosts.connection(for: "studio") == nil }, "Leaving the chat ends the wait", timeout: 15)
-    }
-
-    /// Main's revision 59 pages (Watches, Open work, Routine models, Bot peers)
-    /// open from a Bot's profile. On a Bot whose machine isn't the default they
-    /// read that machine, never the selected one, which here can't serve them.
-    func testBotContinuityPagesReadTheBotsOwnMachine() async throws {
-        let studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
-        var laptop = AidenDemoHosts.installation(instanceId: "laptop", name: "Laptop")
-        let continuity: [AidenRemoteCapability] = [.botWatches, .botOpenWork, .botRoutineModels, .botPeers]
-        laptop.deviceCapabilities += continuity
-        laptop.serverCapabilities? += continuity
-        let responder = AidenDemoResponder()
-        let coordinator = AidenDemoHosts.coordinator(installations: [studio, laptop], responder: responder)
-        await coordinator.start()
-        await coordinator.hosts.connection(for: "laptop")?.connect(over: .probe)
-        XCTAssertEqual(coordinator.installationStore.activeInstallationId, "studio")
-        let laptopServer = try XCTUnwrap(coordinator.botServer(on: "laptop"))
-        XCTAssertTrue(laptopServer.supportsBotWatches && laptopServer.supportsBotOpenWork)
-        XCTAssertTrue(laptopServer.supportsBotRoutineModels && laptopServer.supportsBotPeers)
-        XCTAssertFalse(coordinator.botServer(on: nil)?.supportsBotWatches == true, "the default machine can't serve them")
-
-        let bot = "bot_far"
-        let pages: [(String, AnyView)] = [
-            ("GET /bots/\(bot)/watches", AnyView(AidenBotWatchesView(coordinator: coordinator, machine: "laptop", botID: bot))),
-            ("GET /bots/\(bot)/open-work", AnyView(AidenBotOpenWorkView(coordinator: coordinator, machine: "laptop", botID: bot))),
-            ("GET /bots/\(bot)/routine-models", AnyView(AidenBotRoutineModelDirectoryView(coordinator: coordinator, machine: "laptop", botID: bot))),
-            ("GET /bots/\(bot)/peers", AnyView(AidenBotPeersView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Far"))),
-        ]
-        for (request, page) in pages {
-            // A hosted window has no scene of its own; Bot peers loads only while active.
-            let window = try await show(NavigationStack { page }.environment(\.scenePhase, .active))
-            await assertSettles(
-                { responder.requests(instanceId: "laptop").contains { $0.hasPrefix(request) } },
-                "\(request) never reached the Bot's machine"
-            )
+        func testTheBotScreenSavesAndBringsBackItsDraft() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (host, window) = try await showBot(session, coordinator: coordinator)
+            session.text = "Finish this later"
+            await model(of: session)?.waitForDraftPersistence()
+            host.showsBot = false
+            await settle()
             close(window)
+
+            let returned = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let again = try await show(
+                AidenBotViewHostView(
+                    host: AidenBotViewHost(session: returned), coordinator: coordinator, botID: Self.demoBot
+                ))
+            defer { close(again) }
+
+            await assertSettles({ returned.text == "Finish this later" }, timeout: 15)
         }
-        XCTAssertFalse(
-            responder.requests(instanceId: "studio").contains { $0.contains("/bots/\(bot)/") },
-            "a page read the default machine"
-        )
-    }
 
-    func testTheBotScreenShowsAWorkingMic() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let voice = AidenComposerFakeVoice()
-        let session = AidenComposerSession(voice: voice)
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-
-        _ = try XCTUnwrap(element("Start voice input", in: window)).accessibilityActivate()
-        await assertSettles({ session.isRecording })
-        voice.speak("Spoken into a Bot")
-
-        XCTAssertEqual(session.text, "Spoken into a Bot")
-    }
-
-    func testAPhoneWithoutBotWriteSeesAMicThatDoesNothing() async throws {
-        var installation = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
-        installation.deviceCapabilities.removeAll { $0 == .botWrite }
-        let (coordinator, _) = demoCoordinator(installation)
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-
-        let mic = try XCTUnwrap(element("Start voice input", in: window))
-        XCTAssertTrue(mic.accessibilityTraits.contains(.notEnabled))
-        _ = mic.accessibilityActivate()
-        await settle()
-        XCTAssertFalse(session.isRecording)
-    }
-
-    func testTheBotScreenAsksItsOwnMachineForSpeech() async throws {
-        let (coordinator, responder) = demoCoordinator()
-        responder.reply(instanceId: "studio", path: "/speech", status: 200, json: Data(
-            #"{"engine":{"ready":true,"error":null},"selectedModelId":"parakeet-v3","models":[{"id":"parakeet-v3","name":"Parakeet","description":"Local speech","sizeLabel":"620 MB","languagesLabel":"25 languages","recommended":true,"installed":true}],"input":{"encoding":"pcm_s16le","sampleRate":16000,"channels":1,"maximumSeconds":60,"partialResults":false}}"#.utf8
-        ))
-        responder.reply(instanceId: "studio", method: "POST", path: "/speech/transcriptions", status: 200, json: Data(
-            #"{"text":"Heard by the studio","modelId":"parakeet-v3"}"#.utf8
-        ))
-        let voice = FakeMachineDictation()
-        let session = AidenComposerSession(voice: voice)
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-
-        await session.toggleVoice()
-
-        XCTAssertNil(voice.failure)
-        XCTAssertEqual(session.text, "Heard by the studio")
-    }
-
-    func testARevokedMachinesBotScreenShowsAMicThatDoesNothing() async throws {
-        // One machine, so nothing moves the selection off the one that's revoked.
-        let (coordinator, _) = demoCoordinator(AidenDemoHosts.installation(instanceId: "studio", name: "Studio"))
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-
-        try XCTUnwrap(coordinator.hosts.connection(for: "studio")).markRevokedWithPurgePending()
-        await settle()
-
-        let mic = try XCTUnwrap(element("Start voice input", in: window))
-        XCTAssertTrue(mic.accessibilityTraits.contains(.notEnabled))
-        _ = mic.accessibilityActivate()
-        await settle()
-        XCTAssertFalse(session.isRecording)
-    }
-
-    func testTheBusyPillEndsDictationBeforeItsWordsGo() async throws {
-        let (coordinator, responder) = demoCoordinator()
-        responder.reply(instanceId: "studio", path: "/bots/\(Self.demoBot)/session", status: 200, json: Data("""
-        {"botId":"\(Self.demoBot)","epoch":"epoch_demo_02","seq":9,"state":"running","interrupted":false,"entries":[],"hasOlder":false,"approval":null,"question":null}
-        """.utf8))
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-        let model = try XCTUnwrap(model(of: session))
-        model.activitySupported = true
-        session.text = "Steer it this way"
-        await session.toggleVoice()
-        await settle()
-
-        _ = try XCTUnwrap(element("Queue message", in: window)).accessibilityActivate()
-
-        await assertSettles({ !session.isRecording }, "A late transcript would land in the emptied draft")
-        XCTAssertEqual(session.text, "")
-    }
-
-    func testLeavingABotStopsVoiceAndDropsPreparation() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let owner = AidenComposerFakeAttachments()
-        owner.isPreparingAttachments = true
-        let session = AidenComposerSession(attachmentOwner: owner, voice: AidenComposerFakeVoice())
-        let (host, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-        await session.toggleVoice()
-        session.attachmentOwner = owner
-        XCTAssertTrue(session.isRecording)
-
-        host.showsBot = false
-
-        await assertSettles({ !session.isRecording }, "A hot mic must not outlive the Bot")
-        XCTAssertEqual(owner.cancellations, 1)
-    }
-
-    func testBackgroundingStopsVoiceOnABot() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (host, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-        await session.toggleVoice()
-
-        host.scenePhase = .inactive
-        await settle()
-        XCTAssertTrue(session.isRecording, "A passing inactive state keeps the recording")
-
-        host.scenePhase = .background
-        await assertSettles({ !session.isRecording })
-    }
-
-    func testReadAloudTakesTheMicFromABot() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-        await session.toggleVoice()
-
-        NotificationCenter.default.post(name: .aidenStopDictationForReadAloud, object: nil)
-
-        await assertSettles({ !session.isRecording })
-    }
-
-    func testTheListeningBarStaysWhenAQuestionReplacesTheBotComposer() async throws {
-        let (coordinator, responder) = demoCoordinator()
-        responder.reply(instanceId: "studio", path: "/bots/\(Self.demoBot)/session", status: 200, json: Data("""
-        {"botId":"\(Self.demoBot)","epoch":"epoch_demo_02","seq":9,"state":"idle","interrupted":false,"entries":[],"hasOlder":false,"approval":null,
-         "question":{"waitId":"wait_1","toolCallId":"call_1","questions":[{"question":"Pick one","header":"Choice","multiSelect":false,"options":[{"label":"First","description":"The first one"},{"label":"Second","description":"The second one"}]}]}}
-        """.utf8))
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        await session.toggleVoice()
-
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-
-        XCTAssertNotNil(model(of: session)?.question)
-        XCTAssertNil(element("Send", in: window), "The question has the composer's place")
-        _ = try XCTUnwrap(element("Stop voice input", in: window)).accessibilityActivate()
-        await assertSettles({ !session.isRecording })
-    }
-
-    /// A Bot screen is for the Bot's own machine, so moving the default leaves
-    /// it, its draft and its dictation where they are.
-    func testMovingTheDefaultLeavesAnOpenBotOnItsMachine() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let voice = AidenComposerFakeVoice()
-        let session = AidenComposerSession(voice: voice)
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-        let studio = try XCTUnwrap(model(of: session))
-        session.text = "For the studio"
-        await studio.waitForDraftPersistence()
-        await session.toggleVoice()
-        XCTAssertTrue(session.isRecording)
-
-        await coordinator.switchInstallation(to: "laptop")
-        await settle()
-
-        XCTAssertTrue(model(of: session) === studio, "The screen moved to the new default")
-        XCTAssertEqual(session.text, "For the studio")
-        XCTAssertTrue(session.isRecording, "Moving the default stopped the Bot's own dictation")
-        await session.toggleVoice()
-        await studio.waitForDraftPersistence()
-        let laptop = await savedBotDraft(on: "laptop")
-        XCTAssertEqual(laptop, "", "The studio's words were saved under the laptop")
-    }
-
-    /// The studio's Bot waits on a step, and the machine refuses the answer.
-    private func waitOnAStep(in responder: AidenDemoResponder) -> String {
-        responder.reply(instanceId: "studio", path: "/bots/\(Self.demoBot)/session", status: 200, json: Data("""
-        {"botId":"\(Self.demoBot)","epoch":"epoch_demo_02","seq":9,"state":"idle","interrupted":false,"entries":[],"hasOlder":false,"approval":null,"question":null,
-         "handoff":{"waitId":"4f9c2d1e-7a3b-4c5d-9e8f-0a1b2c3d4e5f","kind":"action","action":"Approve the invoice"}}
-        """.utf8))
-        let answer = "/bots/\(Self.demoBot)/handoffs/4f9c2d1e-7a3b-4c5d-9e8f-0a1b2c3d4e5f/answer"
-        responder.reply(instanceId: "studio", method: "POST", path: answer, status: 500, json: Data("{}".utf8))
-        return answer
-    }
-
-    func testARefusedHandoffNoteComesBackToItsComposer() async throws {
-        let (coordinator, responder) = demoCoordinator()
-        _ = waitOnAStep(in: responder)
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        defer { close(window) }
-        session.text = "Approved, with a note"
-        await settle()
-
-        _ = try XCTUnwrap(element("Send and mark done", in: window)).accessibilityActivate()
-
-        await assertSettles({ self.model(of: session)?.errorMessage == AidenBotSessionCopy.handoffNotSent })
-        await assertSettles({ session.text == "Approved, with a note" })
-    }
-
-    /// Answers the studio's step, moves the default to the laptop while the
-    /// answer waits at the gate, then lets the machine refuse it.
-    private func refuseANoteAcrossASwitch(
-        _ session: AidenComposerSession,
-        coordinator: AidenRemoteCoordinator,
-        responder: AidenDemoResponder
-    ) async throws -> (studio: AidenBotSessionModel, window: UIWindow) {
-        let answer = waitOnAStep(in: responder)
-        let release = responder.hold(instanceId: "studio", path: answer)
-        let (_, window) = try await showBot(session, coordinator: coordinator)
-        let studio = try XCTUnwrap(model(of: session))
-        session.text = "Only for the studio"
-        await settle()
-
-        _ = try XCTUnwrap(element("Send and mark done", in: window)).accessibilityActivate()
-        await assertSettles({ responder.requests(instanceId: "studio").contains { $0.contains(answer) } }, "The answer never left")
-        await coordinator.switchInstallation(to: "laptop")
-        await settle()
-        XCTAssertTrue(model(of: session) === studio, "The screen moved to the new default")
-
-        release()
-        await assertSettles({ studio.errorMessage == AidenBotSessionCopy.handoffNotSent }, "The refusal never came")
-        await settle()
-        await studio.waitForDraftPersistence()
-        return (studio, window)
-    }
-
-    private func savedBotDraft(on instanceId: String) async -> String {
-        let drafts = AidenChatDraftStore.shared
-        let draft = await drafts.beginSession(instanceId: instanceId, chatId: AidenBotChatRoute.pathValue(botID: Self.demoBot))
-        return await drafts.load(session: draft) ?? ""
-    }
-
-    func testARefusedHandoffNoteComesBackWhileTheDefaultMoves() async throws {
-        let (coordinator, responder) = demoCoordinator()
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (_, window) = try await refuseANoteAcrossASwitch(session, coordinator: coordinator, responder: responder)
-        defer { close(window) }
-
-        await assertSettles({ session.text == "Only for the studio" }, "The note never came back to its composer")
-    }
-
-    func testARefusedHandoffNoteWaitsUnderItsOwnMachine() async throws {
-        let (coordinator, responder) = demoCoordinator()
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (_, window) = try await refuseANoteAcrossASwitch(session, coordinator: coordinator, responder: responder)
-        defer { close(window) }
-
-        let studio = await savedBotDraft(on: "studio")
-        let laptop = await savedBotDraft(on: "laptop")
-        XCTAssertEqual(studio, "Only for the studio", "The words were lost")
-        XCTAssertEqual(laptop, "")
-    }
-
-    func testComingBackToABotScreenKeepsWordsJustTyped() async throws {
-        let (coordinator, _) = demoCoordinator()
-        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
-        let (host, window) = try await showBot(session, coordinator: coordinator, tabs: true)
-        defer { close(window) }
-        let firstVisit = model(of: session)
-        session.text = "Still here"
-        await firstVisit?.waitForDraftPersistence()
-
-        host.selectedTab = 1
-        await settle()
-        host.selectedTab = 0
-
-        await assertSettles({ self.model(of: session) !== firstVisit }, "The screen kept its first model", timeout: 10)
-        await assertSettles({ session.text == "Still here" }, timeout: 10)
-    }
-
-    func testDeletingABotForgetsItsDraft() async throws {
-        let (coordinator, responder) = demoCoordinator()
-        await coordinator.start()
-        let chatId = AidenBotChatRoute.pathValue(botID: Self.demoBot)
-        let writing = await AidenChatDraftStore.shared.beginSession(instanceId: "studio", chatId: chatId)
-        _ = try await AidenChatDraftStore.shared.save("Words for a Bot that's going", session: writing)
-        addTeardownBlock { await AidenChatDraftStore.shared.purge(instanceId: "studio") }
-        // Already gone from the machine, which forgets it here the same way.
-        responder.reply(instanceId: "studio", path: "/bots/\(Self.demoBot)", status: 404, json: Data(
-            #"{"error":{"code":"not_found","message":"No such Bot.","requestId":"req_1","retryable":false}}"#.utf8
-        ))
-
-        try await AidenBotDeletion.deleteListed(botID: Self.demoBot, coordinator: coordinator, machine: nil)
-
-        let reading = await AidenChatDraftStore.shared.beginSession(instanceId: "studio", chatId: chatId)
-        let saved = await AidenChatDraftStore.shared.load(session: reading)
-        XCTAssertNil(saved)
-    }
-
-    // MARK: Hosting
-
-    private static func setAccessibilityAutomation(_ isEnabled: Bool) {
-        typealias Setter = @convention(c) (Int32) -> Void
-        guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
-            XCTFail("_AXSSetAutomationEnabled is missing, so the accessibility tree can't be read")
-            return
+        /// The screen of a Bot route the shell keeps, on a machine that's started.
+        private func botFoldScreen(
+            _ coordinator: AidenRemoteCoordinator,
+            isOpen: @escaping @MainActor () -> Bool,
+            session: AidenComposerSession? = nil
+        ) async throws -> AidenChatScreens.BotScreen {
+            await coordinator.start()
+            await AidenChatDraftStore.shared.purge(instanceId: "studio")
+            addTeardownBlock { await AidenChatDraftStore.shared.purge(instanceId: "studio") }
+            let studio = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+            let id = AidenHostObjectID(
+                instanceId: "studio", deviceId: studio.installation.deviceId, objectId: Self.demoBot)
+            return AidenChatScreens.BotScreen(
+                route: AidenBotRouteModel(id: id),
+                chat: AidenChatScreen(isOpen: isOpen),
+                session: AidenBotSessionScreenParts(composerSession: session ?? AidenComposerSession())
+            )
         }
-        unsafeBitCast(symbol, to: Setter.self)(isEnabled ? 1 : 0)
-    }
 
-    private func element(_ label: String, in window: UIWindow) -> NSObject? {
-        var found: NSObject?
-        func walk(_ object: NSObject) {
-            guard found == nil else { return }
-            if object.isAccessibilityElement {
-                if object.accessibilityLabel == label { found = object }
+        /// Opening or closing an iPhone Duo builds a Bot's durable chat again. The
+        /// new screen takes over the conversation the old one had: its feed keeps
+        /// running, so the machine isn't asked for the session again, and the
+        /// draft, the staged photo and a recording under way all stay. Leaving
+        /// the chat for real still ends the feed and the recording.
+        func testAFoldKeepsADurableBotChatGoing() async throws {
+            var studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+            studio.serverFeatures.append(AidenBotHostFeature.attachments)
+            let (coordinator, responder) = demoCoordinator(studio)
+            let staged = try JSONSerialization.data(withJSONObject: [
+                "id": "att_" + String(repeating: "b", count: 43), "name": "receipt.png", "mimeType": "image/png",
+                "kind": "image", "size": 4, "expiresAt": "2099-01-01T00:00:00.000Z",
+            ])
+            responder.reply(
+                instanceId: "studio", method: "POST", path: "/bots/\(Self.demoBot)/attachments", status: 201,
+                json: staged)
+            let voice = AidenComposerFakeVoice()
+            let session = AidenComposerSession(voice: voice)
+            var open = true
+            let screen = try await botFoldScreen(coordinator, isOpen: { open }, session: session)
+            let host = AidenBotFoldHost()
+            let window = try await show(AidenBotFoldHostView(host: host, coordinator: coordinator, screen: screen))
+            defer { close(window) }
+            await assertSettles({ self.model(of: session)?.hasLoaded == true }, "The Bot never loaded", timeout: 15)
+            let model = try XCTUnwrap(model(of: session))
+            session.text = "Plan my week"
+            let failures = await model.attach([
+                { .image(name: "receipt.png", mimeType: "image/png", data: Data([0x89, 0x50, 0x4e, 0x47])) }
+            ])
+            XCTAssertEqual(failures, 0)
+            await session.toggleVoice()
+            XCTAssertTrue(voice.isListening)
+            func sessionLoads() -> Int {
+                responder.requests(instanceId: "studio").filter { $0 == "GET /bots/\(Self.demoBot)/session" }.count
+            }
+            let loads = sessionLoads()
+
+            screen.chat.rebuilding()
+            host.besideList = true
+            await assertSettles({ screen.chat.isShowing && !screen.chat.isRebuilding }, "The new screen never appeared")
+            await settle()
+
+            XCTAssertTrue(self.model(of: session) === model, "A new conversation took over the composer")
+            XCTAssertEqual(sessionLoads(), loads, "The rebuilt screen asked for the session again")
+            XCTAssertEqual(session.text, "Plan my week")
+            XCTAssertEqual(model.pendingAttachments.map(\.name), ["receipt.png"])
+            XCTAssertTrue(voice.isListening, "The fold ended the recording")
+            XCTAssertEqual(voice.discards, 0)
+            XCTAssertTrue(screen.session.model === model, "The fold ended the feed")
+
+            open = false
+            host.showsBot = false
+            await assertSettles({ !voice.isListening }, "Leaving the chat left the recording running")
+            XCTAssertEqual(voice.discards, 1)
+            XCTAssertNil(screen.session.model, "Leaving the chat left its feed running")
+        }
+
+        /// A Bot on a machine from before durable sessions opens its newest chat.
+        /// Opening or closing an iPhone Duo builds that chat's screen again, on
+        /// the parts it had: the same chat, draft and staged attachment, and the
+        /// Bot isn't looked up again from scratch.
+        func testAFoldKeepsALegacyBotChatsScreen() async throws {
+            var older = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+            older.serverFeatures.removeAll { $0 == "bot-durable-session-v1" }
+            let (coordinator, responder) = demoCoordinator(older)
+            let chat = try JSONSerialization.data(withJSONObject: [
+                "id": "chat_bot_scout", "workspaceId": "workspace_app", "botId": Self.demoBot, "title": "Scout",
+                "createdAt": "2026-11-05T09:00:00.000Z", "updatedAt": "2026-11-05T09:00:01.000Z", "revision": "r1",
+                "messages": [
+                    [
+                        "id": "m1", "role": "assistant", "text": "Flagged the flaky upload test again this week",
+                        "createdAt": "2026-11-05T09:00:00.000Z",
+                    ]
+                ],
+            ])
+            responder.reply(instanceId: "studio", path: "/chats/chat_bot_scout", status: 200, json: chat)
+            let screen = try await botFoldScreen(coordinator, isOpen: { true })
+            let host = AidenBotFoldHost()
+            let window = try await show(AidenBotFoldHostView(host: host, coordinator: coordinator, screen: screen))
+            defer { close(window) }
+            await assertSettles(
+                { screen.chat.parts != nil && screen.chat.isShowing }, "The Bot's chat never opened", timeout: 15)
+            let parts = try XCTUnwrap(screen.chat.parts)
+            XCTAssertEqual(parts.model.chat.id, "chat_bot_scout")
+            parts.composerSession.text = "Ask about the upload test"
+            parts.model.pendingAttachments = [AidenDemoStagedAttachment.reference]
+            func conversationLookups() -> Int {
+                responder.requests(instanceId: "studio").filter { $0 == "GET /bot-conversations" }.count
+            }
+            let lookups = conversationLookups()
+
+            screen.chat.rebuilding()
+            host.besideList = true
+            await assertSettles({ screen.chat.isShowing && !screen.chat.isRebuilding }, "The new screen never appeared")
+            await settle()
+
+            XCTAssertTrue(screen.chat.parts === parts, "The rebuilt chat made new parts")
+            XCTAssertEqual(conversationLookups(), lookups, "The rebuilt route looked the Bot's chat up again")
+            XCTAssertEqual(parts.composerSession.text, "Ask about the upload test")
+            XCTAssertTrue(parts.composerSession.holdsAttachments)
+            guard case .chat(let shown, _) = screen.route.state else { return XCTFail("\(screen.route.state)") }
+            XCTAssertEqual(shown.id, "chat_bot_scout")
+        }
+
+        /// A feed ends by itself once its machine's pairing is gone, and its
+        /// conversation is released. A rebuilt screen then finds nothing running
+        /// to take over, so it opens a new conversation and feed of its own.
+        func testABotChatWhoseFeedEndedOpensAFreshOneOnTheNextBuild() async throws {
+            var live = true
+            let parts = AidenBotSessionScreenParts()
+            let ended = draftModel(drafts: temporaryDrafts(), isOwnerLive: { live })
+            let feed = parts.run(ended, for: "studio|0")
+            XCTAssertTrue(parts.runningModel(for: "studio|0") === ended)
+
+            live = false
+            await feed.value
+
+            XCTAssertNil(
+                parts.runningModel(for: "studio|0"), "A rebuilt screen would take over a released conversation")
+            XCTAssertNil(parts.model)
+            let fresh = draftModel(drafts: temporaryDrafts())
+            let next = parts.run(fresh, for: "studio|0")
+            defer { parts.stop() }
+            XCTAssertTrue(parts.runningModel(for: "studio|0") === fresh)
+            XCTAssertNotNil(next)
+        }
+
+        /// A feed another start replaced finishes after the new one opened. It
+        /// leaves the new feed's conversation running.
+        func testAReplacedBotFeedFinishingLateLeavesTheNewFeedRunning() async throws {
+            let parts = AidenBotSessionScreenParts()
+            let first = parts.run(draftModel(drafts: temporaryDrafts()), for: "studio|0")
+            let second = draftModel(drafts: temporaryDrafts())
+            parts.run(second, for: "studio|1")
+            defer { parts.stop() }
+
+            await first.value
+
+            XCTAssertTrue(parts.runningModel(for: "studio|1") === second)
+        }
+
+        /// A machine that revokes this phone while its Bot chat is open keeps its
+        /// data until the chat goes, as a chat's machine does: the words being
+        /// written aren't purged from under the person.
+        func testARevokedMachineWaitsForItsOpenBotChatToGo() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (host, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+            let studio = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+            let json = Data(
+                """
+                {"error":{"code":"credential_revoked","message":"Pair this device again.",
+                "requestId":"request-revoked","retryable":false}}
+                """.utf8)
+            let body = try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: json).error
+
+            let handled = await coordinator.handleCredentialRevocation(
+                AidenRemoteClientError.server(statusCode: 401, body: body),
+                context: try coordinator.ownerContext(for: "studio")
+            )
+            await settle()
+
+            XCTAssertTrue(handled)
+            XCTAssertTrue(studio.isPurgePending, "The open Bot chat holds the purge")
+            XCTAssertNotNil(coordinator.hosts.connection(for: "studio"))
+
+            host.showsBot = false
+            await assertSettles(
+                { coordinator.hosts.connection(for: "studio") == nil }, "Leaving the chat ends the wait", timeout: 15)
+        }
+
+        /// Main's revision 59 pages (Watches, Open work, Routine models, Bot peers)
+        /// open from a Bot's profile. On a Bot whose machine isn't the default they
+        /// read that machine, never the selected one, which here can't serve them.
+        func testBotContinuityPagesReadTheBotsOwnMachine() async throws {
+            let studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+            var laptop = AidenDemoHosts.installation(instanceId: "laptop", name: "Laptop")
+            let continuity: [AidenRemoteCapability] = [.botWatches, .botOpenWork, .botRoutineModels, .botPeers]
+            laptop.deviceCapabilities += continuity
+            laptop.serverCapabilities? += continuity
+            let responder = AidenDemoResponder()
+            let coordinator = AidenDemoHosts.coordinator(installations: [studio, laptop], responder: responder)
+            await coordinator.start()
+            await coordinator.hosts.connection(for: "laptop")?.connect(over: .probe)
+            XCTAssertEqual(coordinator.installationStore.activeInstallationId, "studio")
+            let laptopServer = try XCTUnwrap(coordinator.botServer(on: "laptop"))
+            XCTAssertTrue(laptopServer.supportsBotWatches && laptopServer.supportsBotOpenWork)
+            XCTAssertTrue(laptopServer.supportsBotRoutineModels && laptopServer.supportsBotPeers)
+            XCTAssertFalse(
+                coordinator.botServer(on: nil)?.supportsBotWatches == true, "the default machine can't serve them")
+
+            let bot = "bot_far"
+            let pages: [(String, AnyView)] = [
+                (
+                    "GET /bots/\(bot)/watches",
+                    AnyView(AidenBotWatchesView(coordinator: coordinator, machine: "laptop", botID: bot))
+                ),
+                (
+                    "GET /bots/\(bot)/open-work",
+                    AnyView(AidenBotOpenWorkView(coordinator: coordinator, machine: "laptop", botID: bot))
+                ),
+                (
+                    "GET /bots/\(bot)/routine-models",
+                    AnyView(AidenBotRoutineModelDirectoryView(coordinator: coordinator, machine: "laptop", botID: bot))
+                ),
+                (
+                    "GET /bots/\(bot)/peers",
+                    AnyView(AidenBotPeersView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Far"))
+                ),
+            ]
+            for (request, page) in pages {
+                // A hosted window has no scene of its own; Bot peers loads only while active.
+                let window = try await show(NavigationStack { page }.environment(\.scenePhase, .active))
+                await assertSettles(
+                    { responder.requests(instanceId: "laptop").contains { $0.hasPrefix(request) } },
+                    "\(request) never reached the Bot's machine"
+                )
+                close(window)
+            }
+            XCTAssertFalse(
+                responder.requests(instanceId: "studio").contains { $0.contains("/bots/\(bot)/") },
+                "a page read the default machine"
+            )
+        }
+
+        func testTheBotScreenShowsAWorkingMic() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let voice = AidenComposerFakeVoice()
+            let session = AidenComposerSession(voice: voice)
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+
+            _ = try XCTUnwrap(element("Start voice input", in: window)).accessibilityActivate()
+            await assertSettles({ session.isRecording })
+            voice.speak("Spoken into a Bot")
+
+            XCTAssertEqual(session.text, "Spoken into a Bot")
+        }
+
+        func testAPhoneWithoutBotWriteSeesAMicThatDoesNothing() async throws {
+            var installation = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+            installation.deviceCapabilities.removeAll { $0 == .botWrite }
+            let (coordinator, _) = demoCoordinator(installation)
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+
+            let mic = try XCTUnwrap(element("Start voice input", in: window))
+            XCTAssertTrue(mic.accessibilityTraits.contains(.notEnabled))
+            _ = mic.accessibilityActivate()
+            await settle()
+            XCTAssertFalse(session.isRecording)
+        }
+
+        func testTheBotScreenAsksItsOwnMachineForSpeech() async throws {
+            let (coordinator, responder) = demoCoordinator()
+            responder.reply(
+                instanceId: "studio", path: "/speech", status: 200,
+                json: Data(
+                    #"{"engine":{"ready":true,"error":null},"selectedModelId":"parakeet-v3","models":[{"id":"parakeet-v3","name":"Parakeet","description":"Local speech","sizeLabel":"620 MB","languagesLabel":"25 languages","recommended":true,"installed":true}],"input":{"encoding":"pcm_s16le","sampleRate":16000,"channels":1,"maximumSeconds":60,"partialResults":false}}"#
+                        .utf8
+                ))
+            responder.reply(
+                instanceId: "studio", method: "POST", path: "/speech/transcriptions", status: 200,
+                json: Data(
+                    #"{"text":"Heard by the studio","modelId":"parakeet-v3"}"#.utf8
+                ))
+            let voice = FakeMachineDictation()
+            let session = AidenComposerSession(voice: voice)
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+
+            await session.toggleVoice()
+
+            XCTAssertNil(voice.failure)
+            XCTAssertEqual(session.text, "Heard by the studio")
+        }
+
+        func testARevokedMachinesBotScreenShowsAMicThatDoesNothing() async throws {
+            // One machine, so nothing moves the selection off the one that's revoked.
+            let (coordinator, _) = demoCoordinator(AidenDemoHosts.installation(instanceId: "studio", name: "Studio"))
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+
+            try XCTUnwrap(coordinator.hosts.connection(for: "studio")).markRevokedWithPurgePending()
+            await settle()
+
+            let mic = try XCTUnwrap(element("Start voice input", in: window))
+            XCTAssertTrue(mic.accessibilityTraits.contains(.notEnabled))
+            _ = mic.accessibilityActivate()
+            await settle()
+            XCTAssertFalse(session.isRecording)
+        }
+
+        func testTheBusyPillEndsDictationBeforeItsWordsGo() async throws {
+            let (coordinator, responder) = demoCoordinator()
+            responder.reply(
+                instanceId: "studio", path: "/bots/\(Self.demoBot)/session", status: 200,
+                json: Data(
+                    """
+                    {"botId":"\(Self.demoBot)","epoch":"epoch_demo_02","seq":9,"state":"running","interrupted":false,"entries":[],"hasOlder":false,"approval":null,"question":null}
+                    """.utf8))
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+            let model = try XCTUnwrap(model(of: session))
+            model.activitySupported = true
+            session.text = "Steer it this way"
+            await session.toggleVoice()
+            await settle()
+
+            _ = try XCTUnwrap(element("Queue message", in: window)).accessibilityActivate()
+
+            await assertSettles({ !session.isRecording }, "A late transcript would land in the emptied draft")
+            XCTAssertEqual(session.text, "")
+        }
+
+        func testLeavingABotStopsVoiceAndDropsPreparation() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let owner = AidenComposerFakeAttachments()
+            owner.isPreparingAttachments = true
+            let session = AidenComposerSession(attachmentOwner: owner, voice: AidenComposerFakeVoice())
+            let (host, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+            await session.toggleVoice()
+            session.attachmentOwner = owner
+            XCTAssertTrue(session.isRecording)
+
+            host.showsBot = false
+
+            await assertSettles({ !session.isRecording }, "A hot mic must not outlive the Bot")
+            XCTAssertEqual(owner.cancellations, 1)
+        }
+
+        func testBackgroundingStopsVoiceOnABot() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (host, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+            await session.toggleVoice()
+
+            host.scenePhase = .inactive
+            await settle()
+            XCTAssertTrue(session.isRecording, "A passing inactive state keeps the recording")
+
+            host.scenePhase = .background
+            await assertSettles({ !session.isRecording })
+        }
+
+        func testReadAloudTakesTheMicFromABot() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+            await session.toggleVoice()
+
+            NotificationCenter.default.post(name: .aidenStopDictationForReadAloud, object: nil)
+
+            await assertSettles({ !session.isRecording })
+        }
+
+        func testTheListeningBarStaysWhenAQuestionReplacesTheBotComposer() async throws {
+            let (coordinator, responder) = demoCoordinator()
+            responder.reply(
+                instanceId: "studio", path: "/bots/\(Self.demoBot)/session", status: 200,
+                json: Data(
+                    """
+                    {"botId":"\(Self.demoBot)","epoch":"epoch_demo_02","seq":9,"state":"idle","interrupted":false,"entries":[],"hasOlder":false,"approval":null,
+                     "question":{"waitId":"wait_1","toolCallId":"call_1","questions":[{"question":"Pick one","header":"Choice","multiSelect":false,"options":[{"label":"First","description":"The first one"},{"label":"Second","description":"The second one"}]}]}}
+                    """.utf8))
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            await session.toggleVoice()
+
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+
+            XCTAssertNotNil(model(of: session)?.question)
+            XCTAssertNil(element("Send", in: window), "The question has the composer's place")
+            _ = try XCTUnwrap(element("Stop voice input", in: window)).accessibilityActivate()
+            await assertSettles({ !session.isRecording })
+        }
+
+        /// A Bot screen is for the Bot's own machine, so moving the default leaves
+        /// it, its draft and its dictation where they are.
+        func testMovingTheDefaultLeavesAnOpenBotOnItsMachine() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let voice = AidenComposerFakeVoice()
+            let session = AidenComposerSession(voice: voice)
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+            let studio = try XCTUnwrap(model(of: session))
+            session.text = "For the studio"
+            await studio.waitForDraftPersistence()
+            await session.toggleVoice()
+            XCTAssertTrue(session.isRecording)
+
+            await coordinator.switchInstallation(to: "laptop")
+            await settle()
+
+            XCTAssertTrue(model(of: session) === studio, "The screen moved to the new default")
+            XCTAssertEqual(session.text, "For the studio")
+            XCTAssertTrue(session.isRecording, "Moving the default stopped the Bot's own dictation")
+            await session.toggleVoice()
+            await studio.waitForDraftPersistence()
+            let laptop = await savedBotDraft(on: "laptop")
+            XCTAssertEqual(laptop, "", "The studio's words were saved under the laptop")
+        }
+
+        /// The studio's Bot waits on a step, and the machine refuses the answer.
+        private func waitOnAStep(in responder: AidenDemoResponder) -> String {
+            responder.reply(
+                instanceId: "studio", path: "/bots/\(Self.demoBot)/session", status: 200,
+                json: Data(
+                    """
+                    {"botId":"\(Self.demoBot)","epoch":"epoch_demo_02","seq":9,"state":"idle","interrupted":false,"entries":[],"hasOlder":false,"approval":null,"question":null,
+                     "handoff":{"waitId":"4f9c2d1e-7a3b-4c5d-9e8f-0a1b2c3d4e5f","kind":"action","action":"Approve the invoice"}}
+                    """.utf8))
+            let answer = "/bots/\(Self.demoBot)/handoffs/4f9c2d1e-7a3b-4c5d-9e8f-0a1b2c3d4e5f/answer"
+            responder.reply(instanceId: "studio", method: "POST", path: answer, status: 500, json: Data("{}".utf8))
+            return answer
+        }
+
+        func testARefusedHandoffNoteComesBackToItsComposer() async throws {
+            let (coordinator, responder) = demoCoordinator()
+            _ = waitOnAStep(in: responder)
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            defer { close(window) }
+            session.text = "Approved, with a note"
+            await settle()
+
+            _ = try XCTUnwrap(element("Send and mark done", in: window)).accessibilityActivate()
+
+            await assertSettles({ self.model(of: session)?.errorMessage == AidenBotSessionCopy.handoffNotSent })
+            await assertSettles({ session.text == "Approved, with a note" })
+        }
+
+        /// Answers the studio's step, moves the default to the laptop while the
+        /// answer waits at the gate, then lets the machine refuse it.
+        private func refuseANoteAcrossASwitch(
+            _ session: AidenComposerSession,
+            coordinator: AidenRemoteCoordinator,
+            responder: AidenDemoResponder
+        ) async throws -> (studio: AidenBotSessionModel, window: UIWindow) {
+            let answer = waitOnAStep(in: responder)
+            let release = responder.hold(instanceId: "studio", path: answer)
+            let (_, window) = try await showBot(session, coordinator: coordinator)
+            let studio = try XCTUnwrap(model(of: session))
+            session.text = "Only for the studio"
+            await settle()
+
+            _ = try XCTUnwrap(element("Send and mark done", in: window)).accessibilityActivate()
+            await assertSettles(
+                { responder.requests(instanceId: "studio").contains { $0.contains(answer) } }, "The answer never left")
+            await coordinator.switchInstallation(to: "laptop")
+            await settle()
+            XCTAssertTrue(model(of: session) === studio, "The screen moved to the new default")
+
+            release()
+            await assertSettles({ studio.errorMessage == AidenBotSessionCopy.handoffNotSent }, "The refusal never came")
+            await settle()
+            await studio.waitForDraftPersistence()
+            return (studio, window)
+        }
+
+        private func savedBotDraft(on instanceId: String) async -> String {
+            let drafts = AidenChatDraftStore.shared
+            let draft = await drafts.beginSession(
+                instanceId: instanceId, chatId: AidenBotChatRoute.pathValue(botID: Self.demoBot))
+            return await drafts.load(session: draft) ?? ""
+        }
+
+        func testARefusedHandoffNoteComesBackWhileTheDefaultMoves() async throws {
+            let (coordinator, responder) = demoCoordinator()
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (_, window) = try await refuseANoteAcrossASwitch(
+                session, coordinator: coordinator, responder: responder)
+            defer { close(window) }
+
+            await assertSettles({ session.text == "Only for the studio" }, "The note never came back to its composer")
+        }
+
+        func testARefusedHandoffNoteWaitsUnderItsOwnMachine() async throws {
+            let (coordinator, responder) = demoCoordinator()
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (_, window) = try await refuseANoteAcrossASwitch(
+                session, coordinator: coordinator, responder: responder)
+            defer { close(window) }
+
+            let studio = await savedBotDraft(on: "studio")
+            let laptop = await savedBotDraft(on: "laptop")
+            XCTAssertEqual(studio, "Only for the studio", "The words were lost")
+            XCTAssertEqual(laptop, "")
+        }
+
+        func testComingBackToABotScreenKeepsWordsJustTyped() async throws {
+            let (coordinator, _) = demoCoordinator()
+            let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+            let (host, window) = try await showBot(session, coordinator: coordinator, tabs: true)
+            defer { close(window) }
+            let firstVisit = model(of: session)
+            session.text = "Still here"
+            await firstVisit?.waitForDraftPersistence()
+
+            host.selectedTab = 1
+            await settle()
+            host.selectedTab = 0
+
+            await assertSettles(
+                { self.model(of: session) !== firstVisit }, "The screen kept its first model", timeout: 10)
+            await assertSettles({ session.text == "Still here" }, timeout: 10)
+        }
+
+        func testDeletingABotForgetsItsDraft() async throws {
+            let (coordinator, responder) = demoCoordinator()
+            await coordinator.start()
+            let chatId = AidenBotChatRoute.pathValue(botID: Self.demoBot)
+            let writing = await AidenChatDraftStore.shared.beginSession(instanceId: "studio", chatId: chatId)
+            _ = try await AidenChatDraftStore.shared.save("Words for a Bot that's going", session: writing)
+            addTeardownBlock { await AidenChatDraftStore.shared.purge(instanceId: "studio") }
+            // Already gone from the machine, which forgets it here the same way.
+            responder.reply(
+                instanceId: "studio", path: "/bots/\(Self.demoBot)", status: 404,
+                json: Data(
+                    #"{"error":{"code":"not_found","message":"No such Bot.","requestId":"req_1","retryable":false}}"#
+                        .utf8
+                ))
+
+            try await AidenBotDeletion.deleteListed(botID: Self.demoBot, coordinator: coordinator, machine: nil)
+
+            let reading = await AidenChatDraftStore.shared.beginSession(instanceId: "studio", chatId: chatId)
+            let saved = await AidenChatDraftStore.shared.load(session: reading)
+            XCTAssertNil(saved)
+        }
+
+        // MARK: Hosting
+
+        private static func setAccessibilityAutomation(_ isEnabled: Bool) {
+            typealias Setter = @convention(c) (Int32) -> Void
+            guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+                let symbol = dlsym(library, "_AXSSetAutomationEnabled")
+            else {
+                XCTFail("_AXSSetAutomationEnabled is missing, so the accessibility tree can't be read")
                 return
             }
-            if let elements = object.accessibilityElements {
-                elements.compactMap { $0 as? NSObject }.forEach(walk)
+            unsafeBitCast(symbol, to: Setter.self)(isEnabled ? 1 : 0)
+        }
+
+        private func element(_ label: String, in window: UIWindow) -> NSObject? {
+            var found: NSObject?
+            func walk(_ object: NSObject) {
+                guard found == nil else { return }
+                if object.isAccessibilityElement {
+                    if object.accessibilityLabel == label { found = object }
+                    return
+                }
+                if let elements = object.accessibilityElements {
+                    elements.compactMap { $0 as? NSObject }.forEach(walk)
+                }
+                (object as? UIView)?.subviews.forEach(walk)
             }
-            (object as? UIView)?.subviews.forEach(walk)
+            walk(window)
+            return found
         }
-        walk(window)
-        return found
-    }
 
-    private func show(_ view: some View) async throws -> UIWindow {
-        func connectedScene() -> UIWindowScene? {
-            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        private func show(_ view: some View) async throws -> UIWindow {
+            func connectedScene() -> UIWindowScene? {
+                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            }
+            _ = await settles(until: { connectedScene() != nil }, timeout: 30)
+            let scene = try XCTUnwrap(connectedScene())
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+            window.rootViewController = UIHostingController(rootView: view.environment(AidenHapticCenter()))
+            window.makeKeyAndVisible()
+            return window
         }
-        _ = await settles(until: { connectedScene() != nil }, timeout: 30)
-        let scene = try XCTUnwrap(connectedScene())
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
-        window.rootViewController = UIHostingController(rootView: view.environment(AidenHapticCenter()))
-        window.makeKeyAndVisible()
-        return window
-    }
 
-    private func close(_ window: UIWindow) {
-        window.isHidden = true
-        window.rootViewController = nil
-    }
-
-    /// Sleeps rather than spinning the run loop: the screen's `.task`s run on the
-    /// main actor, which a test spinning on it would keep from them.
-    private func settles(until condition: () -> Bool, timeout: TimeInterval = 5) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+        private func close(_ window: UIWindow) {
+            window.isHidden = true
+            window.rootViewController = nil
         }
-        return condition()
-    }
 
-    private func assertSettles(
-        _ condition: () -> Bool,
-        _ message: String = "It never happened",
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) async {
-        let settled = await settles(until: condition, timeout: timeout)
-        XCTAssertTrue(settled, message, file: file, line: line)
-    }
+        /// Sleeps rather than spinning the run loop: the screen's `.task`s run on the
+        /// main actor, which a test spinning on it would keep from them.
+        private func settles(until condition: () -> Bool, timeout: TimeInterval = 5) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !condition(), Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return condition()
+        }
 
-    private func settle() async {
-        try? await Task.sleep(for: .milliseconds(200))
+        private func assertSettles(
+            _ condition: () -> Bool,
+            _ message: String = "It never happened",
+            timeout: TimeInterval = 5,
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) async {
+            let settled = await settles(until: condition, timeout: timeout)
+            XCTAssertTrue(settled, message, file: file, line: line)
+        }
+
+        private func settle() async {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
     }
-}
 #endif

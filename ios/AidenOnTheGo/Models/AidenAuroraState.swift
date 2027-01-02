@@ -293,11 +293,12 @@ enum AidenAuroraContrast {
         let vivid = legibleHundredths(palette: palette)
         let subtleShare = AidenAuroraLevel.subtle.nominalOpacity / AidenAuroraLevel.vivid.nominalOpacity
         let subtle = Int((Double(vivid) * subtleShare).rounded(.down))
-        let chosen = switch level {
-        case .off: 0
-        case .subtle: subtle
-        case .vivid: vivid
-        }
+        let chosen =
+            switch level {
+            case .off: 0
+            case .subtle: subtle
+            case .vivid: vivid
+            }
         let opacity = Double(chosen) / 100
         return increasedContrast || reduceTransparency ? min(opacity, Double(subtle) / 200) : opacity
     }
@@ -311,9 +312,12 @@ enum AidenAuroraContrast {
             return [shades.centre, shades.lighter, shades.darker]
         }
         var hundredths = Int((AidenAuroraLevel.vivid.nominalOpacity * 100).rounded())
-        while hundredths > 0, !drawn.allSatisfy({
-            isLegible(over: Color.mixHex(palette.canvasHex, $0, fraction: Double(hundredths) / 100), palette: palette)
-        }) {
+        while hundredths > 0,
+            !drawn.allSatisfy({
+                isLegible(
+                    over: Color.mixHex(palette.canvasHex, $0, fraction: Double(hundredths) / 100), palette: palette)
+            })
+        {
             hundredths -= 1
         }
         return hundredths

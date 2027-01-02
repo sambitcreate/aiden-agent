@@ -77,9 +77,11 @@ struct AidenBotCustomAccessDraft: Codable, Equatable {
     }
 
     init?(catalog: AidenBotCapabilityCatalog) {
-        guard let provider = catalog.providers.first(where: { provider in
-            provider.available && provider.models.contains(where: \.available)
-        }), let model = provider.models.first(where: \.available) else {
+        guard
+            let provider = catalog.providers.first(where: { provider in
+                provider.available && provider.models.contains(where: \.available)
+            }), let model = provider.models.first(where: \.available)
+        else {
             return nil
         }
         self.init(
@@ -174,8 +176,8 @@ enum AidenBotEditorMode: Identifiable, Sendable {
 
     var id: String {
         switch self {
-        case let .create(defaultAccess): "create-\(String(describing: defaultAccess))"
-        case let .edit(botID): "edit-\(botID)"
+        case .create(let defaultAccess): "create-\(String(describing: defaultAccess))"
+        case .edit(let botID): "edit-\(botID)"
         }
     }
 }
@@ -228,8 +230,9 @@ struct AidenBotEditorDraft: Codable, Equatable {
         guard var customAccess = AidenBotCustomAccessDraft(access: detail.access, catalog: catalog)
         else { return nil }
         if let selected = detail.modelSelection,
-           let provider = catalog.providers.first(where: { $0.id == selected.providerId }),
-           provider.models.contains(where: { $0.id == selected.modelId }) {
+            let provider = catalog.providers.first(where: { $0.id == selected.providerId }),
+            provider.models.contains(where: { $0.id == selected.modelId })
+        {
             customAccess.providerID = selected.providerId
             customAccess.modelID = selected.modelId
         }
@@ -239,7 +242,8 @@ struct AidenBotEditorDraft: Codable, Equatable {
         avatar = AidenBotCharacterDraft(avatar: detail.avatar.semantic).recipe
         usesFullAccess = detail.access.accessMode.rawValue == AidenBotAccessMode.full.rawValue
         self.customAccess = customAccess
-        let vision = detail.visionModelSelection
+        let vision =
+            detail.visionModelSelection
             ?? Self.suggestedVisionSelection(catalog: catalog, primary: customAccess)
         visionProviderID = vision?.providerId
         visionModelID = vision?.modelId
@@ -262,14 +266,17 @@ struct AidenBotEditorDraft: Codable, Equatable {
     ) -> AidenBotModelSelection? {
         guard catalog.model(providerId: primary.providerID, modelId: primary.modelID)?.supportsImages != true
         else { return nil }
-        let preferred = catalog.providers.first(where: { provider in
-            provider.id == primary.providerID && provider.available
-                && provider.models.contains(where: { $0.available && $0.supportsImages })
-        }) ?? catalog.providers.first(where: { provider in
-            provider.available && provider.models.contains(where: { $0.available && $0.supportsImages })
-        })
+        let preferred =
+            catalog.providers.first(where: { provider in
+                provider.id == primary.providerID && provider.available
+                    && provider.models.contains(where: { $0.available && $0.supportsImages })
+            })
+            ?? catalog.providers.first(where: { provider in
+                provider.available && provider.models.contains(where: { $0.available && $0.supportsImages })
+            })
         guard let provider = preferred,
-              let model = provider.models.first(where: { $0.available && $0.supportsImages }) else {
+            let model = provider.models.first(where: { $0.available && $0.supportsImages })
+        else {
             return nil
         }
         return AidenBotModelSelection(providerId: provider.id, modelId: model.id)
@@ -283,22 +290,26 @@ struct AidenBotEditorDraft: Codable, Equatable {
 
     /// Why New Bot shows no Photos row for a text-only model (`photoModelNeed == .unavailable`).
     func noImageModelNote(catalog: AidenBotCapabilityCatalog) -> String {
-        let label = catalog.model(providerId: customAccess.providerID, modelId: customAccess.modelID)?.label
+        let label =
+            catalog.model(providerId: customAccess.providerID, modelId: customAccess.modelID)?.label
             ?? "This model"
         return "\(label) reads text only, and no model that reads images is set up on your computer."
     }
 
     func visionSelection(catalog: AidenBotCapabilityCatalog) throws -> AidenBotModelSelection? {
-        guard catalog.model(
-            providerId: customAccess.providerID,
-            modelId: customAccess.modelID
-        )?.supportsImages != true else { return nil }
+        guard
+            catalog.model(
+                providerId: customAccess.providerID,
+                modelId: customAccess.modelID
+            )?.supportsImages != true
+        else { return nil }
         // With nothing on the Mac that reads images the Bot reads text only, as on the desktop.
         guard catalog.hasUsableImageModel else { return nil }
         guard let visionProviderID, let visionModelID,
-              let model = catalog.model(providerId: visionProviderID, modelId: visionModelID),
-              model.available, model.supportsImages,
-              catalog.providers.first(where: { $0.id == visionProviderID })?.available == true else {
+            let model = catalog.model(providerId: visionProviderID, modelId: visionModelID),
+            model.available, model.supportsImages,
+            catalog.providers.first(where: { $0.id == visionProviderID })?.available == true
+        else {
             throw AidenBotContractError.invalidCombination("image-capable companion model")
         }
         return AidenBotModelSelection(providerId: visionProviderID, modelId: visionModelID)
@@ -315,8 +326,9 @@ struct AidenBotEditorDraft: Codable, Equatable {
         }
         // Keep a photo model only while the Mac can still run it.
         if let visionProviderID, let visionModelID,
-           catalog.containsAvailable(providerId: visionProviderID, modelId: visionModelID),
-           catalog.model(providerId: visionProviderID, modelId: visionModelID)?.supportsImages == true {
+            catalog.containsAvailable(providerId: visionProviderID, modelId: visionModelID),
+            catalog.model(providerId: visionProviderID, modelId: visionModelID)?.supportsImages == true
+        {
             return
         }
         let suggestion = Self.suggestedVisionSelection(catalog: catalog, primary: customAccess)
@@ -329,7 +341,8 @@ struct AidenBotEditorDraft: Codable, Equatable {
     @discardableResult
     mutating func selectModel(providerID: String, modelID: String, catalog: AidenBotCapabilityCatalog) -> Bool {
         guard let provider = catalog.providers.first(where: { $0.id == providerID }), provider.available,
-              provider.models.contains(where: { $0.id == modelID && $0.available }) else { return false }
+            provider.models.contains(where: { $0.id == modelID && $0.available })
+        else { return false }
         customAccess.providerID = providerID
         customAccess.modelID = modelID
         reconcileVisionSelection(catalog: catalog)
@@ -340,7 +353,7 @@ struct AidenBotEditorDraft: Codable, Equatable {
     @discardableResult
     mutating func selectVisionModel(providerID: String, modelID: String, catalog: AidenBotCapabilityCatalog) -> Bool {
         guard let provider = catalog.providers.first(where: { $0.id == providerID }), provider.available,
-              provider.models.contains(where: { $0.id == modelID && $0.available && $0.supportsImages })
+            provider.models.contains(where: { $0.id == modelID && $0.available && $0.supportsImages })
         else { return false }
         visionProviderID = providerID
         visionModelID = modelID
@@ -352,10 +365,12 @@ struct AidenBotEditorDraft: Codable, Equatable {
             providerId: customAccess.providerID,
             modelId: customAccess.modelID
         )
-        guard catalog.containsAvailable(
-            providerId: modelSelection.providerId,
-            modelId: modelSelection.modelId
-        ) else {
+        guard
+            catalog.containsAvailable(
+                providerId: modelSelection.providerId,
+                modelId: modelSelection.modelId
+            )
+        else {
             throw AidenBotContractError.invalidCombination("unavailable Bot model")
         }
         if usesFullAccess {
@@ -391,9 +406,11 @@ struct AidenBotEditorDraft: Codable, Equatable {
         let nextPurpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextInstructions = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextAvatar = AidenBotSemanticAvatar.recipe(avatar)
-        guard nextName != detail.name || nextPurpose != detail.purpose
+        guard
+            nextName != detail.name || nextPurpose != detail.purpose
                 || nextInstructions != detail.instructions
-                || nextAvatar != detail.avatar.semantic else { return nil }
+                || nextAvatar != detail.avatar.semantic
+        else { return nil }
         return try AidenBotIdentityPatch(
             name: nextName == detail.name ? nil : nextName,
             purpose: nextPurpose == detail.purpose ? nil : nextPurpose,
@@ -405,11 +422,11 @@ struct AidenBotEditorDraft: Codable, Equatable {
     func changesAccess(comparedTo detail: AidenBotDetail, catalog: AidenBotCapabilityCatalog) throws -> Bool {
         let next = try accessUpdate(catalog: catalog)
         switch next {
-        case let .full(_, selection, visionSelection):
+        case .full(_, let selection, let visionSelection):
             return detail.access.accessMode.rawValue != AidenBotAccessMode.full.rawValue
                 || detail.modelSelection != selection
                 || detail.visionModelSelection != visionSelection
-        case let .custom(_, selection, visionSelection):
+        case .custom(_, let selection, let visionSelection):
             return detail.access.accessMode.rawValue != AidenBotAccessMode.custom.rawValue
                 || detail.access.custom != selection
                 || detail.visionModelSelection != visionSelection
@@ -456,7 +473,7 @@ func aidenBotEditorResolvedDraft(
     bot: AidenBotDetail?
 ) throws -> AidenBotEditorDraft {
     switch mode {
-    case let .create(defaultAccess):
+    case .create(let defaultAccess):
         guard let draft = AidenBotEditorDraft(catalog: catalog, defaultAccess: defaultAccess)
         else {
             throw AidenBotContractError.invalidCombination("no available provider and model")
@@ -484,10 +501,11 @@ func aidenBotEditorRebasedDraft(
     authoritativeCatalog: AidenBotCapabilityCatalog
 ) throws -> AidenBotEditorDraft {
     guard let baselineDraft = AidenBotEditorDraft(detail: baseline, catalog: baselineCatalog),
-          var rebased = AidenBotEditorDraft(
-              detail: authoritative,
-              catalog: authoritativeCatalog
-          ) else {
+        var rebased = AidenBotEditorDraft(
+            detail: authoritative,
+            catalog: authoritativeCatalog
+        )
+    else {
         throw AidenBotContractError.invalidCombination("no available provider and model")
     }
 
@@ -510,7 +528,8 @@ func aidenBotEditorRebasedDraft(
         rebased.customAccess.providerID = draft.customAccess.providerID
         rebased.customAccess.modelID = draft.customAccess.modelID
     }
-    let visionBindingChanged = draft.visionProviderID != baselineDraft.visionProviderID
+    let visionBindingChanged =
+        draft.visionProviderID != baselineDraft.visionProviderID
         || draft.visionModelID != baselineDraft.visionModelID
     if visionBindingChanged {
         rebased.visionProviderID = draft.visionProviderID

@@ -99,17 +99,19 @@ struct AidenBotCacheSegments: Sendable {
         let mergedDetails = details ?? existing?.details ?? []
         let mergedConversations = conversations ?? existing?.conversations
         let retainedBotIDs = list.map { Set($0.bots.map(\.id)) }
-        let prunedDetails = retainedBotIDs.map { botIDs in
-            mergedDetails.filter { botIDs.contains($0.id) }
-        } ?? mergedDetails
-        let prunedConversations = retainedBotIDs.flatMap { botIDs in
-            mergedConversations.map { page in
-                AidenBotConversationPage(
-                    validatedSubsetOf: page,
-                    retainingBotIDs: botIDs
-                )
-            }
-        } ?? mergedConversations
+        let prunedDetails =
+            retainedBotIDs.map { botIDs in
+                mergedDetails.filter { botIDs.contains($0.id) }
+            } ?? mergedDetails
+        let prunedConversations =
+            retainedBotIDs.flatMap { botIDs in
+                mergedConversations.map { page in
+                    AidenBotConversationPage(
+                        validatedSubsetOf: page,
+                        retainingBotIDs: botIDs
+                    )
+                }
+            } ?? mergedConversations
         var scopedCatalogs = existing?.catalogsByBotID ?? [:]
         scopedCatalogs.merge(catalogsByBotID ?? [:]) { _, fresh in fresh }
         if let retainedBotIDs {
@@ -163,7 +165,6 @@ actor AidenBotCache {
         var writeSequences: [String: UInt64] = [:]
     }
 
-
     private let root: URL
     private let fileManager: FileManager
     private let maximumEnvelopeBytes = 4 * 1_024 * 1_024
@@ -185,11 +186,13 @@ actor AidenBotCache {
         if let root {
             self.root = root
         } else {
-            let applicationSupport = fileManager.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first ?? fileManager.temporaryDirectory
-            self.root = applicationSupport
+            let applicationSupport =
+                fileManager.urls(
+                    for: .applicationSupportDirectory,
+                    in: .userDomainMask
+                ).first ?? fileManager.temporaryDirectory
+            self.root =
+                applicationSupport
                 .appending(path: "AidenOnTheGo", directoryHint: .isDirectory)
                 .appending(path: "RemoteBotCache-v1", directoryHint: .isDirectory)
         }
@@ -215,15 +218,16 @@ actor AidenBotCache {
     func load(instanceId: String, deviceId: String) -> AidenBotCacheSnapshot? {
         let url = snapshotURL(instanceId: instanceId, deviceId: deviceId)
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
-              let size = attributes[.size] as? NSNumber,
-              size.intValue <= maximumEnvelopeBytes,
-              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-              data.count <= maximumEnvelopeBytes,
-              let envelope = try? JSONDecoder.aidenRemote().decode(Envelope.self, from: data),
-              envelope.version == 1,
-              envelope.instanceId == instanceId,
-              envelope.deviceId == deviceId,
-              Self.isValid(envelope.snapshot) else {
+            let size = attributes[.size] as? NSNumber,
+            size.intValue <= maximumEnvelopeBytes,
+            let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+            data.count <= maximumEnvelopeBytes,
+            let envelope = try? JSONDecoder.aidenRemote().decode(Envelope.self, from: data),
+            envelope.version == 1,
+            envelope.instanceId == instanceId,
+            envelope.deviceId == deviceId,
+            Self.isValid(envelope.snapshot)
+        else {
             return nil
         }
         return envelope.snapshot
@@ -341,12 +345,13 @@ actor AidenBotCache {
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(Envelope(
-            version: 1,
-            instanceId: instanceId,
-            deviceId: deviceId,
-            snapshot: merged
-        ))
+        let data = try encoder.encode(
+            Envelope(
+                version: 1,
+                instanceId: instanceId,
+                deviceId: deviceId,
+                snapshot: merged
+            ))
         guard data.count <= maximumEnvelopeBytes else {
             throw CocoaError(.fileWriteOutOfSpace)
         }
@@ -364,12 +369,13 @@ actor AidenBotCache {
         guard isCurrent(activation) else { return false }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(Envelope(
-            version: 1,
-            instanceId: activation.instanceId,
-            deviceId: activation.deviceId,
-            snapshot: snapshot
-        ))
+        let data = try encoder.encode(
+            Envelope(
+                version: 1,
+                instanceId: activation.instanceId,
+                deviceId: activation.deviceId,
+                snapshot: snapshot
+            ))
         guard data.count <= maximumEnvelopeBytes else {
             throw CocoaError(.fileWriteOutOfSpace)
         }
@@ -393,10 +399,11 @@ actor AidenBotCache {
             assetRevision: assetRevision
         )
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
-              let size = attributes[.size] as? NSNumber,
-              size.intValue <= maximumAvatarBytes,
-              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-              Self.isCanonicalAvatar(data) else {
+            let size = attributes[.size] as? NSNumber,
+            size.intValue <= maximumAvatarBytes,
+            let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+            Self.isCanonicalAvatar(data)
+        else {
             try? fileManager.removeItem(at: url)
             return nil
         }
@@ -509,7 +516,8 @@ actor AidenBotCache {
         deviceId: String
     ) {
         guard !instanceId.isEmpty, !deviceId.isEmpty,
-              !snapshot.botId.isEmpty, !snapshot.epoch.isEmpty else { return }
+            !snapshot.botId.isEmpty, !snapshot.epoch.isEmpty
+        else { return }
         let scopeKey = Self.sessionScopeKey(instanceId: instanceId, deviceId: deviceId, botId: snapshot.botId)
         let (instanceFence, botFence, sequence) = sessionFenceLock.withLock { state -> (UInt64, UInt64, UInt64) in
             let instanceFence = state.instanceFences[instanceId] ?? 0
@@ -539,17 +547,18 @@ actor AidenBotCache {
         let url = sessionURL(instanceId: instanceId, deviceId: deviceId, botId: botId)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
-              let size = attributes[.size] as? NSNumber,
-              size.intValue <= maximumSessionBytes,
-              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-              data.count <= maximumSessionBytes,
-              let envelope = try? JSONDecoder.aidenRemote().decode(SessionEnvelope.self, from: data),
-              envelope.version == 1,
-              envelope.instanceId == instanceId,
-              envelope.deviceId == deviceId,
-              envelope.snapshot.botId == botId,
-              !envelope.snapshot.epoch.isEmpty,
-              envelope.snapshot.entries.count <= AidenBotSessionDiskSnapshot.maxEntries else {
+            let size = attributes[.size] as? NSNumber,
+            size.intValue <= maximumSessionBytes,
+            let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+            data.count <= maximumSessionBytes,
+            let envelope = try? JSONDecoder.aidenRemote().decode(SessionEnvelope.self, from: data),
+            envelope.version == 1,
+            envelope.instanceId == instanceId,
+            envelope.deviceId == deviceId,
+            envelope.snapshot.botId == botId,
+            !envelope.snapshot.epoch.isEmpty,
+            envelope.snapshot.entries.count <= AidenBotSessionDiskSnapshot.maxEntries
+        else {
             try? fileManager.removeItem(at: url)
             return nil
         }
@@ -583,7 +592,8 @@ actor AidenBotCache {
         expectedSequence: UInt64?
     ) -> Bool {
         guard !instanceId.isEmpty, !deviceId.isEmpty,
-              !snapshot.botId.isEmpty, !snapshot.epoch.isEmpty else { return false }
+            !snapshot.botId.isEmpty, !snapshot.epoch.isEmpty
+        else { return false }
         let scopeKey = Self.sessionScopeKey(instanceId: instanceId, deviceId: deviceId, botId: snapshot.botId)
         let activeFences: (instance: UInt64, bot: UInt64)? = sessionFenceLock.withLock { state in
             let currentInstanceFence = state.instanceFences[instanceId] ?? 0
@@ -624,7 +634,8 @@ actor AidenBotCache {
             snapshot: emptySnapshot
         )
         guard let baseData = try? encoder.encode(emptyEnvelope),
-              baseData.count <= maximumSessionBytes else {
+            baseData.count <= maximumSessionBytes
+        else {
             return false
         }
 
@@ -664,7 +675,8 @@ actor AidenBotCache {
                 snapshot: bounded
             )
             guard let finalData = try? encoder.encode(finalEnvelope),
-                  finalData.count <= maximumSessionBytes else {
+                finalData.count <= maximumSessionBytes
+            else {
                 return false
             }
             data = finalData
@@ -672,7 +684,8 @@ actor AidenBotCache {
 
         let stillCurrent = sessionFenceLock.withLock { state -> Bool in
             guard (state.instanceFences[instanceId] ?? 0) == activeFences.instance,
-                  (state.botFences[scopeKey] ?? 0) == activeFences.bot else {
+                (state.botFences[scopeKey] ?? 0) == activeFences.bot
+            else {
                 return false
             }
             if let expectedSequence, state.writeSequences[scopeKey] != expectedSequence {
@@ -719,14 +732,17 @@ actor AidenBotCache {
 
     private func pruneSessions(in directory: URL, preserving newest: URL) {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
-        guard let urls = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: Array(keys),
-            options: [.skipsHiddenFiles]
-        ) else { return }
+        guard
+            let urls = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles]
+            )
+        else { return }
         let files: [(url: URL, modifiedAt: Date)] = urls.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: keys),
-                  values.isRegularFile == true else { return nil }
+                values.isRegularFile == true
+            else { return nil }
             return (url, values.contentModificationDate ?? .distantPast)
         }
         guard files.count > maximumSessionsPerDevice else { return }
@@ -743,23 +759,28 @@ actor AidenBotCache {
     private static func isValid(_ snapshot: AidenBotCacheSnapshot) -> Bool {
         let details = snapshot.details
         guard details.count <= 256,
-              Set(details.map(\.id)).count == details.count,
-              snapshot.savedAt.timeIntervalSince1970.isFinite else {
+            Set(details.map(\.id)).count == details.count,
+            snapshot.savedAt.timeIntervalSince1970.isFinite
+        else {
             return false
         }
         let scopedIDs = Array((snapshot.catalogsByBotID ?? [:]).keys)
-        guard scopedIDs.count <= 256, scopedIDs.allSatisfy({
-            !$0.isEmpty && $0.unicodeScalars.count <= AidenRemoteProtocol.maxBotIdentifierLength
-                && $0.range(of: "^[A-Za-z0-9._:-]+$", options: .regularExpression) == ($0.startIndex..<$0.endIndex)
-        }) else { return false }
+        guard scopedIDs.count <= 256,
+            scopedIDs.allSatisfy({
+                !$0.isEmpty && $0.unicodeScalars.count <= AidenRemoteProtocol.maxBotIdentifierLength
+                    && $0.range(of: "^[A-Za-z0-9._:-]+$", options: .regularExpression) == ($0.startIndex..<$0.endIndex)
+            })
+        else { return false }
         if let list = snapshot.list {
             let listed = Set(list.bots.map(\.id))
             guard scopedIDs.allSatisfy(listed.contains) else { return false }
             guard details.allSatisfy({ listed.contains($0.id) }) else { return false }
         }
         if let conversations = snapshot.conversations {
-            guard Set(conversations.conversations.map(\.botId)).count
-                    == conversations.conversations.count else {
+            guard
+                Set(conversations.conversations.map(\.botId)).count
+                    == conversations.conversations.count
+            else {
                 return false
             }
             if let list = snapshot.list {
@@ -774,27 +795,30 @@ actor AidenBotCache {
 
     private static func isCanonicalAvatar(_ data: Data) -> Bool {
         guard !data.isEmpty, data.count <= 4 * 1_048_576, data.count >= 24,
-              data.prefix(8).elementsEqual([137, 80, 78, 71, 13, 10, 26, 10]),
-              data[12..<16].elementsEqual([73, 72, 68, 82]),
-              [UInt8](data.suffix(12)) == [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130],
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetType(source) as String? == "public.png",
-              CGImageSourceGetCount(source) == 1,
-              CGImageSourceGetStatus(source) == .statusComplete,
-              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              properties[kCGImagePropertyPixelWidth] as? Int == 512,
-              properties[kCGImagePropertyPixelHeight] as? Int == 512,
-              let pngProperties = properties[kCGImagePropertyPNGDictionary] as? [CFString: Any],
-              pngProperties[kCGImagePropertyAPNGLoopCount] == nil,
-              pngProperties[kCGImagePropertyAPNGDelayTime] == nil,
-              pngProperties[kCGImagePropertyAPNGUnclampedDelayTime] == nil,
-              CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 2,
-                  kCGImageSourceShouldCacheImmediately: true,
-              ] as CFDictionary) != nil else {
+            data.prefix(8).elementsEqual([137, 80, 78, 71, 13, 10, 26, 10]),
+            data[12..<16].elementsEqual([73, 72, 68, 82]),
+            [UInt8](data.suffix(12)) == [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130],
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            CGImageSourceGetType(source) as String? == "public.png",
+            CGImageSourceGetCount(source) == 1,
+            CGImageSourceGetStatus(source) == .statusComplete,
+            CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            properties[kCGImagePropertyPixelWidth] as? Int == 512,
+            properties[kCGImagePropertyPixelHeight] as? Int == 512,
+            let pngProperties = properties[kCGImagePropertyPNGDictionary] as? [CFString: Any],
+            pngProperties[kCGImagePropertyAPNGLoopCount] == nil,
+            pngProperties[kCGImagePropertyAPNGDelayTime] == nil,
+            pngProperties[kCGImagePropertyAPNGUnclampedDelayTime] == nil,
+            CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 2,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ] as CFDictionary) != nil
+        else {
             return false
         }
         return true
@@ -839,10 +863,11 @@ actor AidenBotCache {
 
     private func pruneAvatars(preserving: URL) {
         let directory = preserving.deletingLastPathComponent()
-        let files = (try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        )) ?? []
+        let files =
+            (try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil
+            )) ?? []
         for file in files where file.standardizedFileURL != preserving.standardizedFileURL {
             try? fileManager.removeItem(at: file)
         }

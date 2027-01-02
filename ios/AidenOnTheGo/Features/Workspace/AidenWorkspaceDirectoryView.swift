@@ -21,7 +21,8 @@ struct AidenWorkspacesDirectoryView: View {
     /// Why a rename or removal sent nothing.
     @State private var refusalNotice: String?
     @State private var hapticScope = UUID()
-    @AppStorage(AidenWorkspaceDefaultApplication.permissionKey) private var defaultWorkspacePermissionRaw = AidenWorkspacePermission.ask.rawValue
+    @AppStorage(AidenWorkspaceDefaultApplication.permissionKey) private var defaultWorkspacePermissionRaw =
+        AidenWorkspacePermission.ask.rawValue
 
     private var archivedWorkspaceIDs: Set<String> {
         archiveStore.archivedWorkspaceIDs(for: coordinator.defaultInstanceId)
@@ -53,10 +54,12 @@ struct AidenWorkspacesDirectoryView: View {
     /// machine's open its page, where Settings works on it, or unarchive.
     @ViewBuilder
     private func machineRows(_ machines: AidenWorkspacesTabMachines, scope: AidenWorkspacesListScope) -> some View {
-        AidenMachineStrip(labels: machines.roster.tabMachines, offline: machines.roster.offlineIDs, filter: machines.filter)
-            .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: 0, bottom: AidenSpacing.xs, trailing: 0))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
+        AidenMachineStrip(
+            labels: machines.roster.tabMachines, offline: machines.roster.offlineIDs, filter: machines.filter
+        )
+        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: 0, bottom: AidenSpacing.xs, trailing: 0))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
         placeholderRows(machines.placeholder(for: scope))
         ForEach(machines.sections(for: scope)) { section in
             if !section.rows.isEmpty {
@@ -93,8 +96,10 @@ struct AidenWorkspacesDirectoryView: View {
         if let refusal = refusalNotice { return (refusal, { refusalNotice = nil }) }
         let notices = coordinator.workspaceSaveNotices.sorted { $0.key.objectId < $1.key.objectId }
         for (id, notice) in notices {
-            guard let workspace = coordinator.hosts.connection(for: id.instanceId)?
-                .workspaces.first(where: { $0.id == id.objectId }) else { continue }
+            guard
+                let workspace = coordinator.hosts.connection(for: id.instanceId)?
+                    .workspaces.first(where: { $0.id == id.objectId })
+            else { continue }
             return ("\(workspace.name): \(notice)", { coordinator.dismissWorkspaceSaveNotice(id) })
         }
         return nil
@@ -107,7 +112,8 @@ struct AidenWorkspacesDirectoryView: View {
         return try? coordinator.ownerContext(for: instanceId)
     }
 
-    private static let refusal = String(localized: "Nothing was sent: this workspace or its computer changed. Pull to refresh and try again.")
+    private static let refusal = String(
+        localized: "Nothing was sent: this workspace or its computer changed. Pull to refresh and try again.")
 
     /// Shows why a tap sent nothing, with a warning haptic, and reads it to
     /// VoiceOver, since focus stays on the row the person acted on.
@@ -127,7 +133,11 @@ struct AidenWorkspacesDirectoryView: View {
         }
         .pickerStyle(.segmented)
         .accessibilityIdentifier("workspaces-scope")
-        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenListRowBackground.cardInset, bottom: AidenSpacing.s, trailing: AidenListRowBackground.cardInset))
+        .listRowInsets(
+            EdgeInsets(
+                top: AidenSpacing.xs, leading: AidenListRowBackground.cardInset, bottom: AidenSpacing.s,
+                trailing: AidenListRowBackground.cardInset)
+        )
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
     }
@@ -170,12 +180,14 @@ struct AidenWorkspacesDirectoryView: View {
             scopePicker
             if let notice = listNotice {
                 AidenWorkspaceSaveNoticeRow(message: notice.message, onDismiss: notice.dismiss)
-                    .listRowInsets(EdgeInsets(
-                        top: 0,
-                        leading: AidenListRowBackground.cardInset + AidenSpacing.s,
-                        bottom: 0,
-                        trailing: AidenListRowBackground.cardInset + AidenSpacing.s
-                    ))
+                    .listRowInsets(
+                        EdgeInsets(
+                            top: 0,
+                            leading: AidenListRowBackground.cardInset + AidenSpacing.s,
+                            bottom: 0,
+                            trailing: AidenListRowBackground.cardInset + AidenSpacing.s
+                        )
+                    )
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
@@ -203,12 +215,14 @@ struct AidenWorkspacesDirectoryView: View {
                 Text("Archived workspaces and their chats are hidden only on this device.")
                     .font(.footnote)
                     .foregroundStyle(palette.secondary)
-                    .listRowInsets(EdgeInsets(
-                        top: 0,
-                        leading: AidenListRowBackground.cardInset + AidenSpacing.s,
-                        bottom: 0,
-                        trailing: AidenListRowBackground.cardInset + AidenSpacing.s
-                    ))
+                    .listRowInsets(
+                        EdgeInsets(
+                            top: 0,
+                            leading: AidenListRowBackground.cardInset + AidenSpacing.s,
+                            bottom: 0,
+                            trailing: AidenListRowBackground.cardInset + AidenSpacing.s
+                        )
+                    )
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
@@ -264,7 +278,9 @@ struct AidenWorkspacesDirectoryView: View {
                     let outcome = await coordinator.createWorkspaceOutcome(.folderless(name: name))
                     if case .success(let workspace) = outcome {
                         let application = await applyGlobalDefault(to: workspace)
-                        coordinator.haptics.play(application.feedback, scope: hapticScope, dedupeKey: "workspace-create:\(workspace.id):\(workspace.revision)")
+                        coordinator.haptics.play(
+                            application.feedback, scope: hapticScope,
+                            dedupeKey: "workspace-create:\(workspace.id):\(workspace.revision)")
                     } else if outcome.isDefinitiveFailure {
                         coordinator.haptics.play(.error, scope: hapticScope)
                     }
@@ -284,7 +300,9 @@ struct AidenWorkspacesDirectoryView: View {
                     let outcome = await coordinator.createWorkspaceOutcome(.scratch)
                     if case .success(let workspace) = outcome {
                         let application = await applyGlobalDefault(to: workspace)
-                        coordinator.haptics.play(application.feedback, scope: hapticScope, dedupeKey: "workspace-create:\(workspace.id):\(workspace.revision)")
+                        coordinator.haptics.play(
+                            application.feedback, scope: hapticScope,
+                            dedupeKey: "workspace-create:\(workspace.id):\(workspace.revision)")
                     } else if outcome.isDefinitiveFailure {
                         coordinator.haptics.play(.error, scope: hapticScope)
                     }
@@ -314,11 +332,13 @@ struct AidenWorkspacesDirectoryView: View {
                 // other changes to the workspace; a refusal puts the old name
                 // back with a notice, and the typed name stays for a retry.
                 guard let context = ownerContext,
-                      let save = coordinator.enqueueWorkspaceSave(workspace, name: trimmedName, on: context) else {
+                    let save = coordinator.enqueueWorkspaceSave(workspace, name: trimmedName, on: context)
+                else {
                     refuse(Self.refusal)
                     return
                 }
-                coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "workspace-rename:\(workspace.id):\(trimmedName)")
+                coordinator.haptics.play(
+                    .success, scope: hapticScope, dedupeKey: "workspace-rename:\(workspace.id):\(trimmedName)")
                 Task {
                     if case .success = await save.value { retainedRenameDraftWorkspaceID = nil }
                 }
@@ -329,7 +349,9 @@ struct AidenWorkspacesDirectoryView: View {
                     || coordinator.connectionState != .connected
             )
         } message: {
-            Text("This updates the workspace name in Aiden Agent on your computer and paired clients. It does not rename the folder on disk.")
+            Text(
+                "This updates the workspace name in Aiden Agent on your computer and paired clients. It does not rename the folder on disk."
+            )
         }
         .alert(
             "Archive on This Device?",
@@ -349,7 +371,9 @@ struct AidenWorkspacesDirectoryView: View {
                 workspacePendingFirstArchive = nil
             }
         } message: {
-            Text("This hides the workspace and its chats only on this iPhone or iPad. It stays available in Aiden Agent on your computer and on other devices.")
+            Text(
+                "This hides the workspace and its chats only on this iPhone or iPad. It stays available in Aiden Agent on your computer and on other devices."
+            )
         }
         .alert(
             "Remove from Aiden Agent?",
@@ -366,11 +390,13 @@ struct AidenWorkspacesDirectoryView: View {
                 // phone's other changes to the workspace; a refusal brings
                 // the row back with a notice.
                 guard let context = ownerContext,
-                      let removal = coordinator.enqueueWorkspaceRemoval(workspace, on: context) else {
+                    let removal = coordinator.enqueueWorkspaceRemoval(workspace, on: context)
+                else {
                     refuse(Self.refusal)
                     return
                 }
-                coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "workspace-remove:\(workspace.id):\(workspace.revision)")
+                coordinator.haptics.play(
+                    .success, scope: hapticScope, dedupeKey: "workspace-remove:\(workspace.id):\(workspace.revision)")
                 Task {
                     guard case .success = await removal.value else { return }
                     archiveStore.forget(workspaceID: workspace.id, instanceID: context.instanceId)
@@ -378,7 +404,9 @@ struct AidenWorkspacesDirectoryView: View {
             }
             .disabled(coordinator.connectionState != .connected)
         } message: {
-            Text("This unregisters the workspace from Aiden Agent and paired clients. Its folder, files, and chats stay on your computer, but its chats will no longer be listed. Delete the folder separately in your system file manager if you no longer need it.")
+            Text(
+                "This unregisters the workspace from Aiden Agent and paired clients. Its folder, files, and chats stay on your computer, but its chats will no longer be listed. Delete the folder separately in your system file manager if you no longer need it."
+            )
         }
     }
 
@@ -391,11 +419,15 @@ struct AidenWorkspacesDirectoryView: View {
                 Label("New Workspace", systemImage: "folder.badge.plus")
             }
 
-            Button { isConfirmingScratch = true } label: {
+            Button {
+                isConfirmingScratch = true
+            } label: {
                 Label("New Managed Scratch", systemImage: "hammer")
             }
 
-            Button { isShowingFolderBrowser = true } label: {
+            Button {
+                isShowingFolderBrowser = true
+            } label: {
                 Label("Add Folder", systemImage: "folder.badge.plus")
             }
         } label: {
@@ -485,7 +517,9 @@ struct AidenWorkspacesDirectoryView: View {
     @MainActor
     private func applyGlobalDefault(to workspace: AidenWorkspace) async -> AidenWorkspaceDefaultApplication {
         let permission = AidenWorkspacePermission(rawValue: defaultWorkspacePermissionRaw) ?? .ask
-        return await .applying(permission, to: workspace) { await coordinator.updateWorkspace(workspace, permission: $0) }
+        return await .applying(permission, to: workspace) {
+            await coordinator.updateWorkspace(workspace, permission: $0)
+        }
     }
 }
 
@@ -518,7 +552,9 @@ private struct AidenWorkspaceInteractiveRow: View {
                 .accessibilityHint("Unarchives this workspace on this device.")
                 .aidenListCardRow(card)
             } else {
-                AidenWorkspaceOpenRow(workspace: workspace, route: tabChrome.route(workspace), tabChrome: tabChrome, scrollRow: scrollRow, card: card)
+                AidenWorkspaceOpenRow(
+                    workspace: workspace, route: tabChrome.route(workspace), tabChrome: tabChrome, scrollRow: scrollRow,
+                    card: card)
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
@@ -597,12 +633,15 @@ struct AidenWorkspaceRow: View {
 
     var body: some View {
         AidenListRowLayout(isStacked: false, hasSummary: true, markStyle: .avatar(markSize)) {
-            Image(systemName: workspace.isManagedWorktree ? "hammer" : workspace.hasFolder ? "folder" : "folder.badge.questionmark")
-                .resizable()
-                .scaledToFit()
-                .frame(width: markSize * 0.8, height: markSize * 0.8)
-                .foregroundStyle(palette.secondary)
-                .accessibilityHidden(true)
+            Image(
+                systemName: workspace.isManagedWorktree
+                    ? "hammer" : workspace.hasFolder ? "folder" : "folder.badge.questionmark"
+            )
+            .resizable()
+            .scaledToFit()
+            .frame(width: markSize * 0.8, height: markSize * 0.8)
+            .foregroundStyle(palette.secondary)
+            .accessibilityHidden(true)
         } title: {
             Text(workspace.name)
                 .font(.body)
@@ -637,7 +676,9 @@ private struct AidenWorkspaceOpenRow: View {
     private var isSelected: Bool { tabChrome.selection == route }
 
     var body: some View {
-        Button { tabChrome.onOpen(route) } label: {
+        Button {
+            tabChrome.onOpen(route)
+        } label: {
             AidenWorkspaceRow(workspace: workspace)
                 .contentShape(Rectangle())
                 .aidenListScrollRow(scrollRow)

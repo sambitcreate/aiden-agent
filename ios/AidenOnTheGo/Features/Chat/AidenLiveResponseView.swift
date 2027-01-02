@@ -102,9 +102,9 @@ struct AidenLiveResponseView: View {
     private var liveFooter: some View {
         HStack(spacing: 0) {
             if let start = AidenTurnElapsed.liveStart(
-                   timeline: model.activityTimeline,
-                   messages: model.chat.messages
-               ) {
+                timeline: model.activityTimeline,
+                messages: model.chat.messages
+            ) {
                 AidenLiveElapsedLabel(start: start)
             }
             Spacer(minLength: 0)
@@ -132,7 +132,9 @@ struct AidenLiveResponseView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Aiden is waiting for the network to return")
                 .transition(.opacity)
-            } else if chronologicalRows == nil && model.isStreaming && model.reasoning.isEmpty && model.activityTimeline?.steps.isEmpty != false {
+            } else if chronologicalRows == nil && model.isStreaming && model.reasoning.isEmpty
+                && model.activityTimeline?.steps.isEmpty != false
+            {
                 let activity = activity
                 HStack(spacing: 8) {
                     AidenActivityMark(mark: activity.mark, size: 20, color: palette.foreground)
@@ -153,7 +155,7 @@ struct AidenLiveResponseView: View {
                     ),
                     active: reasoningActive
                 )
-                    .transition(.opacity)
+                .transition(.opacity)
             }
 
             if chronologicalRows == nil, let timeline = model.activityTimeline, !visibleActivitySteps.isEmpty {
@@ -164,12 +166,14 @@ struct AidenLiveResponseView: View {
                     showsRunningRowsWhenCollapsed: presentationStyle != .botMessages,
                     steps: visibleActivitySteps
                 )
-                    .transition(.opacity)
-            } else if chronologicalRows == nil && AidenAgentActivityPresentation.showsLiveToolRows(
-                model.tools,
-                timeline: model.activityTimeline,
-                reasoningVisible: !model.reasoning.isEmpty
-            ) {
+                .transition(.opacity)
+            } else if chronologicalRows == nil
+                && AidenAgentActivityPresentation.showsLiveToolRows(
+                    model.tools,
+                    timeline: model.activityTimeline,
+                    reasoningVisible: !model.reasoning.isEmpty
+                )
+            {
                 AidenToolActivityCard(tools: model.tools)
             }
 
@@ -198,29 +202,30 @@ struct AidenLiveResponseView: View {
                     stoppedStepIDs: model.activityTimeline?.userStoppedStepIDs ?? [],
                     loadRecording: liveRecordingLoader,
                     imageSlotContent: { call in
-                        AnyView(ForEach(imageGenerationItems.filter { $0.id == call }) { item in
-                            AidenImageGenerationPlaceholderView(item: item)
-                                .transition(.opacity)
-                        })
+                        AnyView(
+                            ForEach(imageGenerationItems.filter { $0.id == call }) { item in
+                                AidenImageGenerationPlaceholderView(item: item)
+                                    .transition(.opacity)
+                            })
                     },
                     groupScope: model.activityTimeline?.generationId ?? ""
                 )
-                    .contextMenu {
-                        if !visibleText.isEmpty {
-                            Button {
-                                UIPasteboard.general.string = visibleText
-                            } label: {
-                                Label("Copy", systemImage: "doc.on.doc")
-                            }
+                .contextMenu {
+                    if !visibleText.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = visibleText
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.doc")
                         }
                     }
-                    .accessibilityActions {
-                        if !visibleText.isEmpty {
-                            Button("Copy response") {
-                                UIPasteboard.general.string = visibleText
-                            }
+                }
+                .accessibilityActions {
+                    if !visibleText.isEmpty {
+                        Button("Copy response") {
+                            UIPasteboard.general.string = visibleText
                         }
                     }
+                }
             }
 
             let placedSlots = chronologicalRows.map(AidenChronologicalProjection.placedImageSlots) ?? []
@@ -230,9 +235,10 @@ struct AidenLiveResponseView: View {
             }
 
             if let visualizingLabel,
-               !(chronologicalRows?.contains(where: { row in
-                   row.kind == .tool && row.steps.contains(where: { $0.toolName == "render_artifact" && $0.isActive })
-               }) ?? false) {
+                !(chronologicalRows?.contains(where: { row in
+                    row.kind == .tool && row.steps.contains(where: { $0.toolName == "render_artifact" && $0.isActive })
+                }) ?? false)
+            {
                 AidenActivityPhaseCard(label: visualizingLabel)
                     .transition(.opacity)
             }
@@ -251,7 +257,9 @@ struct AidenLiveResponseView: View {
                         hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
                         canAllow: card.canAllow
                     )?.text,
-                    answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping),
+                    answersEnabled:
+                        !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval
+                        || model.isStopping),
                     onAnswer: { button in
                         Task { await model.respondToApproval(button: button, approvalID: approval.id) }
                     }
@@ -275,7 +283,10 @@ struct AidenLiveResponseView: View {
                         Task { await model.respondToApproval(.allow, approvalID: approval.id, scope: scope) }
                     }
                 )
-                .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping)
+                .disabled(
+                    !model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval
+                        || model.isStopping
+                )
                 .id(approval.id)
             }
 
@@ -285,7 +296,7 @@ struct AidenLiveResponseView: View {
                     .background {
                         if presentationStyle == .botMessages {
                             AidenBotMessageBubbleShape()
-                            .fill(Color(uiColor: .secondarySystemFill))
+                                .fill(Color(uiColor: .secondarySystemFill))
                         }
                     }
                     .frame(

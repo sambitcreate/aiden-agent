@@ -85,16 +85,20 @@ enum AidenLiveVoiceStatus: Decodable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         if try values.decode(Bool.self, forKey: .available) {
-            try AidenLiveVoiceWire.rejectUnknownKeys(decoder, allowed: ["available", "camera", "maxDurationSeconds"], label: "live.status")
+            try AidenLiveVoiceWire.rejectUnknownKeys(
+                decoder, allowed: ["available", "camera", "maxDurationSeconds"], label: "live.status")
             self = .available(
                 camera: try values.decode(Bool.self, forKey: .camera),
-                maxDurationSeconds: try AidenLiveVoiceWire.positive(values, .maxDurationSeconds, label: "live.status.maxDurationSeconds")
+                maxDurationSeconds: try AidenLiveVoiceWire.positive(
+                    values, .maxDurationSeconds, label: "live.status.maxDurationSeconds")
             )
         } else {
-            try AidenLiveVoiceWire.rejectUnknownKeys(decoder, allowed: ["available", "reason", "message"], label: "live.status")
+            try AidenLiveVoiceWire.rejectUnknownKeys(
+                decoder, allowed: ["available", "reason", "message"], label: "live.status")
             self = .unavailable(
                 reason: try values.decode(AidenLiveVoiceUnavailableReason.self, forKey: .reason),
-                message: try AidenLiveVoiceWire.text(values, .message, max: AidenLiveVoiceWire.maxMessageCharacters, label: "live.status.message")
+                message: try AidenLiveVoiceWire.text(
+                    values, .message, max: AidenLiveVoiceWire.maxMessageCharacters, label: "live.status.message")
             )
         }
     }
@@ -123,22 +127,33 @@ struct AidenLiveVoiceSession: Decodable, Equatable, Sendable {
     private enum FormatKeys: String, CodingKey { case encoding, sampleRate, channels, chunkMs, maxBytesPerPost }
 
     init(from decoder: Decoder) throws {
-        try AidenLiveVoiceWire.rejectUnknownKeys(decoder, allowed: ["sessionId", "input", "output", "camera", "maxDurationSeconds"], label: "live.session")
+        try AidenLiveVoiceWire.rejectUnknownKeys(
+            decoder, allowed: ["sessionId", "input", "output", "camera", "maxDurationSeconds"], label: "live.session")
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessionId = try values.decode(String.self, forKey: .sessionId)
-        guard AidenLiveVoiceWire.isSessionId(sessionId) else { throw AidenRemoteContractError.unsafePayloadField("live.session.sessionId") }
+        guard AidenLiveVoiceWire.isSessionId(sessionId) else {
+            throw AidenRemoteContractError.unsafePayloadField("live.session.sessionId")
+        }
 
         let input = try values.nestedContainer(keyedBy: FormatKeys.self, forKey: .input)
-        try Self.requireFormat(input, keys: Set(input.allKeys.map(\.stringValue)), sampleRate: AidenLiveVoiceWire.inputSampleRate, extra: ["chunkMs", "maxBytesPerPost"])
+        try Self.requireFormat(
+            input, keys: Set(input.allKeys.map(\.stringValue)), sampleRate: AidenLiveVoiceWire.inputSampleRate,
+            extra: ["chunkMs", "maxBytesPerPost"])
         chunkMs = try AidenLiveVoiceWire.positive(input, .chunkMs, label: "live.session.input.chunkMs")
-        maxBytesPerPost = try AidenLiveVoiceWire.positive(input, .maxBytesPerPost, label: "live.session.input.maxBytesPerPost")
-        guard maxBytesPerPost % (chunkMs * 32) == 0 else { throw AidenRemoteContractError.unsafePayloadField("live.session.input.maxBytesPerPost") }
+        maxBytesPerPost = try AidenLiveVoiceWire.positive(
+            input, .maxBytesPerPost, label: "live.session.input.maxBytesPerPost")
+        guard maxBytesPerPost % (chunkMs * 32) == 0 else {
+            throw AidenRemoteContractError.unsafePayloadField("live.session.input.maxBytesPerPost")
+        }
 
         let output = try values.nestedContainer(keyedBy: FormatKeys.self, forKey: .output)
-        try Self.requireFormat(output, keys: Set(output.allKeys.map(\.stringValue)), sampleRate: AidenLiveVoiceWire.outputSampleRate, extra: [])
+        try Self.requireFormat(
+            output, keys: Set(output.allKeys.map(\.stringValue)), sampleRate: AidenLiveVoiceWire.outputSampleRate,
+            extra: [])
 
         camera = try values.decode(Bool.self, forKey: .camera)
-        maxDurationSeconds = try AidenLiveVoiceWire.positive(values, .maxDurationSeconds, label: "live.session.maxDurationSeconds")
+        maxDurationSeconds = try AidenLiveVoiceWire.positive(
+            values, .maxDurationSeconds, label: "live.session.maxDurationSeconds")
     }
 
     private static func requireFormat(
@@ -148,9 +163,10 @@ struct AidenLiveVoiceSession: Decodable, Equatable, Sendable {
         extra: Set<String>
     ) throws {
         guard keys.isSubset(of: Set(["encoding", "sampleRate", "channels"]).union(extra)),
-              try values.decode(String.self, forKey: .encoding) == "pcm_s16le",
-              try values.decode(Int.self, forKey: .sampleRate) == sampleRate,
-              try values.decode(Int.self, forKey: .channels) == 1 else {
+            try values.decode(String.self, forKey: .encoding) == "pcm_s16le",
+            try values.decode(Int.self, forKey: .sampleRate) == sampleRate,
+            try values.decode(Int.self, forKey: .channels) == 1
+        else {
             throw AidenRemoteContractError.unsafePayloadField("live.session.format")
         }
     }
@@ -200,10 +216,12 @@ enum AidenLiveVoiceEvent: Decodable, Equatable, Sendable {
             self = .turnComplete
         case "audio":
             try only(["data"])
-            let text = try AidenLiveVoiceWire.text(values, .data, max: AidenLiveVoiceWire.maxAudioEventCharacters, label: "live.event.data")
+            let text = try AidenLiveVoiceWire.text(
+                values, .data, max: AidenLiveVoiceWire.maxAudioEventCharacters, label: "live.event.data")
             guard text.utf8.count % 4 == 0,
-                  let data = Data(base64Encoded: text),
-                  data.count <= AidenLiveVoiceWire.maxAudioEventBytes else {
+                let data = Data(base64Encoded: text),
+                data.count <= AidenLiveVoiceWire.maxAudioEventBytes
+            else {
                 throw AidenRemoteContractError.unsafePayloadField("live.event.data")
             }
             self = .audio(data)
@@ -212,7 +230,8 @@ enum AidenLiveVoiceEvent: Decodable, Equatable, Sendable {
             self = .caption(
                 line: try AidenLiveVoiceWire.positive(values, .line, label: "live.event.line"),
                 role: try values.decode(AidenLiveVoiceCaptionRole.self, forKey: .role),
-                text: try AidenLiveVoiceWire.text(values, .text, max: AidenLiveVoiceWire.maxCaptionCharacters, label: "live.event.text"),
+                text: try AidenLiveVoiceWire.text(
+                    values, .text, max: AidenLiveVoiceWire.maxCaptionCharacters, label: "live.event.text"),
                 isFinal: try values.decode(Bool.self, forKey: .final)
             )
         case "ended":
@@ -220,7 +239,8 @@ enum AidenLiveVoiceEvent: Decodable, Equatable, Sendable {
             self = .ended(
                 reason: try values.decode(AidenLiveVoiceEndReason.self, forKey: .reason),
                 message: values.contains(.message)
-                    ? try AidenLiveVoiceWire.text(values, .message, max: AidenLiveVoiceWire.maxMessageCharacters, label: "live.event.message")
+                    ? try AidenLiveVoiceWire.text(
+                        values, .message, max: AidenLiveVoiceWire.maxMessageCharacters, label: "live.event.message")
                     : nil
             )
         default:

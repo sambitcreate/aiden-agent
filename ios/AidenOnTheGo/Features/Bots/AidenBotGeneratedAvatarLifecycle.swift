@@ -62,50 +62,61 @@ enum AidenBotGeneratedAvatarNormalizer {
         guard !data.isEmpty, data.count <= maximumSourceBytes else {
             throw AidenBotGeneratedAvatarError.sourceTooLarge
         }
-        guard let source = CGImageSourceCreateWithData(
-            data as CFData,
-            [kCGImageSourceShouldCache: false] as CFDictionary
-        ), CGImageSourceGetCount(source) == 1,
-           CGImageSourceGetStatus(source) == .statusComplete,
-           CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-           let typeIdentifier = CGImageSourceGetType(source) as String?,
-           let type = UTType(typeIdentifier), type.conforms(to: .image) else {
+        guard
+            let source = CGImageSourceCreateWithData(
+                data as CFData,
+                [kCGImageSourceShouldCache: false] as CFDictionary
+            ), CGImageSourceGetCount(source) == 1,
+            CGImageSourceGetStatus(source) == .statusComplete,
+            CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+            let typeIdentifier = CGImageSourceGetType(source) as String?,
+            let type = UTType(typeIdentifier), type.conforms(to: .image)
+        else {
             throw AidenBotGeneratedAvatarError.unsupportedImage
         }
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
-            as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0,
-              width <= maximumSourceDimension, height <= maximumSourceDimension,
-              width <= maximumSourcePixels / height else {
+        guard
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+                as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int,
+            let height = properties[kCGImagePropertyPixelHeight] as? Int,
+            width > 0, height > 0,
+            width <= maximumSourceDimension, height <= maximumSourceDimension,
+            width <= maximumSourcePixels / height
+        else {
             throw AidenBotGeneratedAvatarError.invalidImage
         }
         if let png = properties[kCGImagePropertyPNGDictionary] as? [CFString: Any],
-           png[kCGImagePropertyAPNGLoopCount] != nil
-            || png[kCGImagePropertyAPNGDelayTime] != nil
-            || png[kCGImagePropertyAPNGUnclampedDelayTime] != nil {
+            png[kCGImagePropertyAPNGLoopCount] != nil
+                || png[kCGImagePropertyAPNGDelayTime] != nil
+                || png[kCGImagePropertyAPNGUnclampedDelayTime] != nil
+        {
             throw AidenBotGeneratedAvatarError.invalidImage
         }
-        guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: decodeEdge,
-            kCGImageSourceShouldCacheImmediately: true,
-        ] as CFDictionary) else {
+        guard
+            let decoded = CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: decodeEdge,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ] as CFDictionary)
+        else {
             throw AidenBotGeneratedAvatarError.invalidImage
         }
 
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
-        guard let context = CGContext(
-            data: nil,
-            width: edge,
-            height: edge,
-            bitsPerComponent: 8,
-            bytesPerRow: edge * 4,
-            space: colorSpace ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
+        guard
+            let context = CGContext(
+                data: nil,
+                width: edge,
+                height: edge,
+                bitsPerComponent: 8,
+                bytesPerRow: edge * 4,
+                space: colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else {
             throw AidenBotGeneratedAvatarError.invalidImage
         }
         context.interpolationQuality = .high
@@ -129,12 +140,14 @@ enum AidenBotGeneratedAvatarNormalizer {
         }
 
         let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            output,
-            UTType.png.identifier as CFString,
-            1,
-            nil
-        ) else {
+        guard
+            let destination = CGImageDestinationCreateWithData(
+                output,
+                UTType.png.identifier as CFString,
+                1,
+                nil
+            )
+        else {
             throw AidenBotGeneratedAvatarError.invalidImage
         }
         CGImageDestinationAddImage(destination, rendered, nil)
@@ -150,7 +163,8 @@ enum AidenBotGeneratedAvatarNormalizer {
 
     static func representsSameImage(_ lhs: Data, _ rhs: Data) -> Bool {
         guard let normalizedLHS = try? normalize(lhs),
-              let normalizedRHS = try? normalize(rhs) else { return false }
+            let normalizedRHS = try? normalize(rhs)
+        else { return false }
         return SHA256.hash(data: normalizedLHS) == SHA256.hash(data: normalizedRHS)
     }
 }
@@ -236,9 +250,10 @@ final class AidenBotGeneratedAvatarModel {
 
     private var canMutate: Bool {
         guard coordinator.botConnectionState(on: machine) == .connected,
-              coordinator.botInstallation(on: machine)?.canWriteBots == true,
-              let context = capturedContext, coordinator.holds(context),
-              authoritativeBot?.health == .ready else { return false }
+            coordinator.botInstallation(on: machine)?.canWriteBots == true,
+            let context = capturedContext, coordinator.holds(context),
+            authoritativeBot?.health == .ready
+        else { return false }
         return true
     }
 
@@ -246,11 +261,12 @@ final class AidenBotGeneratedAvatarModel {
     /// authority, then reloads only authenticated canonical bytes.
     func sessionDidChangeAndRefresh() async {
         let nextIdentity = sessionIdentity
-        let authorityChanged = lastSessionIdentity.map {
-            $0.instanceID != nextIdentity.instanceID
-                || $0.deviceID != nextIdentity.deviceID
-                || $0.capabilityRevision != nextIdentity.capabilityRevision
-        } ?? true
+        let authorityChanged =
+            lastSessionIdentity.map {
+                $0.instanceID != nextIdentity.instanceID
+                    || $0.deviceID != nextIdentity.deviceID
+                    || $0.capabilityRevision != nextIdentity.capabilityRevision
+            } ?? true
         lastSessionIdentity = nextIdentity
         if authorityChanged {
             clearAllRasterState()
@@ -306,7 +322,8 @@ final class AidenBotGeneratedAvatarModel {
             return
         } catch {
             if let context = requestContext, coordinator.holds(context),
-               await coordinator.handleCredentialRevocation(error, context: context) {
+                await coordinator.handleCredentialRevocation(error, context: context)
+            {
                 clearAllRasterState()
                 return
             }
@@ -332,18 +349,20 @@ final class AidenBotGeneratedAvatarModel {
             ]
             let values = try url.resourceValues(forKeys: resourceKeys)
             guard values.isRegularFile == true,
-                  values.isSymbolicLink != true,
-                  let size = values.fileSize,
-                  size > 0,
-                  size <= AidenBotGeneratedAvatarNormalizer.maximumSourceBytes else {
+                values.isSymbolicLink != true,
+                let size = values.fileSize,
+                size > 0,
+                size <= AidenBotGeneratedAvatarNormalizer.maximumSourceBytes
+            else {
                 throw AidenBotGeneratedAvatarError.sourceTooLarge
             }
             let data = try Data(contentsOf: url, options: [.mappedIfSafe])
             let revalidated = try url.resourceValues(forKeys: resourceKeys)
             guard revalidated.isRegularFile == true,
-                  revalidated.isSymbolicLink != true,
-                  revalidated.fileSize == size,
-                  data.count == size else {
+                revalidated.isSymbolicLink != true,
+                revalidated.fileSize == size,
+                data.count == size
+            else {
                 throw AidenBotGeneratedAvatarError.invalidImage
             }
             try await finishCandidateIngestion(data, generation: generation)
@@ -382,7 +401,8 @@ final class AidenBotGeneratedAvatarModel {
 
     func useCandidate() async {
         guard canUseCandidate, let context = capturedContext,
-              let candidateBytes else {
+            let candidateBytes
+        else {
             errorMessage = AidenBotGeneratedAvatarError.unavailable.localizedDescription
             return
         }
@@ -403,9 +423,10 @@ final class AidenBotGeneratedAvatarModel {
             let client = try coordinator.remoteClient(for: context)
             let attempt: AidenBotGeneratedAvatarUploadAttempt
             if let retained = uploadAttempt,
-               retained.context == context,
-               retained.botID == botID,
-               retained.candidateDigest == digest {
+                retained.context == context,
+                retained.botID == botID,
+                retained.candidateDigest == digest
+            {
                 // Reconcile before replaying an ambiguous request. If no
                 // authoritative change is visible, the same exact key and
                 // revision are safe to retry; a fresh key is never substituted.
@@ -415,9 +436,10 @@ final class AidenBotGeneratedAvatarModel {
                     generation: generation
                 )
                 guard uploadAttempt == retained,
-                      isCurrent(context, generation: generation),
-                      authoritativeBot.map(aidenBotAvatarExpectedRevision)
-                        == retained.expectedRevision else { return }
+                    isCurrent(context, generation: generation),
+                    authoritativeBot.map(aidenBotAvatarExpectedRevision)
+                        == retained.expectedRevision
+                else { return }
                 attempt = retained
             } else {
                 let fresh = try await refreshAuthoritativeBeforeMutation(
@@ -426,15 +448,17 @@ final class AidenBotGeneratedAvatarModel {
                     generation: generation
                 )
                 guard activeMutationToken == mutationToken,
-                      fresh.health == .ready,
-                      isCurrent(context, generation: generation) else {
+                    fresh.health == .ready,
+                    isCurrent(context, generation: generation)
+                else {
                     throw AidenBotGeneratedAvatarError.unavailable
                 }
                 guard fresh.avatar.asset?.assetRevision == observedAssetRevision else {
                     self.candidateBytes = nil
                     candidateImage = nil
                     phase = .idle
-                    errorMessage = "The Bot photo changed on your paired computer. Review it before choosing a new image."
+                    errorMessage =
+                        "The Bot photo changed on your paired computer. Review it before choosing a new image."
                     return
                 }
                 attempt = .init(
@@ -489,7 +513,8 @@ final class AidenBotGeneratedAvatarModel {
                     generation: generation
                 )
                 if !aidenBotAvatarMutationFailureIsAmbiguous(error),
-                   uploadAttempt == sentAttempt {
+                    uploadAttempt == sentAttempt
+                {
                     uploadAttempt = nil
                 }
             } else if isCurrent(context, generation: generation) {
@@ -522,9 +547,10 @@ final class AidenBotGeneratedAvatarModel {
             if let retained = deleteAttempt, retained.context == context {
                 await reconcileRevert(attempt: retained, generation: generation)
                 guard deleteAttempt == retained,
-                      isCurrent(context, generation: generation),
-                      authoritativeBot.map(aidenBotAvatarExpectedRevision)
-                        == retained.expectedRevision else { return }
+                    isCurrent(context, generation: generation),
+                    authoritativeBot.map(aidenBotAvatarExpectedRevision)
+                        == retained.expectedRevision
+                else { return }
                 attempt = retained
             } else {
                 let fresh = try await refreshAuthoritativeBeforeMutation(
@@ -533,8 +559,9 @@ final class AidenBotGeneratedAvatarModel {
                     generation: generation
                 )
                 guard activeMutationToken == mutationToken,
-                      fresh.health == .ready, fresh.avatar.asset != nil,
-                      isCurrent(context, generation: generation) else {
+                    fresh.health == .ready, fresh.avatar.asset != nil,
+                    isCurrent(context, generation: generation)
+                else {
                     throw AidenBotGeneratedAvatarError.unavailable
                 }
                 guard fresh.avatar.asset?.assetRevision == observedAssetRevision else {
@@ -575,7 +602,8 @@ final class AidenBotGeneratedAvatarModel {
             if let sentAttempt {
                 await reconcileRevert(attempt: sentAttempt, generation: generation)
                 if !aidenBotAvatarMutationFailureIsAmbiguous(error),
-                   deleteAttempt == sentAttempt {
+                    deleteAttempt == sentAttempt
+                {
                     deleteAttempt = nil
                 }
             } else if isCurrent(context, generation: generation) {
@@ -606,7 +634,8 @@ final class AidenBotGeneratedAvatarModel {
         }.value
         try Task.checkCancellation()
         guard operationGeneration == generation,
-              let image = UIImage(data: normalized) else { return }
+            let image = UIImage(data: normalized)
+        else { return }
         candidateBytes = normalized
         candidateImage = image
         uploadAttempt = nil
@@ -641,9 +670,10 @@ final class AidenBotGeneratedAvatarModel {
             assetRevision: expectedAsset.assetRevision
         )
         guard expectedAsset.byteSize == content.data.count,
-              AidenBotGeneratedAvatarNormalizer.representsSameImage(candidate, content.data),
-              isCurrent(attempt.context, generation: generation),
-              uploadAttempt == attempt else {
+            AidenBotGeneratedAvatarNormalizer.representsSameImage(candidate, content.data),
+            isCurrent(attempt.context, generation: generation),
+            uploadAttempt == attempt
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         await publishCanonical(detail: detail, content: content, context: attempt.context)
@@ -694,13 +724,15 @@ final class AidenBotGeneratedAvatarModel {
                 // No authoritative change is visible. Keep the exact request
                 // identity so a deliberate retry reuses the same key.
                 phase = .ready
-                errorMessage = "Aiden couldn’t confirm whether the photo was saved. Try again to safely check the same upload."
+                errorMessage =
+                    "Aiden couldn’t confirm whether the photo was saved. Try again to safely check the same upload."
             } else {
                 uploadAttempt = nil
                 candidateBytes = nil
                 candidateImage = nil
                 phase = .idle
-                errorMessage = "The Bot photo changed on your paired computer. Review the current photo before replacing it."
+                errorMessage =
+                    "The Bot photo changed on your paired computer. Review the current photo before replacing it."
             }
         } catch is CancellationError {
             if isCurrent(attempt.context, generation: generation), uploadAttempt == attempt {
@@ -715,7 +747,8 @@ final class AidenBotGeneratedAvatarModel {
             }
             guard isCurrent(attempt.context, generation: generation), uploadAttempt == attempt else { return }
             phase = .ready
-            errorMessage = "Aiden couldn’t verify which photo reached your paired computer. Reconnect, then retry this same upload."
+            errorMessage =
+                "Aiden couldn’t verify which photo reached your paired computer. Reconnect, then retry this same upload."
         }
     }
 
@@ -806,16 +839,18 @@ final class AidenBotGeneratedAvatarModel {
             botId: botID,
             assetRevision: asset.assetRevision
         ), isCurrent(context, generation: generation),
-           loadAttempt.map(isCurrent) ?? true,
-           let image = UIImage(data: cached) {
+            loadAttempt.map(isCurrent) ?? true,
+            let image = UIImage(data: cached)
+        {
             currentBytes = cached
             currentImage = image
             return
         }
         let content = try await client.botAvatar(botId: botID, assetRevision: asset.assetRevision)
         guard content.assetRevision == asset.assetRevision,
-              isCurrent(context, generation: generation),
-              loadAttempt.map(isCurrent) ?? true else {
+            isCurrent(context, generation: generation),
+            loadAttempt.map(isCurrent) ?? true
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         await publishCanonical(
@@ -867,10 +902,11 @@ final class AidenBotGeneratedAvatarModel {
         loadAttempt: AidenBotGeneratedAvatarLoadAttempt? = nil
     ) async {
         guard coordinator.holds(context), detail.id == botID,
-              detail.avatar.asset?.assetRevision == content.assetRevision,
-              detail.avatar.asset?.byteSize == content.data.count,
-              loadAttempt.map(isCurrent) ?? true,
-              let image = UIImage(data: content.data) else { return }
+            detail.avatar.asset?.assetRevision == content.assetRevision,
+            detail.avatar.asset?.byteSize == content.data.count,
+            loadAttempt.map(isCurrent) ?? true,
+            let image = UIImage(data: content.data)
+        else { return }
         authoritativeBot = detail
         currentBytes = content.data
         currentImage = image
@@ -1057,8 +1093,9 @@ struct AidenBotCanonicalAvatarView: View {
     @MainActor
     private func loadCanonicalImage(expected: AidenBotCanonicalAvatarLoadIdentity) async {
         guard let asset = avatar.asset,
-              let instanceID = expected.instanceID,
-              let deviceID = expected.deviceID else {
+            let instanceID = expected.instanceID,
+            let deviceID = expected.deviceID
+        else {
             canonicalImage = nil
             loadedCacheKey = nil
             return
@@ -1085,7 +1122,8 @@ struct AidenBotCanonicalAvatarView: View {
             botId: botID,
             assetRevision: asset.assetRevision
         ), loadIdentity == expected, !Task.isCancelled,
-           let image = UIImage(data: cached) {
+            let image = UIImage(data: cached)
+        {
             AidenBotCanonicalAvatarMemoryCache.shared.insert(image, for: cacheKey)
             canonicalImage = image
             loadedCacheKey = cacheKey
@@ -1094,7 +1132,8 @@ struct AidenBotCanonicalAvatarView: View {
         guard expected.connection == "connected" else { return }
         var context: AidenRemoteRequestContext?
         do {
-            let captured = try machine == nil
+            let captured =
+                try machine == nil
                 ? coordinator.requestContext(for: instanceID)
                 : coordinator.ownerContext(for: instanceID)
             context = captured
@@ -1104,9 +1143,10 @@ struct AidenBotCanonicalAvatarView: View {
                 assetRevision: asset.assetRevision
             )
             guard content.assetRevision == asset.assetRevision,
-                  content.data.count == asset.byteSize,
-                  coordinator.holds(captured), loadIdentity == expected,
-                  !Task.isCancelled, let image = UIImage(data: content.data) else { return }
+                content.data.count == asset.byteSize,
+                coordinator.holds(captured), loadIdentity == expected,
+                !Task.isCancelled, let image = UIImage(data: content.data)
+            else { return }
             AidenBotCanonicalAvatarMemoryCache.shared.insert(image, for: cacheKey)
             canonicalImage = image
             loadedCacheKey = cacheKey

@@ -9,7 +9,9 @@ struct AidenOpenWorkEditorView: View {
         NavigationStack {
             Form {
                 if !model.canWrite {
-                    Section { Text("Connect to your paired computer with Bot write access to save. Your draft is kept.") }
+                    Section {
+                        Text("Connect to your paired computer with Bot write access to save. Your draft is kept.")
+                    }
                 }
                 if model.uncertain { AidenOpenWorkPendingSection(model: model) }
                 if let conflict = model.conflict {
@@ -33,7 +35,11 @@ struct AidenOpenWorkEditorView: View {
                     }
                 }
                 if model.wasRemoved {
-                    Section { Text("This item was removed on your computer. Your draft is kept for reference and can’t recreate that item.") }
+                    Section {
+                        Text(
+                            "This item was removed on your computer. Your draft is kept for reference and can’t recreate that item."
+                        )
+                    }
                 }
                 if let stop = model.baseline?.lastStop, !stop.state.isTerminal {
                     Section { Text(stop.description) }
@@ -44,8 +50,10 @@ struct AidenOpenWorkEditorView: View {
                 }
                 .disabled(!model.canEditDraft)
                 Section("Notes") {
-                    TextField("What should be kept with this item?", text: binding(\.note, default: ""), axis: .vertical)
-                        .lineLimit(3...10).accessibilityLabel("Notes").accessibilityIdentifier("open-work.note")
+                    TextField(
+                        "What should be kept with this item?", text: binding(\.note, default: ""), axis: .vertical
+                    )
+                    .lineLimit(3...10).accessibilityLabel("Notes").accessibilityIdentifier("open-work.note")
                 }
                 .disabled(!model.canEditDraft)
                 if model.baseline != nil {
@@ -54,13 +62,18 @@ struct AidenOpenWorkEditorView: View {
                             ForEach(AidenOpenWorkState.allCases) { Text($0.title).tag($0) }
                         }
                         if model.draft?.state == .waiting {
-                            TextField("What is it waiting for?", text: binding(\.waitingReason, default: ""), axis: .vertical)
-                                .lineLimit(1...4).accessibilityLabel("Waiting reason")
+                            TextField(
+                                "What is it waiting for?", text: binding(\.waitingReason, default: ""), axis: .vertical
+                            )
+                            .lineLimit(1...4).accessibilityLabel("Waiting reason")
                         }
                     }
                     .disabled(!model.canEditDraft)
                 } else {
-                    Section { Text("Adding creates an Open item. Ask your Bot in chat when you want it to work on the task.").foregroundStyle(palette.secondary) }
+                    Section {
+                        Text("Adding creates an Open item. Ask your Bot in chat when you want it to work on the task.")
+                            .foregroundStyle(palette.secondary)
+                    }
                 }
                 if let validation = validationMessage {
                     Section { Text(validation).font(.footnote).foregroundStyle(palette.secondary) }
@@ -82,11 +95,19 @@ struct AidenOpenWorkEditorView: View {
             .interactiveDismissDisabled(model.isBusy)
             .onChange(of: model.draft == nil) { _, absent in if absent { dismiss() } }
             .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("Discard draft", role: .destructive) { model.discardDraft(); dismiss() }
+                Button("Discard draft", role: .destructive) {
+                    model.discardDraft()
+                    dismiss()
+                }
             }
-            .alert("Open work", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            .alert(
+                "Open work",
+                isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })
+            ) {
                 Button("OK", role: .cancel) { model.message = nil }
-            } message: { Text(model.message ?? "") }
+            } message: {
+                Text(model.message ?? "")
+            }
         }
     }
     private var validationMessage: String? {
@@ -100,7 +121,8 @@ struct AidenOpenWorkEditorView: View {
         if (try? AidenOpenWorkWire.text(draft.note, scalars: 1000, bytes: 2048, empty: true)) == nil {
             return "Shorten the note before saving."
         }
-        if draft.state == .waiting, (try? AidenOpenWorkWire.text(draft.waitingReason, scalars: 160, bytes: 640)) == nil {
+        if draft.state == .waiting, (try? AidenOpenWorkWire.text(draft.waitingReason, scalars: 160, bytes: 640)) == nil
+        {
             return "Shorten the waiting reason before saving."
         }
         return nil

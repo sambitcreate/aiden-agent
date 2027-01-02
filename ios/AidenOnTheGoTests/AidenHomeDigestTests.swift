@@ -15,7 +15,9 @@ final class AidenHomeDigestTests: XCTestCase {
         return formatter.string(from: date)
     }
 
-    private func bot(_ id: String, state: String? = "idle", issues: Int? = nil, minutesAgo: Double = 30) -> AidenBotSummary {
+    private func bot(_ id: String, state: String? = "idle", issues: Int? = nil, minutesAgo: Double = 30)
+        -> AidenBotSummary
+    {
         var object: [String: Any] = [
             "id": id,
             "name": id.capitalized,
@@ -42,9 +44,10 @@ final class AidenHomeDigestTests: XCTestCase {
     ) -> AidenBotRoutineNotification {
         try! JSONDecoder().decode(
             AidenBotRoutineNotification.self,
-            from: JSONSerialization.data(withJSONObject: wire(
-                id, bot: bot, kind: kind, status: status, name: name, preview: preview, minutesAgo: minutesAgo
-            ))
+            from: JSONSerialization.data(
+                withJSONObject: wire(
+                    id, bot: bot, kind: kind, status: status, name: name, preview: preview, minutesAgo: minutesAgo
+                ))
         )
     }
 
@@ -72,7 +75,9 @@ final class AidenHomeDigestTests: XCTestCase {
         bots.map { AidenHomeDigest.BotEntry(instanceId: instanceId, bot: $0) }
     }
 
-    private func feed(_ items: AidenBotRoutineNotification..., on instanceId: String = "studio") -> [AidenHomeDigest.FeedEntry] {
+    private func feed(_ items: AidenBotRoutineNotification..., on instanceId: String = "studio") -> [AidenHomeDigest
+        .FeedEntry]
+    {
         items.map { AidenHomeDigest.FeedEntry(instanceId: instanceId, notification: $0) }
     }
 
@@ -136,7 +141,8 @@ final class AidenHomeDigestTests: XCTestCase {
             bots: entries(bot("ada"), bot("quiet")),
             feed: feed(
                 item("r0", bot: "ada", minutesAgo: 30),
-                item("r1", bot: "ada", status: "failed", name: "Nightly sync", preview: "The run failed.", minutesAgo: 2)
+                item(
+                    "r1", bot: "ada", status: "failed", name: "Nightly sync", preview: "The run failed.", minutesAgo: 2)
             )
         )
 
@@ -165,7 +171,8 @@ final class AidenHomeDigestTests: XCTestCase {
         // Stopped mid-run, with an old resolved issue still in the feed.
         let digest = AidenHomeDigest.make(
             bots: entries(bot("scout", state: "interrupted")),
-            feed: feed(item("i1", bot: "scout", kind: "issue", name: "Approve the deploy", preview: "Old", minutesAgo: 5))
+            feed: feed(
+                item("i1", bot: "scout", kind: "issue", name: "Approve the deploy", preview: "Old", minutesAgo: 5))
         )
 
         XCTAssertEqual(digest.rows.map(\.status), [.needsYou])
@@ -194,7 +201,8 @@ final class AidenHomeDigestTests: XCTestCase {
 
     func testOldNewsMakesNoRowButWhatNeedsYouOrWorksStillShows() {
         let digest = AidenHomeDigest.make(
-            bots: entries(bot("old"), bot("stuck", issues: 1, minutesAgo: 3000), bot("busy", state: "running"), bot("new")),
+            bots: entries(
+                bot("old"), bot("stuck", issues: 1, minutesAgo: 3000), bot("busy", state: "running"), bot("new")),
             feed: feed(
                 item("o", bot: "old", minutesAgo: 2 * 24 * 60),
                 item("b", bot: "busy", name: "Weekly sweep", minutesAgo: 2 * 24 * 60),
@@ -204,7 +212,8 @@ final class AidenHomeDigestTests: XCTestCase {
         )
 
         XCTAssertEqual(digest.rows.map(\.bot.id), ["stuck", "busy", "new"])
-        XCTAssertEqual(digest.rows.first { $0.bot.id == "busy" }?.title, "Working", "A stale run doesn't name today's work")
+        XCTAssertEqual(
+            digest.rows.first { $0.bot.id == "busy" }?.title, "Working", "A stale run doesn't name today's work")
     }
 
     func testHomeSaysTheBotsWorkedOnlyWhenARunFinishedAfterTheLastVisit() {
@@ -257,8 +266,10 @@ final class AidenHomeDigestTests: XCTestCase {
         }
 
         XCTAssertEqual(state(machines: [studio]), .quiet)
-        XCTAssertEqual(state(machines: [studio, mini]), .loading, "One read machine doesn't speak for one still being read")
-        XCTAssertEqual(state(["mini": .read], machines: [studio, mini]), .loading, "A read that left no window isn't a read")
+        XCTAssertEqual(
+            state(machines: [studio, mini]), .loading, "One read machine doesn't speak for one still being read")
+        XCTAssertEqual(
+            state(["mini": .read], machines: [studio, mini]), .loading, "A read that left no window isn't a read")
         XCTAssertEqual(state(machines: [studio, joining]), .loading, "A machine still connecting may yet answer")
         XCTAssertEqual(state(["mini": .failed], machines: [studio, mini]), .partial)
         XCTAssertEqual(state(["mini": .skipped], machines: [studio, mini]), .partial, "A skipped read isn't a read")
@@ -273,7 +284,8 @@ final class AidenHomeDigestTests: XCTestCase {
     func testNewsFromABotTheRosterDoesntListIsDropped() {
         let digest = AidenHomeDigest.make(
             bots: entries(bot("ada")),
-            feed: feed(item("r1", bot: "gone", minutesAgo: 1)) + feed(item("r2", bot: "ada", minutesAgo: 1), on: "laptop")
+            feed: feed(item("r1", bot: "gone", minutesAgo: 1))
+                + feed(item("r2", bot: "ada", minutesAgo: 1), on: "laptop")
         )
         XCTAssertTrue(digest.rows.isEmpty, "Neither a deleted Bot nor another machine's same-named Bot shows")
     }
@@ -281,7 +293,8 @@ final class AidenHomeDigestTests: XCTestCase {
     func testTheSameBotOnTwoMachinesIsTwoRows() {
         let digest = AidenHomeDigest.make(
             bots: entries(bot("ada")) + entries(bot("ada"), on: "laptop"),
-            feed: feed(item("r1", bot: "ada", minutesAgo: 1)) + feed(item("r2", bot: "ada", minutesAgo: 2), on: "laptop")
+            feed: feed(item("r1", bot: "ada", minutesAgo: 1))
+                + feed(item("r2", bot: "ada", minutesAgo: 2), on: "laptop")
         )
         XCTAssertEqual(digest.rows.map(\.instanceId), ["studio", "laptop"])
         XCTAssertEqual(Set(digest.rows.map(\.id)).count, 2)
@@ -290,12 +303,13 @@ final class AidenHomeDigestTests: XCTestCase {
     // MARK: Sprites
 
     func testSpritesPutBotsThatNeedYouFirstThenWorkThenRecent() {
-        let sprites = AidenHomeBotRoster.sprites(entries(
-            bot("old", minutesAgo: 300),
-            bot("recent", minutesAgo: 1),
-            bot("busy", state: "running", minutesAgo: 200),
-            bot("stuck", state: "interrupted", minutesAgo: 400)
-        ))
+        let sprites = AidenHomeBotRoster.sprites(
+            entries(
+                bot("old", minutesAgo: 300),
+                bot("recent", minutesAgo: 1),
+                bot("busy", state: "running", minutesAgo: 200),
+                bot("stuck", state: "interrupted", minutesAgo: 400)
+            ))
         XCTAssertEqual(sprites.map(\.bot.id), ["stuck", "busy", "recent"])
     }
 
@@ -312,8 +326,9 @@ final class AidenHomeDigestTests: XCTestCase {
         XCTAssertEqual(AidenGreeting.make(date: at(19), name: nil, calendar: calendar), "Good evening")
         XCTAssertEqual(AidenGreeting.make(date: at(2), name: nil, calendar: calendar), "Hello")
         XCTAssertEqual(AidenGreeting.make(date: at(8), name: "  Sam \n", calendar: calendar), "Good morning, Sam")
-        XCTAssertEqual(AidenGreeting.make(date: at(8), name: "   ", calendar: calendar), "Good morning",
-                       "A blank name leaves no dangling comma")
+        XCTAssertEqual(
+            AidenGreeting.make(date: at(8), name: "   ", calendar: calendar), "Good morning",
+            "A blank name leaves no dangling comma")
     }
 
     func testAHostNameWinsOverTheLocalOneAndNeitherMeansNoName() {
@@ -339,23 +354,30 @@ final class AidenHomeDigestTests: XCTestCase {
 
     func testTheReaderMergesPagesNewestFirstAndKeepsAWindow() {
         let reader = AidenBotRoutineFeedReader()
-        reader.record([item("a", bot: "ada", minutesAgo: 10), item("b", bot: "ada", minutesAgo: 5)], instanceId: "studio", grants: allGrants)
-        reader.record([item("b", bot: "ada", minutesAgo: 5), item("c", bot: "ada", minutesAgo: 1)], instanceId: "studio", grants: allGrants)
+        reader.record(
+            [item("a", bot: "ada", minutesAgo: 10), item("b", bot: "ada", minutesAgo: 5)], instanceId: "studio",
+            grants: allGrants)
+        reader.record(
+            [item("b", bot: "ada", minutesAgo: 5), item("c", bot: "ada", minutesAgo: 1)], instanceId: "studio",
+            grants: allGrants)
         XCTAssertEqual(reader.notifications(for: "studio").map(\.id), ["c", "b", "a"])
         XCTAssertTrue(reader.notifications(for: "laptop").isEmpty)
 
-        reader.record((0..<30).map { item("n\($0)", bot: "ada", minutesAgo: Double($0) + 100) }, instanceId: "studio", grants: allGrants)
+        reader.record(
+            (0..<30).map { item("n\($0)", bot: "ada", minutesAgo: Double($0) + 100) }, instanceId: "studio",
+            grants: allGrants)
         XCTAssertEqual(reader.notifications(for: "studio").count, AidenBotRoutineFeedReader.windowSize)
         XCTAssertEqual(reader.notifications(for: "studio").first?.id, "c")
     }
 
     func testTheReaderLeavesOutWhatThePairingCannotSee() async {
         let reader = AidenBotRoutineFeedReader()
-        let transport = HeldFeed(page(
-            wire("r", bot: "ada", minutesAgo: 1),
-            wire("m", bot: "ada", kind: "message", minutesAgo: 2),
-            wire("i", bot: "ada", kind: "issue", minutesAgo: 3)
-        ), held: false)
+        let transport = HeldFeed(
+            page(
+                wire("r", bot: "ada", minutesAgo: 1),
+                wire("m", bot: "ada", kind: "message", minutesAgo: 2),
+                wire("i", bot: "ada", kind: "issue", minutesAgo: 3)
+            ), held: false)
 
         await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: [.botRead, .chatRead]) { true }
 
@@ -376,7 +398,11 @@ final class AidenHomeDigestTests: XCTestCase {
         let transport = HeldFeed(page(wire("r", bot: "ada", minutesAgo: 1)), held: true)
         let machine = CurrentMachine()
 
-        let fetch = Task { await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { machine.isCurrent } }
+        let fetch = Task {
+            await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) {
+                machine.isCurrent
+            }
+        }
         await transport.waitForCall()
         machine.isCurrent = false
         await transport.release()
@@ -389,7 +415,9 @@ final class AidenHomeDigestTests: XCTestCase {
         let reader = AidenBotRoutineFeedReader()
         let transport = HeldFeed(page(wire("r", bot: "ada", minutesAgo: 1)), held: true)
 
-        let fetch = Task { await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true } }
+        let fetch = Task {
+            await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true }
+        }
         await transport.waitForCall()
         reader.forget(instanceId: "studio")
         await transport.release()
@@ -400,10 +428,11 @@ final class AidenHomeDigestTests: XCTestCase {
 
     func testANarrowedPairingStopsShowingWhatItCanNoLongerSee() async {
         let reader = AidenBotRoutineFeedReader()
-        let transport = HeldFeed(page(
-            wire("r", bot: "ada", minutesAgo: 1),
-            wire("i", bot: "ada", kind: "issue", minutesAgo: 2)
-        ), held: false)
+        let transport = HeldFeed(
+            page(
+                wire("r", bot: "ada", minutesAgo: 1),
+                wire("i", bot: "ada", kind: "issue", minutesAgo: 2)
+            ), held: false)
         await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true }
         XCTAssertEqual(reader.notifications(for: "studio", grants: allGrants).map(\.id), ["r", "i"])
 
@@ -415,7 +444,9 @@ final class AidenHomeDigestTests: XCTestCase {
         XCTAssertEqual(reader.notifications(for: "studio").map(\.id), ["r"])
 
         // Bots can't be read at all: everything goes.
-        let outcome = await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: [.chatRead]) { true }
+        let outcome = await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: [.chatRead]) {
+            true
+        }
         XCTAssertEqual(outcome, .skipped)
         XCTAssertTrue(reader.notifications(for: "studio").isEmpty)
     }
@@ -427,16 +458,21 @@ final class AidenHomeDigestTests: XCTestCase {
         await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants, force: true) { true }
 
         let sinces = await transport.sinces
-        XCTAssertEqual(sinces, [nil, iso(now)], "The first read takes the window; the next starts at the machine's own clock")
+        XCTAssertEqual(
+            sinces, [nil, iso(now)], "The first read takes the window; the next starts at the machine's own clock")
     }
 
     func testTwoReadersOfOneMachineShareOneFetch() async {
         let reader = AidenBotRoutineFeedReader()
         let transport = HeldFeed(page(wire("r", bot: "ada", minutesAgo: 1)), held: true)
 
-        let first = Task { await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true } }
+        let first = Task {
+            await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true }
+        }
         await transport.waitForCall()
-        let second = Task { await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true } }
+        let second = Task {
+            await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true }
+        }
         await transport.release()
         let outcomes = [await first.value, await second.value]
 
@@ -451,7 +487,9 @@ final class AidenHomeDigestTests: XCTestCase {
         // The notifier fetches only what's new since its last check, and
         // records that without a cursor.
         XCTAssertTrue(reader.beginFetch("studio"))
-        let home = Task { await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true } }
+        let home = Task {
+            await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true }
+        }
         for _ in 0..<10 { await Task.yield() }
         reader.record([item("n", bot: "ada", minutesAgo: 1)], instanceId: "studio", grants: allGrants)
         XCTAssertFalse(reader.hasFullRead("studio"))
@@ -468,7 +506,9 @@ final class AidenHomeDigestTests: XCTestCase {
         let reader = AidenBotRoutineFeedReader()
         let transport = HeldFeed(page(wire("r", bot: "ada", minutesAgo: 1)), held: false)
         XCTAssertTrue(reader.beginFetch("studio"))
-        let waiting = Task { await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true } }
+        let waiting = Task {
+            await reader.refreshIfStale(instanceId: "studio", transport: transport, grants: allGrants) { true }
+        }
         for _ in 0..<10 { await Task.yield() }
 
         waiting.cancel()
@@ -495,7 +535,9 @@ final class AidenHomeDigestTests: XCTestCase {
 
     func testAMachineThatDoesntAnswerIsAFailureNotAnEmptyFeed() async {
         let reader = AidenBotRoutineFeedReader()
-        let outcome = await reader.refreshIfStale(instanceId: "studio", transport: FailingFeed(), grants: allGrants) { true }
+        let outcome = await reader.refreshIfStale(instanceId: "studio", transport: FailingFeed(), grants: allGrants) {
+            true
+        }
         XCTAssertEqual(outcome, .failed)
         XCTAssertNil(reader.windows["studio"])
     }

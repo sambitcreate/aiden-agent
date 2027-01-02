@@ -183,7 +183,7 @@ enum AidenBotDeletion {
         do {
             let detail = try await coordinator.remoteClient(for: context).bot(id: botID)
             try await delete(botID: detail.id, revision: detail.revision, coordinator: coordinator, machine: machine)
-        } catch where isAlreadyGone(error) {
+        } catch  where isAlreadyGone(error) {
             await forget(botID: botID, context: context, coordinator: coordinator)
         } catch {
             _ = await coordinator.handleCredentialRevocation(error, context: context)
@@ -204,13 +204,15 @@ enum AidenBotDeletion {
         coordinator: AidenRemoteCoordinator
     ) async {
         guard coordinator.holds(context) else { return }
-        AidenBotRoutineControlStore.shared.purge(instanceID: context.instanceId, deviceID: context.deviceId, botID: botID)
+        AidenBotRoutineControlStore.shared.purge(
+            instanceID: context.instanceId, deviceID: context.deviceId, botID: botID)
         AidenBotPeerControlStore.shared.purge(instanceID: context.instanceId, deviceID: context.deviceId, botID: botID)
         // A deleted Bot has no row left to unpin it from.
-        AidenDrawerPinsStore.shared.remove(AidenDrawerPin(
-            kind: .bot,
-            id: AidenHostObjectID(instanceId: context.instanceId, deviceId: context.deviceId, objectId: botID)
-        ))
+        AidenDrawerPinsStore.shared.remove(
+            AidenDrawerPin(
+                kind: .bot,
+                id: AidenHostObjectID(instanceId: context.instanceId, deviceId: context.deviceId, objectId: botID)
+            ))
         _ = await coordinator.withRetainedInstallationData(for: context) {
             _ = try? await AidenBotCache.shared.removeBotAndStore(
                 botId: botID,
@@ -239,7 +241,8 @@ struct AidenBotDeleteConfirmation: Equatable {
     init(botName: String) {
         let name = botName.trimmingCharacters(in: .whitespacesAndNewlines)
         title = "Delete \(name)?"
-        message = "This permanently erases \(name)'s chat, memory, instructions, routines, files, and photo. This can't be undone."
+        message =
+            "This permanently erases \(name)'s chat, memory, instructions, routines, files, and photo. This can't be undone."
     }
 }
 
@@ -270,18 +273,22 @@ private struct AidenBotDeleteConfirmationModifier: ViewModifier {
             .onChange(of: botName, initial: true) { _, name in
                 if !name.isEmpty { shownName = name }
             }
-            .aidenConfirmCover(isPresented: isPresented, onDismiss: { isPresented = false }) {
-                AidenConfirmCard(
-                    title: "\(copy.title)",
-                    message: "\(copy.message)",
-                    confirmTitle: "\(copy.confirmTitle)",
-                    onCancel: { isPresented = false },
-                    onConfirm: {
-                        // The caller reads what it is deleting before the binding clears it.
-                        onConfirm()
-                        isPresented = false
-                    }
-                )
-            }
+            .aidenConfirmCover(
+                isPresented: isPresented,
+                onDismiss: { isPresented = false },
+                card: {
+                    AidenConfirmCard(
+                        title: "\(copy.title)",
+                        message: "\(copy.message)",
+                        confirmTitle: "\(copy.confirmTitle)",
+                        onCancel: { isPresented = false },
+                        onConfirm: {
+                            // The caller reads what it is deleting before the binding clears it.
+                            onConfirm()
+                            isPresented = false
+                        }
+                    )
+                }
+            )
     }
 }

@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-
 /// The shell's four tabs, in bar order. Search and Settings live in the
 /// drawer (`AidenDrawerView`), not on the bar. A saved tab this build doesn't
 /// know, such as v2's `search`, reads as Chats.
@@ -36,13 +35,17 @@ enum AidenAppTab: String, Codable, CaseIterable, Hashable {
 }
 
 enum AidenAppRoute: Hashable, Codable {
-    case chat(AidenHostObjectID), bot(AidenHostObjectID), workspace(AidenHostObjectID)
+    case chat(AidenHostObjectID)
+    case bot(AidenHostObjectID)
+    case workspace(AidenHostObjectID)
     /// A chat forked from `source`, opened over it, so it stays over its source
     /// in every layout: beside the list the source keeps the highlight and Back
     /// returns there (`AidenSplitNavigationPath.takingOver`). The same screen
     /// as `.chat` of its ID (`screen`).
     case fork(AidenHostObjectID, source: AidenHostObjectID)
-    case machines, machine(instanceId: String), settings, scheduled, usage
+    case machines
+    case machine(instanceId: String)
+    case settings, scheduled, usage
     /// Settings → Appearance, pushed over Settings.
     case appearance
     /// Where a Catch Up run ends. It means nothing after a relaunch, so it's never saved.
@@ -244,9 +247,11 @@ struct AidenAppNavigationStore {
     /// defaults would write its own stale copy back over it.
     init(defaults: UserDefaults = .standard, legacy: AidenProductNavigationStore? = nil) {
         self.defaults = defaults
-        self.legacy = legacy ?? (defaults === UserDefaults.standard
-            ? .shared
-            : AidenProductNavigationStore(defaults: defaults))
+        self.legacy =
+            legacy
+            ?? (defaults === UserDefaults.standard
+                ? .shared
+                : AidenProductNavigationStore(defaults: defaults))
     }
 
     /// Reading never writes, so a launch that goes no further leaves v1 whole.
@@ -254,12 +259,15 @@ struct AidenAppNavigationStore {
         installations: [AidenInstallation] = [],
         selected: String? = nil
     ) -> AidenAppNavigationSnapshot {
-        guard let key = [Self.snapshotKey, Self.previousSnapshotKey].first(where: { defaults.object(forKey: $0) != nil }) else {
+        guard
+            let key = [Self.snapshotKey, Self.previousSnapshotKey].first(where: { defaults.object(forKey: $0) != nil })
+        else {
             return migrated(installations: installations, selected: selected)
         }
         guard let data = defaults.data(forKey: key),
-              data.count <= Self.sizeLimit,
-              let snapshot = try? JSONDecoder().decode(AidenAppNavigationSnapshot.self, from: data) else {
+            data.count <= Self.sizeLimit,
+            let snapshot = try? JSONDecoder().decode(AidenAppNavigationSnapshot.self, from: data)
+        else {
             return AidenAppNavigationSnapshot()
         }
         return snapshot
@@ -314,7 +322,9 @@ struct AidenAppNavigationStore {
             func owned(_ objectId: String) -> AidenHostObjectID {
                 AidenHostObjectID(instanceId: installation.id, deviceId: installation.deviceId, objectId: objectId)
             }
-            let workspaces = legacy.compactWorkspacePath(for: installation.id).map { AidenAppRoute.workspace(owned($0)) }
+            let workspaces = legacy.compactWorkspacePath(for: installation.id).map {
+                AidenAppRoute.workspace(owned($0))
+            }
             let bots = legacy.compactBotPath(for: installation.id).map { value in
                 AidenBotChatRoute.botID(fromPath: value).map { AidenAppRoute.bot(owned($0)) } ?? .chat(owned(value))
             }
@@ -324,10 +334,14 @@ struct AidenAppNavigationStore {
                 continue
             }
             if !workspaces.isEmpty {
-                snapshot.savedPaths.merge(AidenAppNavigationSnapshot.savedPaths(of: installation, on: .workspaces, workspaces)) { $1 }
+                snapshot.savedPaths.merge(
+                    AidenAppNavigationSnapshot.savedPaths(of: installation, on: .workspaces, workspaces)
+                ) { $1 }
             }
             if !bots.isEmpty {
-                snapshot.savedPaths.merge(AidenAppNavigationSnapshot.savedPaths(of: installation, on: .bots, bots)) { $1 }
+                snapshot.savedPaths.merge(AidenAppNavigationSnapshot.savedPaths(of: installation, on: .bots, bots)) {
+                    $1
+                }
             }
         }
         return snapshot
@@ -462,7 +476,8 @@ final class AidenAppNavigation {
             .bots: snapshot.botsPath, .workspaces: snapshot.workspacesPath,
         ]
         var shown = Set<AidenAppRoute>()
-        let showingFirst = AidenAppTab.listTabs.filter { $0 == snapshot.tab } + AidenAppTab.listTabs.filter { $0 != snapshot.tab }
+        let showingFirst =
+            AidenAppTab.listTabs.filter { $0 == snapshot.tab } + AidenAppTab.listTabs.filter { $0 != snapshot.tab }
         for tab in showingFirst {
             var path = paths[tab] ?? []
             if let repeated = path.firstIndex(where: { $0.isConversation && shown.contains($0.screen) }) {
@@ -587,8 +602,9 @@ final class AidenAppNavigation {
         widthIsRegular: Bool? = nil
     ) {
         guard laidOutBesideList == besideList,
-              laidOutBesideList == (widthIsRegular ?? laidOutBesideList),
-              path != self.path(of: tab) else { return }
+            laidOutBesideList == (widthIsRegular ?? laidOutBesideList),
+            path != self.path(of: tab)
+        else { return }
         setPath(path, of: tab)
     }
 
@@ -716,7 +732,8 @@ final class AidenAppNavigation {
     func push(_ route: AidenAppRoute, over parent: AidenAppRoute) {
         let holders = AidenAppTab.listTabs.filter { path(of: $0).contains(parent) }
         guard let holder = holders.contains(tab) ? tab : holders.first,
-              let index = path(of: holder).firstIndex(of: parent) else { return open(route) }
+            let index = path(of: holder).firstIndex(of: parent)
+        else { return open(route) }
         chatStartingVoice = nil
         chatStartingCamera = nil
         tab = holder
@@ -872,9 +889,12 @@ final class AidenProductNavigationStore {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            selectedWorkspaceByInstance = try container.decodeIfPresent([String: String].self, forKey: .selectedWorkspaceByInstance) ?? [:]
-            compactWorkspacePathByInstance = try container.decodeIfPresent([String: [String]].self, forKey: .compactWorkspacePathByInstance) ?? [:]
-            compactBotPathByInstance = try container.decodeIfPresent([String: [String]].self, forKey: .compactBotPathByInstance) ?? [:]
+            selectedWorkspaceByInstance =
+                try container.decodeIfPresent([String: String].self, forKey: .selectedWorkspaceByInstance) ?? [:]
+            compactWorkspacePathByInstance =
+                try container.decodeIfPresent([String: [String]].self, forKey: .compactWorkspacePathByInstance) ?? [:]
+            compactBotPathByInstance =
+                try container.decodeIfPresent([String: [String]].self, forKey: .compactBotPathByInstance) ?? [:]
         }
     }
 
@@ -885,8 +905,9 @@ final class AidenProductNavigationStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.snapshotKey),
-           data.count <= 1_048_576,
-           let decoded = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            data.count <= 1_048_576,
+            let decoded = try? JSONDecoder().decode(Snapshot.self, from: data)
+        {
             snapshot = Self.sanitized(decoded)
         } else {
             snapshot = Snapshot()
@@ -932,7 +953,9 @@ final class AidenProductNavigationStore {
 
     /// The tab shell has these now. Its first saved write calls this.
     func forgetCompactPaths() {
-        guard !snapshot.compactWorkspacePathByInstance.isEmpty || !snapshot.compactBotPathByInstance.isEmpty else { return }
+        guard !snapshot.compactWorkspacePathByInstance.isEmpty || !snapshot.compactBotPathByInstance.isEmpty else {
+            return
+        }
         snapshot.compactWorkspacePathByInstance = [:]
         snapshot.compactBotPathByInstance = [:]
         persist()
@@ -992,17 +1015,18 @@ final class AidenProductNavigationStore {
 
     private static func safeID(_ value: String?) -> String? {
         guard let value, !value.isEmpty, value.unicodeScalars.count <= 160,
-              value.unicodeScalars.allSatisfy({ scalar in
-                  CharacterSet.alphanumerics.contains(scalar)
-                      || "._:-".unicodeScalars.contains(scalar)
-              }) else { return nil }
+            value.unicodeScalars.allSatisfy({ scalar in
+                CharacterSet.alphanumerics.contains(scalar)
+                    || "._:-".unicodeScalars.contains(scalar)
+            })
+        else { return nil }
         return value
     }
 }
 
-private extension AidenCatchUpRun {
+extension AidenCatchUpRun {
     /// The route of the run's chat, as a chat, a fork or a Bot.
-    func holds(_ route: AidenAppRoute) -> Bool {
+    fileprivate func holds(_ route: AidenAppRoute) -> Bool {
         route.chatID == current || route == .bot(current)
     }
 }

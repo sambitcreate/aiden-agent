@@ -138,7 +138,9 @@ struct AidenMachinePreferences: Codable, Equatable, Sendable {
     var finish: AidenMachineFinish
     var isHidden = false
 
-    init(nameOverride: String? = nil, kind: AidenMachineKind = .imac, finish: AidenMachineFinish, isHidden: Bool = false) {
+    init(
+        nameOverride: String? = nil, kind: AidenMachineKind = .imac, finish: AidenMachineFinish, isHidden: Bool = false
+    ) {
         self.nameOverride = nameOverride
         self.kind = kind
         self.finish = finish
@@ -174,7 +176,8 @@ final class AidenMachinePreferencesStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.storageKey),
-           let decoded = try? JSONDecoder().decode([String: AidenMachinePreferences].self, from: data) {
+            let decoded = try? JSONDecoder().decode([String: AidenMachinePreferences].self, from: data)
+        {
             stored = decoded
         } else {
             // Missing or corrupt: start empty. The next write replaces the blob.
@@ -243,12 +246,12 @@ extension AidenMachinePreferencesStore {
     /// the saved choices, so two of them over the same defaults would overwrite
     /// each other's edits.
     static let shared: AidenMachinePreferencesStore = {
-#if DEBUG
-        // A demo run keeps its edits out of the person's real ones.
-        if AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) != nil {
-            return AidenMachinePreferencesStore(defaults: AidenDemoHosts.isolatedDefaults())
-        }
-#endif
+        #if DEBUG
+            // A demo run keeps its edits out of the person's real ones.
+            if AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) != nil {
+                return AidenMachinePreferencesStore(defaults: AidenDemoHosts.isolatedDefaults())
+            }
+        #endif
         return AidenMachinePreferencesStore()
     }()
 }

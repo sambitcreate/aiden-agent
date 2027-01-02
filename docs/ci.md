@@ -45,7 +45,9 @@ trees (never under `ios/`, `android/`, `protocol/`, `packages/cli/`, Apple
 `linux`. Infrastructure, unknown paths, empty diffs and detection failures
 select every area, with narrower cases on PRs: `native/apple-foundation-models/`
 and
-`native/cua-s1-forms/` select `desktop` and `apple`, `scripts/ci-test-registry.json`
+`native/cua-s1-forms/` select `desktop` and `apple`, `native/imcp-launcher/`
+selects `desktop`, `cli`, `linux`, and `apple` so its Swift source reaches the
+strict format-lint gate, `scripts/ci-test-registry.json`
 selects `desktop`, and a
 root `package.json` change confined to `scripts` selects `desktop`, `cli` and
 `linux`. That case compares the merge base and head manifests, and stays full if
@@ -183,8 +185,8 @@ release. Runner capacity can still cause queueing.
   `actions/cache/restore` steps for the Electron binary because upstream `build`
   and `linux-build` already populate that exact key in the same workflow run,
   while `unit` and `linux` keep read-write `actions/cache` so pull requests stay warm.
-- The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
-  form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
+- The `apple` job runs `npm run lint:swift` before both Apple Foundation Models
+  (`test:native`) and CUA-S1 form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
   the standalone `ios-27` workflow in `.github/workflows/ios-xcode27-nightly.yml`,
   which runs on a daily schedule, `workflow_dispatch`, and `main` pushes touching
   `ios/**` or `protocol/**`—failing red without `continue-on-error: true` so
@@ -204,7 +206,8 @@ release. Runner capacity can still cause queueing.
   `[phase]` timings (`build (device)`, `build (simulator)`, `test (unit)`,
   `test (shell UI)`) so a stall shows which phase hung. iOS-only changes also run shipping and
   TestFlight policies in that job; full desktop runs execute them through the
-  preserved regression lane.
+  preserved regression lane. The `ios` job and both TestFlight workflows run the
+  strict `swift format lint` gate before building or archiving.
 - Eight desktop lanes use `scripts/ci-test-registry.json`: `core-git`,
   `runtime-subagents`, `runtime-bots`, `renderer-components`, `renderer-ui`,
   `renderer-other`, `cli-unit` (running only the preserved `cli-package` suite),

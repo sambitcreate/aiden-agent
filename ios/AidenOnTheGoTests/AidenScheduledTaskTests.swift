@@ -16,10 +16,11 @@ final class AidenScheduledTaskTests: XCTestCase {
         XCTAssertEqual(try AidenScheduledTaskValidation.tasks([valid]).first?.name, "Daily")
 
         let contaminatedJSON = String(Self.taskJSON.dropLast()) + #", "providerFingerprint":"private"}"#
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(
-            AidenScheduledTask.self,
-            from: Data(contaminatedJSON.utf8)
-        ))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decode(
+                AidenScheduledTask.self,
+                from: Data(contaminatedJSON.utf8)
+            ))
         let invalid = AidenScheduledTask(
             id: valid.id, revision: valid.revision, name: valid.name, enabled: valid.enabled,
             schedule: valid.schedule, timezone: valid.timezone, mode: .script, permission: .full,
@@ -54,15 +55,17 @@ final class AidenScheduledTaskTests: XCTestCase {
             Self.makeTask(workspaceId: "workspace-1", mcpServerIds: ["mcp-1"]),
             Self.makeTask(scriptId: "script_" + String(repeating: "s", count: 43)),
             Self.makeTask(mode: .script, permission: .readOnly, mcpServerIds: nil, prompt: nil),
-            Self.makeTask(createdAt: Date(timeIntervalSince1970: 3), updatedAt: Date(timeIntervalSince1970: 2))
+            Self.makeTask(createdAt: Date(timeIntervalSince1970: 3), updatedAt: Date(timeIntervalSince1970: 2)),
         ]
         for task in invalidTasks {
-            XCTAssertThrowsError(try AidenScheduledTaskValidation.tasks([task]), "Expected \(task.id) to fail validation")
+            XCTAssertThrowsError(
+                try AidenScheduledTaskValidation.tasks([task]), "Expected \(task.id) to fail validation")
         }
         XCTAssertThrowsError(try AidenScheduledTaskValidation.tasks([valid, valid]))
-        XCTAssertThrowsError(try AidenScheduledTaskValidation.tasks([
-            Self.makeTask(mcpServerIds: (0...AidenScheduledTaskDraft.maximumMcpServerCount).map { "mcp-\($0)" })
-        ]))
+        XCTAssertThrowsError(
+            try AidenScheduledTaskValidation.tasks([
+                Self.makeTask(mcpServerIds: (0...AidenScheduledTaskDraft.maximumMcpServerCount).map { "mcp-\($0)" })
+            ]))
     }
 
     func testScheduledRunValidationBoundsFieldsAndEnforcesStatusRelations() throws {
@@ -121,19 +124,21 @@ final class AidenScheduledTaskTests: XCTestCase {
                 id: "run-9", taskId: "task-1", status: "failed",
                 startedAt: Date(timeIntervalSince1970: 2), finishedAt: Date(timeIntervalSince1970: 1),
                 summary: nil, errorCode: "execution_failed"
-            )
+            ),
         ]
         for run in invalidRuns {
             XCTAssertThrowsError(try AidenScheduledTaskValidation.runs([run], taskId: "task-1"))
         }
         XCTAssertThrowsError(try AidenScheduledTaskValidation.runs([succeeded, succeeded], taskId: "task-1"))
-        XCTAssertThrowsError(try AidenScheduledTaskValidation.runs([
-            AidenScheduledRun(
-                id: "run-long", taskId: "task-1", status: "succeeded",
-                startedAt: succeeded.startedAt, finishedAt: succeeded.finishedAt,
-                summary: String(repeating: "s", count: 20_001), errorCode: nil
-            )
-        ], taskId: "task-1"))
+        XCTAssertThrowsError(
+            try AidenScheduledTaskValidation.runs(
+                [
+                    AidenScheduledRun(
+                        id: "run-long", taskId: "task-1", status: "succeeded",
+                        startedAt: succeeded.startedAt, finishedAt: succeeded.finishedAt,
+                        summary: String(repeating: "s", count: 20_001), errorCode: nil
+                    )
+                ], taskId: "task-1"))
     }
 
     func testScheduledRunNotificationValidationAndSharedFixture() throws {
@@ -221,23 +226,25 @@ final class AidenScheduledTaskTests: XCTestCase {
 
         let unresolved = AidenScheduledTaskDraft(task: legacy, currentMcpServers: nil)
         XCTAssertFalse(unresolved.hasResolvedMcpScope)
-        XCTAssertNotNil(unresolved.reviewValidationMessage(
-            replacing: legacy,
-            currentMcpServers: nil
-        ))
+        XCTAssertNotNil(
+            unresolved.reviewValidationMessage(
+                replacing: legacy,
+                currentMcpServers: nil
+            ))
         XCTAssertNil(unresolved.mutation.mcpServerIds)
 
         let enabled = [
             AidenScheduledMcpServer(id: "mcp-github", name: "GitHub"),
-            AidenScheduledMcpServer(id: "mcp-linear", name: "Linear")
+            AidenScheduledMcpServer(id: "mcp-linear", name: "Linear"),
         ]
         let resolved = AidenScheduledTaskDraft(task: legacy, currentMcpServers: enabled)
         XCTAssertTrue(legacy.canBeginEdit(hasCurrentMcpInventory: true))
         XCTAssertTrue(resolved.hasResolvedMcpScope)
-        XCTAssertNil(resolved.reviewValidationMessage(
-            replacing: legacy,
-            currentMcpServers: enabled
-        ))
+        XCTAssertNil(
+            resolved.reviewValidationMessage(
+                replacing: legacy,
+                currentMcpServers: enabled
+            ))
         XCTAssertEqual(resolved.mutation.mcpServerIds, ["mcp-github", "mcp-linear"])
         XCTAssertEqual(resolved.mcpAccessReviewSummary(currentMcpServers: enabled), "GitHub, Linear")
 
@@ -326,10 +333,11 @@ final class AidenScheduledTaskTests: XCTestCase {
         XCTAssertEqual(draft.mcpServerIds.count, AidenScheduledTaskDraft.maximumMcpServerCount)
 
         draft.mcpServerIds = ["mcp-stale"]
-        XCTAssertNotNil(draft.reviewValidationMessage(
-            replacing: nil,
-            currentMcpServers: [AidenScheduledMcpServer(id: "mcp-current", name: "Current")]
-        ))
+        XCTAssertNotNil(
+            draft.reviewValidationMessage(
+                replacing: nil,
+                currentMcpServers: [AidenScheduledMcpServer(id: "mcp-current", name: "Current")]
+            ))
         XCTAssertEqual(
             draft.mcpAccessReviewSummary(currentMcpServers: []),
             "Unavailable connection: mcp-stale"
@@ -543,17 +551,28 @@ final class AidenScheduledTaskTests: XCTestCase {
             case ("PATCH", "/api/aiden/v1/scheduled-tasks/task-1"):
                 return Self.response(request, 200, Self.taskJSON)
             case ("POST", "/api/aiden/v1/scheduled-tasks/task-1/pause"):
-                return Self.response(request, 202, Self.taskJSON.replacingOccurrences(of: #""enabled":true"#, with: #""enabled":false"#))
+                return Self.response(
+                    request, 202, Self.taskJSON.replacingOccurrences(of: #""enabled":true"#, with: #""enabled":false"#))
             case ("POST", "/api/aiden/v1/scheduled-tasks/task-1/run"):
-                return Self.response(request, 202, #"{"taskId":"task-1","runId":"run-1","status":"accepted","acceptedAt":"2026-08-19T12:00:00.000Z"}"#)
+                return Self.response(
+                    request, 202,
+                    #"{"taskId":"task-1","runId":"run-1","status":"accepted","acceptedAt":"2026-08-19T12:00:00.000Z"}"#)
             case ("GET", "/api/aiden/v1/scheduled-tasks/task-1/runs"):
-                return Self.response(request, 200, #"{"runs":[{"id":"run-1","taskId":"task-1","status":"succeeded","startedAt":"2026-08-19T12:00:00.000Z","finishedAt":"2026-08-19T12:00:01.000Z","summary":"Done"}]}"#)
+                return Self.response(
+                    request, 200,
+                    #"{"runs":[{"id":"run-1","taskId":"task-1","status":"succeeded","startedAt":"2026-08-19T12:00:00.000Z","finishedAt":"2026-08-19T12:00:01.000Z","summary":"Done"}]}"#
+                )
             case ("GET", "/api/aiden/v1/scheduled-tasks/scripts"):
-                return Self.response(request, 200, #"{"scripts":[{"id":"script_sssssssssssssssssssssssssssssssssssssssssss","name":"daily.sh"}]}"#)
+                return Self.response(
+                    request, 200,
+                    #"{"scripts":[{"id":"script_sssssssssssssssssssssssssssssssssssssssssss","name":"daily.sh"}]}"#)
             case ("GET", "/api/aiden/v1/scheduled-tasks/mcp-servers"):
                 return Self.response(request, 200, #"{"servers":[{"id":"mcp-1","name":"GitHub"}]}"#)
             case ("GET", "/api/aiden/v1/scheduled-tasks/settings"):
-                return Self.response(request, 200, #"{"revision":"rev-settings","enabled":true,"defaultMode":"llm","defaultPermission":"read-only","defaultMcpEnabled":false,"defaultNotify":true,"defaultTimezone":"UTC"}"#)
+                return Self.response(
+                    request, 200,
+                    #"{"revision":"rev-settings","enabled":true,"defaultMode":"llm","defaultPermission":"read-only","defaultMcpEnabled":false,"defaultNotify":true,"defaultTimezone":"UTC"}"#
+                )
             default:
                 throw URLError(.unsupportedURL)
             }
@@ -580,15 +599,19 @@ final class AidenScheduledTaskTests: XCTestCase {
         _ = try await client.scheduledRuns(taskId: "task-1")
         _ = try await client.scheduledScripts(workspaceId: "workspace-1")
         let mcpServers = try await client.scheduledMcpServers()
-        XCTAssertEqual(mcpServers, [
-            AidenScheduledMcpServer(id: "mcp-1", name: "GitHub")
-        ])
+        XCTAssertEqual(
+            mcpServers,
+            [
+                AidenScheduledMcpServer(id: "mcp-1", name: "GitHub")
+            ])
         _ = try await client.scheduledSettings()
 
         let requests = recorder.requests
-        let create = try XCTUnwrap(requests.first { $0.httpMethod == "POST" && $0.url?.path == "/api/aiden/v1/scheduled-tasks" })
+        let create = try XCTUnwrap(
+            requests.first { $0.httpMethod == "POST" && $0.url?.path == "/api/aiden/v1/scheduled-tasks" })
         XCTAssertEqual(try Self.body(create)["confirmedForeground"] as? Bool, true)
-        let update = try XCTUnwrap(requests.first { $0.httpMethod == "PATCH" && $0.url?.path.hasSuffix("/task-1") == true })
+        let update = try XCTUnwrap(
+            requests.first { $0.httpMethod == "PATCH" && $0.url?.path.hasSuffix("/task-1") == true })
         XCTAssertEqual(update.value(forHTTPHeaderField: "If-Match"), "rev_task_1")
         let pause = try XCTUnwrap(requests.first { $0.url?.path.hasSuffix("/pause") == true })
         XCTAssertEqual(pause.value(forHTTPHeaderField: "If-Match"), "rev_task_1")
@@ -601,7 +624,8 @@ final class AidenScheduledTaskTests: XCTestCase {
         let runKeys = runRequests.compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
         XCTAssertEqual(runKeys, [key.uuidString.lowercased(), key.uuidString.lowercased()])
         let scripts = try XCTUnwrap(requests.first { $0.url?.path.hasSuffix("/scripts") == true })
-        XCTAssertEqual(URLComponents(url: scripts.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "workspace-1")
+        XCTAssertEqual(
+            URLComponents(url: scripts.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "workspace-1")
         XCTAssertFalse(requests.contains { ($0.url?.absoluteString ?? "").contains("/Users/") })
     }
 
@@ -611,7 +635,8 @@ final class AidenScheduledTaskTests: XCTestCase {
         func serverError(_ status: Int, _ code: String) throws -> AidenRemoteClientError {
             let body = try AidenRemoteJSONDecoder.decode(
                 AidenRemoteErrorEnvelope.Body.self,
-                from: Data(#"{"code":"\#(code)","message":"Refused.","requestId":"req_sched_1","retryable":false}"#.utf8)
+                from: Data(
+                    #"{"code":"\#(code)","message":"Refused.","requestId":"req_sched_1","retryable":false}"#.utf8)
             )
             return .server(statusCode: status, body: body)
         }
@@ -672,7 +697,8 @@ final class AidenScheduledTaskTests: XCTestCase {
         XCTAssertEqual(AidenScheduledTaskSuggestion.all.count, 3)
     }
 
-    private static let taskJSON = #"{"id":"task-1","revision":"rev_task_1","name":"Daily","enabled":true,"schedule":"0 8 * * *","timezone":"UTC","mode":"llm","permission":"read-only","providerId":"provider-1","modelId":"model-1","prompt":"Summarize","notify":true,"running":false,"createdAt":"2026-08-19T12:00:00.000Z","updatedAt":"2026-08-19T12:00:00.000Z"}"#
+    private static let taskJSON =
+        #"{"id":"task-1","revision":"rev_task_1","name":"Daily","enabled":true,"schedule":"0 8 * * *","timezone":"UTC","mode":"llm","permission":"read-only","providerId":"provider-1","modelId":"model-1","prompt":"Summarize","notify":true,"running":false,"createdAt":"2026-08-19T12:00:00.000Z","updatedAt":"2026-08-19T12:00:00.000Z"}"#
 
     private static func makeTask(
         id: String = "task-1",
@@ -760,8 +786,16 @@ final class AidenScheduledTaskTests: XCTestCase {
 private final class ScheduledRequestRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [URLRequest] = []
-    func record(_ request: URLRequest) { lock.lock(); stored.append(request); lock.unlock() }
-    var requests: [URLRequest] { lock.lock(); defer { lock.unlock() }; return stored }
+    func record(_ request: URLRequest) {
+        lock.lock()
+        stored.append(request)
+        lock.unlock()
+    }
+    var requests: [URLRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
 }
 
 private final class ScheduledMemoryKeychain: KeychainStoring {
@@ -792,7 +826,7 @@ private final class ScheduledMemoryKeychain: KeychainStoring {
     }
 }
 
-private final class ScheduledMockURLProtocol: URLProtocol, @unchecked Sendable {
+private final class ScheduledMockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

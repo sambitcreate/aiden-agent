@@ -32,6 +32,7 @@ await Promise.all(
         "macosx",
         "swiftc",
         "-O",
+        "-warnings-as-errors",
         "-target",
         arch + "-apple-macos14.4",
         source,

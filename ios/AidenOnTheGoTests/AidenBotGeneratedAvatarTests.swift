@@ -67,9 +67,11 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
 
     func testNormalizerRejectsCorruptAndOversizeInputs() throws {
         XCTAssertThrowsError(try AidenBotGeneratedAvatarNormalizer.normalize(Data([1, 2, 3])))
-        XCTAssertThrowsError(try AidenBotGeneratedAvatarNormalizer.normalize(
-            Data(count: AidenBotGeneratedAvatarNormalizer.maximumSourceBytes + 1)
-        )) { error in
+        XCTAssertThrowsError(
+            try AidenBotGeneratedAvatarNormalizer.normalize(
+                Data(count: AidenBotGeneratedAvatarNormalizer.maximumSourceBytes + 1)
+            )
+        ) { error in
             XCTAssertEqual(error as? AidenBotGeneratedAvatarError, .sourceTooLarge)
         }
     }
@@ -221,33 +223,42 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
             return .server(statusCode: status, body: body)
         }
         XCTAssertTrue(aidenBotAvatarMutationFailureIsAmbiguous(URLError(.networkConnectionLost)))
-        XCTAssertTrue(aidenBotAvatarMutationFailureIsAmbiguous(
-            AidenRemoteClientError.unexpectedStatus(503)
-        ))
-        XCTAssertTrue(aidenBotAvatarMutationFailureIsAmbiguous(
-            AidenRemoteClientError.unexpectedStatus(400)
-        ))
-        XCTAssertTrue(aidenBotAvatarMutationFailureIsAmbiguous(
-            AidenRemoteClientError.unexpectedStatus(409)
-        ))
-        XCTAssertTrue(aidenBotAvatarMutationFailureIsAmbiguous(
-            try refusal(409, "idempotency_in_flight")
-        ))
-        XCTAssertTrue(aidenBotAvatarMutationFailureIsAmbiguous(
-            try refusal(500, "internal_error")
-        ))
-        XCTAssertFalse(aidenBotAvatarMutationFailureIsAmbiguous(
-            try refusal(409, "internal_error")
-        ))
-        XCTAssertFalse(aidenBotAvatarMutationFailureIsAmbiguous(
-            try refusal(400, "invalid_request")
-        ))
-        XCTAssertFalse(aidenBotAvatarMutationFailureIsAmbiguous(
-            try refusal(409, "revision_conflict")
-        ))
-        XCTAssertFalse(aidenBotAvatarMutationFailureIsAmbiguous(
-            AidenRemoteClientError.installationChanged
-        ))
+        XCTAssertTrue(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                AidenRemoteClientError.unexpectedStatus(503)
+            ))
+        XCTAssertTrue(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                AidenRemoteClientError.unexpectedStatus(400)
+            ))
+        XCTAssertTrue(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                AidenRemoteClientError.unexpectedStatus(409)
+            ))
+        XCTAssertTrue(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                try refusal(409, "idempotency_in_flight")
+            ))
+        XCTAssertTrue(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                try refusal(500, "internal_error")
+            ))
+        XCTAssertFalse(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                try refusal(409, "internal_error")
+            ))
+        XCTAssertFalse(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                try refusal(400, "invalid_request")
+            ))
+        XCTAssertFalse(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                try refusal(409, "revision_conflict")
+            ))
+        XCTAssertFalse(
+            aidenBotAvatarMutationFailureIsAmbiguous(
+                AidenRemoteClientError.installationChanged
+            ))
     }
 
     @MainActor
@@ -288,33 +299,38 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
                     throw URLError(.networkConnectionLost)
                 case 2:
                     // Malformed 409 body cannot masquerade as decoded internal_error: retain key.
-                    let response = try XCTUnwrap(HTTPURLResponse(
-                        url: try XCTUnwrap(request.url),
-                        statusCode: 409,
-                        httpVersion: "HTTP/1.1",
-                        headerFields: ["Content-Type": "application/json", "Aiden-Protocol-Version": "1"]
-                    ))
+                    let response = try XCTUnwrap(
+                        HTTPURLResponse(
+                            url: try XCTUnwrap(request.url),
+                            statusCode: 409,
+                            httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "application/json", "Aiden-Protocol-Version": "1"]
+                        ))
                     return (response, Data("malformed-409".utf8))
                 case 3:
                     // 409 idempotency_in_flight: retain key.
-                    return try Self.jsonResponse(request, status: 409, object: [
-                        "error": [
-                            "code": "idempotency_in_flight",
-                            "message": "Still running.",
-                            "requestId": "req_avatar_inflight",
-                            "retryable": true,
-                        ] as [String: Any],
-                    ])
+                    return try Self.jsonResponse(
+                        request, status: 409,
+                        object: [
+                            "error": [
+                                "code": "idempotency_in_flight",
+                                "message": "Still running.",
+                                "requestId": "req_avatar_inflight",
+                                "retryable": true,
+                            ] as [String: Any]
+                        ])
                 case 4:
                     // Decoded 409 internal_error (replayed settled rejection): release settled key.
-                    return try Self.jsonResponse(request, status: 409, object: [
-                        "error": [
-                            "code": "internal_error",
-                            "message": "This Bot request cannot be safely repeated.",
-                            "requestId": "req_avatar_replay",
-                            "retryable": false,
-                        ] as [String: Any],
-                    ])
+                    return try Self.jsonResponse(
+                        request, status: 409,
+                        object: [
+                            "error": [
+                                "code": "internal_error",
+                                "message": "This Bot request cannot be safely repeated.",
+                                "requestId": "req_avatar_replay",
+                                "retryable": false,
+                            ] as [String: Any]
+                        ])
                 default:
                     var avatar = try XCTUnwrap(currentDetail["avatar"] as? [String: Any])
                     avatar["asset"] = uploadedAsset
@@ -358,17 +374,18 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         await model.sessionDidChangeAndRefresh()
         await model.ingestCopiedCandidate(data: candidate)
 
-        await model.useCandidate() // 1: lost response -> retains key
-        await model.useCandidate() // 2: malformed 409 -> retains key
-        await model.useCandidate() // 3: 409 idempotency_in_flight -> retains key
-        await model.useCandidate() // 4: decoded 409 internal_error -> releases settled key
-        await model.useCandidate() // 5: fresh attempt mints new key and succeeds
+        await model.useCandidate()  // 1: lost response -> retains key
+        await model.useCandidate()  // 2: malformed 409 -> retains key
+        await model.useCandidate()  // 3: 409 idempotency_in_flight -> retains key
+        await model.useCandidate()  // 4: decoded 409 internal_error -> releases settled key
+        await model.useCandidate()  // 5: fresh attempt mints new key and succeeds
 
         XCTAssertEqual(putCount, 5)
         XCTAssertEqual(putKeys[0], putKeys[1], "Lost response retains key")
         XCTAssertEqual(putKeys[1], putKeys[2], "Malformed 409 retains key")
         XCTAssertEqual(putKeys[2], putKeys[3], "409 idempotency_in_flight retains key")
-        XCTAssertNotEqual(putKeys[3], putKeys[4], "Decoded replayed 409 internal_error releases settled key for fresh attempt")
+        XCTAssertNotEqual(
+            putKeys[3], putKeys[4], "Decoded replayed 409 internal_error releases settled key for fresh attempt")
         XCTAssertTrue(model.hasGeneratedAvatar)
     }
 
@@ -416,14 +433,16 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
                 if putCount == 1 {
                     // A decoded before-effect refusal is definite, so the key is
                     // discarded. An undecodable 400 would stay ambiguous.
-                    return try Self.jsonResponse(request, status: 400, object: [
-                        "error": [
-                            "code": "invalid_request",
-                            "message": "The avatar upload was refused.",
-                            "requestId": "req_avatar_refused",
-                            "retryable": false,
-                        ] as [String: Any],
-                    ])
+                    return try Self.jsonResponse(
+                        request, status: 400,
+                        object: [
+                            "error": [
+                                "code": "invalid_request",
+                                "message": "The avatar upload was refused.",
+                                "requestId": "req_avatar_refused",
+                                "retryable": false,
+                            ] as [String: Any]
+                        ])
                 }
                 if putCount == 2 {
                     throw URLError(.networkConnectionLost)
@@ -484,11 +503,11 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         XCTAssertFalse(model.hasGeneratedAvatar)
 
         await model.ingestCopiedCandidate(data: firstCandidate)
-        await model.useCandidate() // definite 400; key must be discarded
+        await model.useCandidate()  // definite 400; key must be discarded
         XCTAssertTrue(model.hasCandidate)
-        await model.useCandidate() // lost response with no commit; key retained
+        await model.useCandidate()  // lost response with no commit; key retained
         XCTAssertTrue(model.hasCandidate)
-        await model.useCandidate() // same key succeeds
+        await model.useCandidate()  // same key succeeds
 
         XCTAssertEqual(putCount, 3)
         XCTAssertNotEqual(putKeys[0], putKeys[1])
@@ -981,12 +1000,14 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
                     return try Self.jsonResponse(
                         request,
                         status: 403,
-                        object: ["error": [
-                            "code": "credential_revoked",
-                            "message": "This device credential was revoked.",
-                            "requestId": "request_avatar_revoked",
-                            "retryable": false,
-                        ]]
+                        object: [
+                            "error": [
+                                "code": "credential_revoked",
+                                "message": "This device credential was revoked.",
+                                "requestId": "request_avatar_revoked",
+                                "retryable": false,
+                            ]
+                        ]
                     )
                 }
                 return try Self.jsonResponse(request, status: 200, object: detail)
@@ -1128,15 +1149,16 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         object: Any
     ) throws -> (HTTPURLResponse, Data) {
         let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        let response = try XCTUnwrap(HTTPURLResponse(
-            url: try XCTUnwrap(request.url),
-            statusCode: status,
-            httpVersion: "HTTP/1.1",
-            headerFields: [
-                "Content-Type": "application/json",
-                "Aiden-Protocol-Version": "1",
-            ]
-        ))
+        let response = try XCTUnwrap(
+            HTTPURLResponse(
+                url: try XCTUnwrap(request.url),
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "application/json",
+                    "Aiden-Protocol-Version": "1",
+                ]
+            ))
         return (response, data)
     }
 
@@ -1144,17 +1166,18 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         _ request: URLRequest,
         data: Data
     ) throws -> (HTTPURLResponse, Data) {
-        let response = try XCTUnwrap(HTTPURLResponse(
-            url: try XCTUnwrap(request.url),
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: [
-                "Content-Type": "image/png",
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
-                "Aiden-Protocol-Version": "1",
-            ]
-        ))
+        let response = try XCTUnwrap(
+            HTTPURLResponse(
+                url: try XCTUnwrap(request.url),
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "image/png",
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "Aiden-Protocol-Version": "1",
+                ]
+            ))
         return (response, data)
     }
 
@@ -1169,19 +1192,20 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
             }
         }
         let provider = try XCTUnwrap(CGDataProvider(data: pixels as CFData))
-        let image = try XCTUnwrap(CGImage(
-            width: edge,
-            height: edge,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: edge * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        ))
+        let image = try XCTUnwrap(
+            CGImage(
+                width: edge,
+                height: edge,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: edge * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            ))
         let output = NSMutableData()
         let destination = try XCTUnwrap(
             CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil)
@@ -1192,7 +1216,7 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
     }
 }
 
-private final class AidenAvatarURLProtocol: URLProtocol, @unchecked Sendable {
+private final class AidenAvatarURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
     private static let lock = NSLock()
     private static var deferredPath: String?
@@ -1249,7 +1273,7 @@ private final class AidenAvatarURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    override func stopLoading() { }
+    override func stopLoading() {}
 
     private func deliver(response: HTTPURLResponse, data: Data) {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

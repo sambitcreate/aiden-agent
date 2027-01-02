@@ -162,8 +162,9 @@ struct AidenSimulatorTouchTracker: Equatable {
 }
 
 enum AidenSimulatorViewerCopy {
-    static let sharingOff = String(localized:
-        "Turn on Share with Aiden On The Go in Aiden on your Mac (Settings → Simulator)."
+    static let sharingOff = String(
+        localized:
+            "Turn on Share with Aiden On The Go in Aiden on your Mac (Settings → Simulator)."
     )
     static let refused = String(localized: "This iPhone can’t control simulators on this Mac.")
     static let generic = String(localized: "Couldn’t reach the simulator.")
@@ -282,8 +283,9 @@ final class AidenSimulatorViewerModel: Identifiable {
 
     func select(_ deviceId: String) {
         guard deviceId != selectedDeviceId,
-              let device = listing.devices.first(where: { $0.id == deviceId }),
-              device.platform.isViewableOnPhone else { return }
+            let device = listing.devices.first(where: { $0.id == deviceId }),
+            device.platform.isViewableOnPhone
+        else { return }
         selectedDeviceId = deviceId
         frame = nil
         if isActive { startStreaming() }
@@ -328,9 +330,10 @@ final class AidenSimulatorViewerModel: Identifiable {
 
     private func send(_ touch: AidenSimulatorTouchTracker.Touch?) {
         guard let touch, inputConnected else { return }
-        socket?.send(AidenSimulatorHelperMessage.touch(
-            touch.phase, x: touch.point.x, y: touch.point.y, screen: screen
-        ))
+        socket?.send(
+            AidenSimulatorHelperMessage.touch(
+                touch.phase, x: touch.point.x, y: touch.point.y, screen: screen
+            ))
     }
 
     func home() { press(.home) }
@@ -553,8 +556,8 @@ private final class AidenSimulatorEventSink: @unchecked Sendable {
     }
 }
 
-private extension AidenSimulatorDevice {
-    func withBooted(_ booted: Bool) -> AidenSimulatorDevice {
+extension AidenSimulatorDevice {
+    fileprivate func withBooted(_ booted: Bool) -> AidenSimulatorDevice {
         AidenSimulatorDevice(id: id, name: name, platform: platform, version: version, booted: booted, kind: kind)
     }
 }

@@ -32,7 +32,9 @@ final class AidenBotLifecycleUITests: XCTestCase {
         newBot.tap()
         let create = app.buttons["New Bot"].firstMatch
         if create.waitForExistence(timeout: 3), !app.staticTexts["Meet your Bot"].exists { create.tap() }
-        XCTAssertTrue(app.staticTexts["Meet your Bot"].firstMatch.waitForExistence(timeout: 10), "New Bot does not open on Meet your Bot")
+        XCTAssertTrue(
+            app.staticTexts["Meet your Bot"].firstMatch.waitForExistence(timeout: 10),
+            "New Bot does not open on Meet your Bot")
         shoot("06-meet-your-bot")
         let next = app.buttons["Continue"].firstMatch
         XCTAssertFalse(app.buttons["Back"].exists, "the first card has nothing to go back to")
@@ -44,14 +46,20 @@ final class AidenBotLifecycleUITests: XCTestCase {
         XCTAssertTrue(next.isEnabled)
         shoot("06-meet-your-bot-name")
         next.tap()
-        XCTAssertTrue(app.staticTexts["Where it lives"].firstMatch.waitForExistence(timeout: 10), "Two Macs, but no computer card")
+        XCTAssertTrue(
+            app.staticTexts["Where it lives"].firstMatch.waitForExistence(timeout: 10), "Two Macs, but no computer card"
+        )
         shoot("06-meet-your-bot-computer")
         next.tap()
-        XCTAssertTrue(app.staticTexts["What it can use"].firstMatch.waitForExistence(timeout: 10), "No card for what it can use")
-        XCTAssertTrue(app.buttons["Create Bot"].firstMatch.waitForExistence(timeout: 10), "The last card does not create")
+        XCTAssertTrue(
+            app.staticTexts["What it can use"].firstMatch.waitForExistence(timeout: 10), "No card for what it can use")
+        XCTAssertTrue(
+            app.buttons["Create Bot"].firstMatch.waitForExistence(timeout: 10), "The last card does not create")
         shoot("06-meet-your-bot-can-use")
         app.buttons["Back"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Where it lives"].firstMatch.waitForExistence(timeout: 5), "Back did not return to the computer")
+        XCTAssertTrue(
+            app.staticTexts["Where it lives"].firstMatch.waitForExistence(timeout: 5),
+            "Back did not return to the computer")
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(newBot.waitForExistence(timeout: 10), "Close did not return to the Bots list")
 

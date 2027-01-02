@@ -50,7 +50,7 @@ jobs:
           status="failed"
           echo "[phase] $phase: started"
           trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
+          xcodebuild build-for-testing \
             -project ios/AidenOnTheGo.xcodeproj \
             -scheme AidenOnTheGo \
             -configuration Debug \
@@ -90,7 +90,7 @@ jobs:
           status="failed"
           echo "[phase] $phase: started"
           trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
+          xcodebuild build-for-testing \
             -project ios/AidenOnTheGo.xcodeproj \
             -scheme AidenOnTheGo \
             -configuration Debug \

@@ -153,7 +153,8 @@ final class AidenUsageBotSpendModel {
     func section(for machines: [AidenNewWorkMachine]) -> AidenUsageBotSection {
         _ = revision
         var isLoading = false
-        let spend = machines.compactMap { machine -> (label: AidenMachineLabel, rows: [AidenUsageBotSpend], isSaved: Bool)? in
+        let spend = machines.compactMap {
+            machine -> (label: AidenMachineLabel, rows: [AidenUsageBotSpend], isSaved: Bool)? in
             let connection = coordinator.hosts.connection(for: machine.id)
             let connected = connection?.connectionState == .connected
             let request = requests[machine.id]
@@ -172,15 +173,16 @@ final class AidenUsageBotSpendModel {
         for instanceId in instanceIds {
             let connection = coordinator.hosts.connection(for: instanceId)
             if memory.botSpend(for: instanceId) == nil,
-               let connection,
-               connection.installation.hasNegotiatedAccess(to: .botRead),
-               let cached = await snapshotCache.load(
-                   [AidenUsageBotSpend].self,
-                   key: AidenReadSnapshotKey.usageBotSpend,
-                   instanceId: instanceId,
-                   deviceId: connection.installation.deviceId
-               ),
-               Calendar.current.isDate(cached.savedAt, equalTo: now, toGranularity: .month) {
+                let connection,
+                connection.installation.hasNegotiatedAccess(to: .botRead),
+                let cached = await snapshotCache.load(
+                    [AidenUsageBotSpend].self,
+                    key: AidenReadSnapshotKey.usageBotSpend,
+                    instanceId: instanceId,
+                    deviceId: connection.installation.deviceId
+                ),
+                Calendar.current.isDate(cached.savedAt, equalTo: now, toGranularity: .month)
+            {
                 memory.remember(botSpend: cached.payload, for: instanceId)
                 hydratedAny = true
             }
@@ -217,7 +219,8 @@ final class AidenUsageBotSpendModel {
 
     private func fetch(_ instanceId: String) async {
         guard let owner = try? coordinator.ownerContext(for: instanceId),
-              let client = try? coordinator.remoteClient(for: owner) else {
+            let client = try? coordinator.remoteClient(for: owner)
+        else {
             requests[instanceId] = .failed
             return
         }
@@ -252,7 +255,7 @@ final class AidenUsageBotSpendModel {
                 if let cachedBots = await AidenBotCache.shared.load(
                     instanceId: instanceId,
                     deviceId: owner.deviceId
-                )?.list?.bots, (!cachedBots.isEmpty || spending.bots.isEmpty) {
+                )?.list?.bots, !cachedBots.isEmpty || spending.bots.isEmpty {
                     bots = cachedBots
                 } else {
                     throw botsError

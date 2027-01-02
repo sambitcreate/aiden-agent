@@ -44,7 +44,7 @@ struct AidenHostObjectID: Hashable, Codable, Sendable {
             guard digits > 0, cursor < bytes.count, bytes[cursor] == 0x3A else { return nil }
             cursor += 1
             guard length <= bytes.count - cursor,
-                  let segment = String(bytes: bytes[cursor..<(cursor + length)], encoding: .utf8)
+                let segment = String(bytes: bytes[cursor..<(cursor + length)], encoding: .utf8)
             else { return nil }
             segments.append(segment)
             cursor += length

@@ -18,7 +18,7 @@ struct AidenUsageByBotSection: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Loading spend by Bot")
-        case let .rows(rows):
+        case .rows(let rows):
             AidenSettingsSection("By Bot", footer: "\(AidenUsageBotSection.footer(for: rows))") {
                 ForEach(rows) { row in
                     AidenAvatarValueRow(

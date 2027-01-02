@@ -109,7 +109,10 @@ struct AidenChatTriageResult: Decodable, Equatable, Sendable {
     let doneAt: Date?
     let snoozedUntil: Date?
 
-    init(chatId: String, revision: Int, updatedAt: Date, pinnedAt: Date? = nil, doneAt: Date? = nil, snoozedUntil: Date? = nil) {
+    init(
+        chatId: String, revision: Int, updatedAt: Date, pinnedAt: Date? = nil, doneAt: Date? = nil,
+        snoozedUntil: Date? = nil
+    ) {
         self.chatId = chatId
         self.revision = revision
         self.updatedAt = updatedAt
@@ -124,7 +127,8 @@ struct AidenChatTriageResult: Decodable, Equatable, Sendable {
         revision = try values.decode(Int.self, forKey: .revision)
         // A write always leaves the chat at revision 1 or later.
         guard revision >= 1 else {
-            throw DecodingError.dataCorruptedError(forKey: .revision, in: values, debugDescription: "Expected a triage revision.")
+            throw DecodingError.dataCorruptedError(
+                forKey: .revision, in: values, debugDescription: "Expected a triage revision.")
         }
         updatedAt = try values.decode(AidenRemoteTimestamp.self, forKey: .updatedAt).date
         pinnedAt = try values.decodeIfPresent(AidenRemoteTimestamp.self, forKey: .pinnedAt)?.date
@@ -314,7 +318,8 @@ struct AidenServer: Codable, Equatable, Sendable {
         host = try? values.decodeIfPresent(AidenServerHost.self, forKey: .host)
 
         guard !instanceId.isEmpty,
-              instanceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength else {
+            instanceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .instanceId,
                 in: values,
@@ -338,11 +343,12 @@ struct AidenServer: Codable, Equatable, Sendable {
         }
         if let deviceName {
             guard !deviceName.isEmpty,
-                  deviceName.count <= 80,
-                  !deviceName.unicodeScalars.contains(where: { scalar in
-                      scalar.properties.generalCategory == .control
-                          || scalar.properties.generalCategory == .format
-                  }) else {
+                deviceName.count <= 80,
+                !deviceName.unicodeScalars.contains(where: { scalar in
+                    scalar.properties.generalCategory == .control
+                        || scalar.properties.generalCategory == .format
+                })
+            else {
                 throw DecodingError.dataCorruptedError(
                     forKey: .deviceName,
                     in: values,
@@ -351,8 +357,9 @@ struct AidenServer: Codable, Equatable, Sendable {
             }
         }
         guard features.count <= 32,
-              Set(features).count == features.count,
-              features.allSatisfy(Self.isValidFeatureToken) else {
+            Set(features).count == features.count,
+            features.allSatisfy(Self.isValidFeatureToken)
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .features,
                 in: values,
@@ -487,7 +494,9 @@ struct AidenServer: Codable, Equatable, Sendable {
         let required: Set<AidenRemoteCapability> = [.botRead, .botPeers]
         return required.isSubset(of: Set(capabilities)) && required.isSubset(of: Set(serverCapabilities ?? []))
     }
-    var supportsBotPeerExchanges: Bool { supportsBotPeers && capabilities.contains(.chatRead) && serverCapabilities?.contains(.chatRead) == true }
+    var supportsBotPeerExchanges: Bool {
+        supportsBotPeers && capabilities.contains(.chatRead) && serverCapabilities?.contains(.chatRead) == true
+    }
 
     var supportsBotRoutineModels: Bool {
         let required: Set<AidenRemoteCapability> = [.botRead, .chatRead, .botRoutineModels]
@@ -523,8 +532,9 @@ struct AidenServer: Codable, Equatable, Sendable {
 
     private static func isValidFeatureToken(_ value: String) -> Bool {
         guard (1...64).contains(value.utf8.count),
-              let first = value.utf8.first,
-              (first >= 97 && first <= 122) || (first >= 48 && first <= 57) else { return false }
+            let first = value.utf8.first,
+            (first >= 97 && first <= 122) || (first >= 48 && first <= 57)
+        else { return false }
         return value.utf8.allSatisfy { byte in
             (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 45
         }
@@ -536,7 +546,8 @@ struct AidenServer: Codable, Equatable, Sendable {
         in values: KeyedDecodingContainer<CodingKeys>
     ) throws {
         guard Set(capabilities).count == capabilities.count,
-              !capabilities.contains(.botWrite) || capabilities.contains(.botRead) else {
+            !capabilities.contains(.botWrite) || capabilities.contains(.botRead)
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: key,
                 in: values,
@@ -676,15 +687,19 @@ enum AidenNoWorkspace {
     /// The record that stands for the Chats group: the long-lived `default` home, else the oldest.
     static func home(in workspaces: [AidenWorkspace]) -> AidenWorkspace? {
         let hidden = workspaces.filter(\.noWorkspace)
-        return hidden.first { $0.id == "default" } ?? hidden.min { left, right in
-            left.createdAt == right.createdAt ? left.id < right.id : left.createdAt < right.createdAt
-        }
+        return hidden.first { $0.id == "default" }
+            ?? hidden.min { left, right in
+                left.createdAt == right.createdAt ? left.id < right.id : left.createdAt < right.createdAt
+            }
     }
 
     /// Shown when a new chat landed in a hidden folder the phone couldn't list yet (the workspace
     /// re-read failed), so the chat exists on the Mac but can't open until the list refreshes.
     static var startedButUnlistedMessage: String {
-        String(localized: "Your new chat was started on your computer but couldn't open yet. It will appear under Chats once Aiden On The Go reconnects.")
+        String(
+            localized:
+                "Your new chat was started on your computer but couldn't open yet. It will appear under Chats once Aiden On The Go reconnects."
+        )
     }
 
     /// Workspaces a person picks, opens or manages: everything but the hidden records, except
@@ -719,7 +734,8 @@ enum AidenNoWorkspace {
     /// The id a chat in `workspaceID` is listed under: chats in a hidden record go to the home.
     static func groupID(for workspaceID: String, in workspaces: [AidenWorkspace]) -> String {
         guard workspaces.contains(where: { $0.id == workspaceID && $0.noWorkspace }),
-              let home = home(in: workspaces) else { return workspaceID }
+            let home = home(in: workspaces)
+        else { return workspaceID }
         return home.id
     }
 
@@ -794,19 +810,26 @@ struct AidenProviderCreation: Encodable, Equatable, Sendable {
 
     var validationMessage: String? {
         func bounded(_ value: String, _ maximum: Int) -> Bool {
-            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value.utf16.count <= maximum &&
-                !value.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
+            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value.utf16.count <= maximum
+                && !value.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
         }
         guard bounded(label, 120) else { return "Enter a name of up to 120 characters without line breaks." }
         guard bounded(baseUrl, 2048),
-              let url = URL(string: baseUrl), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            return "Enter an HTTP or HTTPS base URL without credentials, a query, or a fragment (up to 2,048 characters)."
+            let url = URL(string: baseUrl), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+            url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
+        else {
+            return
+                "Enter an HTTP or HTTPS base URL without credentials, a query, or a fragment (up to 2,048 characters)."
         }
-        guard ["openai", "anthropic"].contains(kind), ["local", "hosted"].contains(deployment) else { return "Choose an API format and deployment." }
-        guard needsKey ? bounded(apiKey ?? "", 4096) : apiKey == nil else { return "Enter an API key of up to 4,096 characters without line breaks, or turn off Requires API key." }
+        guard ["openai", "anthropic"].contains(kind), ["local", "hosted"].contains(deployment) else {
+            return "Choose an API format and deployment."
+        }
+        guard needsKey ? bounded(apiKey ?? "", 4096) : apiKey == nil else {
+            return "Enter an API key of up to 4,096 characters without line breaks, or turn off Requires API key."
+        }
         guard (1...32).contains(models.count), models.allSatisfy({ bounded($0.id, 128) }),
-              Set(models.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }).count == models.count else {
+            Set(models.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }).count == models.count
+        else {
             return "Enter 1–32 unique model IDs, each up to 128 characters without line breaks."
         }
         return nil
@@ -824,9 +847,11 @@ struct AidenProviderCreationReceipt: Decodable, Equatable, Sendable {
         label = try values.decode(String.self, forKey: .label)
         models = try values.decode([String].self, forKey: .models)
         guard id.hasPrefix("custom:remote-"), id.count <= 128, !label.isEmpty, label.count <= 120,
-              (1...32).contains(models.count), Set(models).count == models.count,
-              models.allSatisfy({ !$0.isEmpty && $0.count <= 128 }) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid provider creation receipt."))
+            (1...32).contains(models.count), Set(models).count == models.count,
+            models.allSatisfy({ !$0.isEmpty && $0.count <= 128 })
+        else {
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "Invalid provider creation receipt."))
         }
     }
     private enum CodingKeys: String, CodingKey { case id, label, models }
@@ -887,8 +912,10 @@ struct AidenSpending: Codable, Equatable, Sendable {
         periodEnd = try values.decodeIfPresent(Date.self, forKey: .periodEnd)
         revision = try values.decode(String.self, forKey: .revision)
         guard limitUsd > 0, allowedUsd >= limitUsd, spentUsd >= 0, allowMoreUsd > 0,
-              !revision.isEmpty, revision.unicodeScalars.count <= 128 else {
-            throw DecodingError.dataCorruptedError(forKey: .limitUsd, in: values, debugDescription: "Invalid spending amounts.")
+            !revision.isEmpty, revision.unicodeScalars.count <= 128
+        else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .limitUsd, in: values, debugDescription: "Invalid spending amounts.")
         }
     }
 }
@@ -933,9 +960,11 @@ struct AidenChatNewWorktree: Decodable, Equatable, Sendable {
         chat = try values.decode(AidenChat.self, forKey: .chat)
         branch = try values.decode(String.self, forKey: .branch)
         guard chat.messages.isEmpty, chat.botId == nil,
-              !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              branch.count <= Self.maxBranchLength else {
-            throw DecodingError.dataCorruptedError(forKey: .branch, in: values, debugDescription: "Invalid new worktree.")
+            !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            branch.count <= Self.maxBranchLength
+        else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .branch, in: values, debugDescription: "Invalid new worktree.")
         }
     }
 }
@@ -951,7 +980,8 @@ struct AidenSpendingStatus: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         guard values.contains(.spending) else {
-            throw DecodingError.keyNotFound(CodingKeys.spending, .init(codingPath: decoder.codingPath, debugDescription: "spending is required"))
+            throw DecodingError.keyNotFound(
+                CodingKeys.spending, .init(codingPath: decoder.codingPath, debugDescription: "spending is required"))
         }
         spending = try values.decodeIfPresent(AidenSpending.self, forKey: .spending)
     }
@@ -1017,15 +1047,16 @@ struct AidenBackgroundJob: Codable, Equatable, Identifiable, Sendable {
         ports = try values.decode([Int].self, forKey: .ports)
         let running = state == .running
         guard id.range(of: "^job_[0-9a-f]{8}$", options: .regularExpression) != nil,
-              !label.isEmpty, label.count <= Self.maxLabelLength,
-              running == (endedAt == nil),
-              exitCode == nil || state == .exited || state == .failed,
-              (endReason != nil) == (state == .stopped),
-              fromCommandValue != false,
-              !(fromCommand && state == .failed),
-              ports.count <= Self.maxPorts,
-              ports.allSatisfy({ (1...65_535).contains($0) }),
-              running || ports.isEmpty else {
+            !label.isEmpty, label.count <= Self.maxLabelLength,
+            running == (endedAt == nil),
+            exitCode == nil || state == .exited || state == .failed,
+            (endReason != nil) == (state == .stopped),
+            fromCommandValue != false,
+            !(fromCommand && state == .failed),
+            ports.count <= Self.maxPorts,
+            ports.allSatisfy({ (1...65_535).contains($0) }),
+            running || ports.isEmpty
+        else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: values, debugDescription: "Invalid background job.")
         }
     }
@@ -1063,7 +1094,8 @@ struct AidenBackgroundJobs: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         jobs = try values.decode([AidenBackgroundJob].self, forKey: .jobs)
         guard jobs.count <= Self.maxJobs, Set(jobs.map(\.id)).count == jobs.count else {
-            throw DecodingError.dataCorruptedError(forKey: .jobs, in: values, debugDescription: "Invalid background job list.")
+            throw DecodingError.dataCorruptedError(
+                forKey: .jobs, in: values, debugDescription: "Invalid background job list.")
         }
     }
 
@@ -1160,8 +1192,9 @@ struct AidenBotSpendRow: Decodable, Equatable, Identifiable, Sendable {
         }
         limitUsd = try values.decodeNil(forKey: .limitUsd) ? nil : values.decode(Double.self, forKey: .limitUsd)
         guard spentUsd.isFinite, spentUsd > 0, spentUsd <= Self.maxAmount,
-              limitUsd.map({ $0.isFinite && $0 >= 0 && $0 <= Self.maxAmount }) ?? true,
-              periodEnd > periodStart else {
+            limitUsd.map({ $0.isFinite && $0 >= 0 && $0 <= Self.maxAmount }) ?? true,
+            periodEnd > periodStart
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .spentUsd,
                 in: values,
@@ -1210,8 +1243,6 @@ struct AidenWorkspaceArtifactKind: RawRepresentable, Codable, Hashable, Sendable
     static let page = Self(rawValue: "page")
 
     let rawValue: String
-
-    init(rawValue: String) { self.rawValue = rawValue }
 }
 
 /// Revision 71: one saved page in a workspace, by name. Never a path.
@@ -1232,7 +1263,8 @@ struct AidenWorkspaceArtifactSummary: Decodable, Equatable, Identifiable, Sendab
         title = try AidenBotWire.requiredString(values, forKey: .title, maxLength: Self.maxTitleLength)
         let rawKind = try values.decode(String.self, forKey: .kind)
         guard !rawKind.isEmpty, rawKind.unicodeScalars.count <= 64 else {
-            throw DecodingError.dataCorruptedError(forKey: .kind, in: values, debugDescription: "Invalid artifact kind.")
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: values, debugDescription: "Invalid artifact kind.")
         }
         kind = AidenWorkspaceArtifactKind(rawValue: rawKind)
         updatedAt = try values.decode(AidenRemoteTimestamp.self, forKey: .updatedAt).date
@@ -1240,12 +1272,13 @@ struct AidenWorkspaceArtifactSummary: Decodable, Equatable, Identifiable, Sendab
 
     /// `^[A-Za-z0-9_-]{1,64}$`, the only ids that go into the document route.
     static func isArtifactID(_ value: String) -> Bool {
-        (1...64).contains(value.unicodeScalars.count) && value.unicodeScalars.allSatisfy { scalar in
-            switch scalar.value {
-            case 48...57, 65...90, 97...122, 45, 95: true
-            default: false
+        (1...64).contains(value.unicodeScalars.count)
+            && value.unicodeScalars.allSatisfy { scalar in
+                switch scalar.value {
+                case 48...57, 65...90, 97...122, 45, 95: true
+                default: false
+                }
             }
-        }
     }
 
     private enum CodingKeys: String, CodingKey { case id, title, kind, updatedAt }
@@ -1331,7 +1364,8 @@ enum AidenRemoteClientError: Error, LocalizedError {
     /// so a write can be sent once more from it.
     var conflictingRevision: Int? {
         guard isRevisionConflict, case .server(_, let body) = self,
-              let text = body.details?.currentRevision, let revision = Int(text), revision >= 0 else { return nil }
+            let text = body.details?.currentRevision, let revision = Int(text), revision >= 0
+        else { return nil }
         return revision
     }
 
@@ -1452,9 +1486,10 @@ final class AidenConditionalResponseCache: @unchecked Sendable {
                 totalBytes -= existing.data?.count ?? 0
             }
             guard let etag, !etag.isEmpty,
-                  etag.utf8.count <= Self.maxEtagBytes,
-                  data.count <= maxEntryBytes,
-                  data.count <= maxTotalBytes else { return }
+                etag.utf8.count <= Self.maxEtagBytes,
+                data.count <= maxEntryBytes,
+                data.count <= maxTotalBytes
+            else { return }
             evictIfNeeded(addingBytes: data.count)
             accessClock &+= 1
             entries[key] = StoredEntry(etag: etag, data: data, lastUsed: accessClock)
@@ -1472,7 +1507,8 @@ final class AidenConditionalResponseCache: @unchecked Sendable {
     private func evictIfNeeded(addingBytes: Int) {
         while entries.count >= maxEntries || (totalBytes + addingBytes > maxTotalBytes && !entries.isEmpty) {
             guard let lruKey = entries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key,
-                  let removed = entries.removeValue(forKey: lruKey) else { break }
+                let removed = entries.removeValue(forKey: lruKey)
+            else { break }
             totalBytes -= removed.data?.count ?? 0
         }
     }
@@ -1760,7 +1796,8 @@ final class AidenRemoteClient: @unchecked Sendable {
                 acceptedStatus: [200]
             )
         } catch let AidenRemoteClientError.server(statusCode, body)
-            where statusCode == 400 && body.code.rawValue == "invalid_request" {
+            where statusCode == 400 && body.code.rawValue == "invalid_request"
+        {
             // Strict early-v1 desktops reject additive request keys before consuming
             // the one-time secret. Retry once with the frozen four-field shape.
             exchange = try await client.send(
@@ -1823,9 +1860,10 @@ final class AidenRemoteClient: @unchecked Sendable {
         guard isCanonicalAidenEndpoint(endpoint) else {
             throw AidenRemoteClientError.invalidEndpoint
         }
-        let client = injectedSession.map {
-            AidenRemoteClient(endpoint: endpoint, credential: nil, session: $0)
-        } ?? AidenRemoteClient(endpoint: endpoint, ownedSession: makeSealedBootstrapSession(endpoint: endpoint))
+        let client =
+            injectedSession.map {
+                AidenRemoteClient(endpoint: endpoint, credential: nil, session: $0)
+            } ?? AidenRemoteClient(endpoint: endpoint, ownedSession: makeSealedBootstrapSession(endpoint: endpoint))
         let sealed: AidenRemotePairing.ManualPairingBootstrap = try await client.send(
             method: "POST",
             path: ["pairing", "manual-bootstrap"],
@@ -1871,7 +1909,8 @@ final class AidenRemoteClient: @unchecked Sendable {
         let payload = try AidenRemoteJSONDecoder.decodePairingPayload(from: plaintext)
         _ = try payload.validated(at: now)
         guard hostCaseFolded(payload.bootstrap.endpoint) == hostCaseFolded(endpoint),
-              payload.bootstrap.expiresAt == sealed.expiresAt else {
+            payload.bootstrap.expiresAt == sealed.expiresAt
+        else {
             throw AidenManualPairingError.endpointMismatch
         }
         return payload
@@ -1893,10 +1932,11 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     static func isManualPairingCodeInput(_ value: String) -> Bool {
         value.unicodeScalars.allSatisfy { scalar in
-            scalar.isASCII && (scalar.value == 32 || scalar.value == 45
-                || (48...57).contains(scalar.value)
-                || (65...90).contains(scalar.value)
-                || (97...122).contains(scalar.value))
+            scalar.isASCII
+                && (scalar.value == 32 || scalar.value == 45
+                    || (48...57).contains(scalar.value)
+                    || (65...90).contains(scalar.value)
+                    || (97...122).contains(scalar.value))
         }
     }
 
@@ -1904,13 +1944,15 @@ final class AidenRemoteClient: @unchecked Sendable {
         guard isManualPairingCodeInput(value) else {
             throw AidenManualPairingError.invalidCode
         }
-        let normalized = value
+        let normalized =
+            value
             .replacingOccurrences(of: "-", with: "")
             .replacingOccurrences(of: " ", with: "")
             .uppercased()
         guard normalized.utf8.count == 20,
-              normalized.unicodeScalars.allSatisfy({ $0.isASCII }),
-              normalized.utf8.allSatisfy(manualPairingCodeAlphabetBytes.contains) else {
+            normalized.unicodeScalars.allSatisfy({ $0.isASCII }),
+            normalized.utf8.allSatisfy(manualPairingCodeAlphabetBytes.contains)
+        else {
             throw AidenManualPairingError.invalidCode
         }
         return normalized
@@ -1935,8 +1977,9 @@ final class AidenRemoteClient: @unchecked Sendable {
     ) async throws -> [AidenRemoteCapability] {
         let allowed = AidenRemoteCapability.negotiable
         guard !accepts.isEmpty,
-              Set(accepts).count == accepts.count,
-              Set(accepts).isSubset(of: allowed) else {
+            Set(accepts).count == accepts.count,
+            Set(accepts).isSubset(of: allowed)
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         let response: AidenRemoteDeviceCapabilitiesUpdateResponse = try await send(
@@ -1948,35 +1991,51 @@ final class AidenRemoteClient: @unchecked Sendable {
     }
 
     func appControls(chatId: String, panelId: String) async throws -> AidenAppControlSnapshot {
-        let value: AidenAppControlSnapshot = try await send(method: "GET", path: ["chats", chatId, "controls", panelId])
+        let value: AidenAppControlSnapshot = try await send(
+            method: "GET", path: ["chats", chatId, "controls", panelId])
         guard value.isWireSafe else { throw AidenRemoteClientError.invalidResponse }
         return value
     }
-    func applyAppControl(chatId: String, panelId: String, operation: AidenAppControlOperation) async throws -> AidenAppControlReceipt {
+    func applyAppControl(chatId: String, panelId: String, operation: AidenAppControlOperation) async throws
+        -> AidenAppControlReceipt
+    {
         guard operation.isWireSafe else { throw AidenRemoteClientError.invalidResponse }
-        let value: AidenAppControlReceipt = try await send(method: "POST", path: ["chats", chatId, "controls", panelId], body: operation)
-        guard value.isWireSafe, value.operationId == operation.operationId, value.control == operation.control, value.value == operation.value else { throw AidenRemoteClientError.invalidResponse }
+        let value: AidenAppControlReceipt = try await send(
+            method: "POST", path: ["chats", chatId, "controls", panelId], body: operation)
+        guard value.isWireSafe, value.operationId == operation.operationId, value.control == operation.control,
+            value.value == operation.value
+        else { throw AidenRemoteClientError.invalidResponse }
         return value
     }
 
     func appProposal(chatId: String, proposalId: String) async throws -> AidenAppProposalView {
         guard chatId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
-              proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil else {
+            proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
-        let value: AidenAppProposalView = try await send(method: "GET", path: ["chats", chatId, "proposals", proposalId])
-        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        let value: AidenAppProposalView = try await send(
+            method: "GET", path: ["chats", chatId, "proposals", proposalId])
+        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else {
+            throw AidenRemoteClientError.invalidResponse
+        }
         return value
     }
 
-    func respondAppProposal(chatId: String, proposalId: String, decision: AidenAppProposalDecision) async throws -> AidenAppProposalView {
+    func respondAppProposal(chatId: String, proposalId: String, decision: AidenAppProposalDecision) async throws
+        -> AidenAppProposalView
+    {
         guard chatId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
-              proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil,
-              decision.isWireSafe else {
+            proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil,
+            decision.isWireSafe
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
-        let value: AidenAppProposalView = try await send(method: "POST", path: ["chats", chatId, "proposals", proposalId], body: decision)
-        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        let value: AidenAppProposalView = try await send(
+            method: "POST", path: ["chats", chatId, "proposals", proposalId], body: decision)
+        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else {
+            throw AidenRemoteClientError.invalidResponse
+        }
         return value
     }
 
@@ -2045,9 +2104,10 @@ final class AidenRemoteClient: @unchecked Sendable {
         instruction: String
     ) async throws -> AidenRemoteChatAgentRoster {
         guard agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
-              !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              instruction.count <= 8_000,
-              !instruction.contains("\u{0}") else {
+            !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            instruction.count <= 8_000,
+            !instruction.contains("\u{0}")
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         let value: AidenRemoteChatAgentRoster = try await send(
@@ -2098,7 +2158,8 @@ final class AidenRemoteClient: @unchecked Sendable {
         confirmed: Bool
     ) async throws -> AidenRemoteChatAgentRoster {
         guard confirmed,
-              agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil else {
+            agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         let value: AidenRemoteChatAgentRoster = try await send(
@@ -2122,10 +2183,11 @@ final class AidenRemoteClient: @unchecked Sendable {
         reply: String
     ) async throws -> AidenRemoteChatAgentRoster {
         guard agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
-              questionId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
-              !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              reply.count <= 8_000,
-              !reply.contains("\u{0}") else {
+            questionId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+            !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            reply.count <= 8_000,
+            !reply.contains("\u{0}")
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         let value: AidenRemoteChatAgentRoster = try await send(
@@ -2193,9 +2255,12 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
     }
 
-    func createProvider(_ input: AidenProviderCreation, idempotencyKey: UUID) async throws -> AidenProviderCreationReceipt {
-        try await send(method: "POST", path: ["providers"], body: input,
-                       headers: ["Idempotency-Key": idempotencyKey.uuidString.lowercased()], acceptedStatus: [201])
+    func createProvider(_ input: AidenProviderCreation, idempotencyKey: UUID) async throws
+        -> AidenProviderCreationReceipt
+    {
+        try await send(
+            method: "POST", path: ["providers"], body: input,
+            headers: ["Idempotency-Key": idempotencyKey.uuidString.lowercased()], acceptedStatus: [201])
     }
 
     /// Revision 47: the chat's or Bot's spending limit, or `spending: nil` without one.
@@ -2217,10 +2282,10 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     private func spendingPath(_ owner: AidenSpendingOwner) throws -> [String] {
         switch owner {
-        case let .chat(chatId):
+        case .chat(let chatId):
             try validateRemoteIdentifier(chatId)
             return ["chats", chatId, "spending"]
-        case let .bot(botId):
+        case .bot(let botId):
             try validateBotIdentifier(botId)
             return ["bots", botId, "spending"]
         }
@@ -2358,7 +2423,8 @@ final class AidenRemoteClient: @unchecked Sendable {
         cursor: String? = nil
     ) async throws -> AidenChatSummaryPage {
         guard (1...AidenChatSummaryPage.maximumLimit).contains(limit),
-              cursor.map(AidenChatSummaryPage.isValidCursor) ?? true else {
+            cursor.map(AidenChatSummaryPage.isValidCursor) ?? true
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         var query = [URLQueryItem(name: "limit", value: String(limit))]
@@ -2376,7 +2442,8 @@ final class AidenRemoteClient: @unchecked Sendable {
         ifNoneMatch: String? = nil
     ) async throws -> AidenConditionalResult<AidenChatSummaryPage> {
         guard (1...AidenChatSummaryPage.maximumLimit).contains(limit),
-              cursor.map(AidenChatSummaryPage.isValidCursor) ?? true else {
+            cursor.map(AidenChatSummaryPage.isValidCursor) ?? true
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         var query = [URLQueryItem(name: "limit", value: String(limit))]
@@ -2416,7 +2483,8 @@ final class AidenRemoteClient: @unchecked Sendable {
             )
             switch result {
             case .notModified: return .notModified
-            case .modified(let value, let etag): return .modified(AidenChatSummaryPage(legacyChats: value.chats), etag: etag)
+            case .modified(let value, let etag):
+                return .modified(AidenChatSummaryPage(legacyChats: value.chats), etag: etag)
             }
         }
         return try await chatSummariesConditional(limit: limit, cursor: cursor, ifNoneMatch: ifNoneMatch)
@@ -2459,8 +2527,9 @@ final class AidenRemoteClient: @unchecked Sendable {
             query: query
         )
         guard value.chatId == chatId,
-              value.messages.count <= limit,
-              before.map({ cursor in !value.messages.contains { $0.id == cursor } }) ?? true else {
+            value.messages.count <= limit,
+            before.map({ cursor in !value.messages.contains { $0.id == cursor } }) ?? true
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return value
@@ -2527,7 +2596,8 @@ final class AidenRemoteClient: @unchecked Sendable {
         }
         // The Mac measures in UTF-16 code units, so match it exactly.
         if let focus = summary?.focus,
-           focus.utf16.count > AidenChatForkSummary.maximumFocusLength {
+            focus.utf16.count > AidenChatForkSummary.maximumFocusLength
+        {
             throw AidenRemoteClientError.invalidResponse
         }
         let result: AidenChatForkResult = try await send(
@@ -2542,11 +2612,12 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
         // The fork is a new chat that records this source and cut point.
         guard result.chat.id != chatId,
-              let lineage = result.chat.forkedFrom,
-              lineage.chatId == chatId,
-              lineage.messageId == messageId,
-              lineage.position == position,
-              position == .before || result.prefill == nil else {
+            let lineage = result.chat.forkedFrom,
+            lineage.chatId == chatId,
+            lineage.messageId == messageId,
+            lineage.position == position,
+            position == .before || result.prefill == nil
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return result
@@ -2576,9 +2647,10 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
         // A new chat in the chosen workspace that records this chat as its source.
         guard result.chat.id != chatId,
-              result.chat.workspaceId == workspaceId,
-              result.chat.forkedFrom?.chatId == chatId,
-              result.prefill == nil else {
+            result.chat.workspaceId == workspaceId,
+            result.chat.forkedFrom?.chatId == chatId,
+            result.prefill == nil
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return result
@@ -2644,7 +2716,9 @@ final class AidenRemoteClient: @unchecked Sendable {
                     guard current.revision == row.revision else { throw AidenRemoteClientError.invalidResponse }
                     break
                 }
-                guard seen.count < 99, let next = page.nextCursor, seen.insert(next).inserted else { throw AidenRemoteClientError.invalidResponse }
+                guard seen.count < 99, let next = page.nextCursor, seen.insert(next).inserted else {
+                    throw AidenRemoteClientError.invalidResponse
+                }
                 cursor = next
             }
         }
@@ -2730,11 +2804,11 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
         try validate(response: response, data: data, acceptedStatus: [200])
         guard let response = response as? HTTPURLResponse,
-              let rawContentType = response.value(forHTTPHeaderField: "Content-Type"),
-              let contentType = rawContentType.split(separator: ";", maxSplits: 1).first?
+            let rawContentType = response.value(forHTTPHeaderField: "Content-Type"),
+            let contentType = rawContentType.split(separator: ";", maxSplits: 1).first?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased(),
-              contentType == "image/jpeg" || contentType == "image/png"
+            contentType == "image/jpeg" || contentType == "image/png"
         else { try rejectContractResponse() }
         return AidenAttachmentContent(data: data, mimeType: contentType)
     }
@@ -2761,7 +2835,8 @@ final class AidenRemoteClient: @unchecked Sendable {
     /// bounded after transparent gzip decoding.
     private func sandboxedHTMLDocument(path: [String], scheme: String, theme: String) async throws -> String {
         guard scheme == "light" || scheme == "dark",
-              AidenRemoteProtocol.isVisualThemeIdentifier(theme) else {
+            AidenRemoteProtocol.isVisualThemeIdentifier(theme)
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         var request = try makeRequest(
@@ -2784,12 +2859,12 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
         try validate(response: response, data: data, acceptedStatus: [200])
         guard let response = response as? HTTPURLResponse,
-              let rawContentType = response.value(forHTTPHeaderField: "Content-Type"),
-              rawContentType.split(separator: ";", maxSplits: 1).first?
+            let rawContentType = response.value(forHTTPHeaderField: "Content-Type"),
+            rawContentType.split(separator: ";", maxSplits: 1).first?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() == "text/html",
-              !data.isEmpty,
-              let html = String(data: data, encoding: .utf8)
+            !data.isEmpty,
+            let html = String(data: data, encoding: .utf8)
         else { try rejectContractResponse() }
         return html
     }
@@ -2818,14 +2893,15 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
         try validate(response: response, data: data, acceptedStatus: [200])
         guard let httpResponse = response as? HTTPURLResponse,
-              let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type")?
+            let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type")?
                 .split(separator: ";", maxSplits: 1).first?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased(),
-              let mimeType = AidenBrowserRecordingRecap.MimeType(rawValue: contentType),
-              httpResponse.value(forHTTPHeaderField: "Cache-Control")?.lowercased() == "no-store",
-              httpResponse.value(forHTTPHeaderField: "X-Content-Type-Options")?.lowercased() == "nosniff",
-              !data.isEmpty else {
+            let mimeType = AidenBrowserRecordingRecap.MimeType(rawValue: contentType),
+            httpResponse.value(forHTTPHeaderField: "Cache-Control")?.lowercased() == "no-store",
+            httpResponse.value(forHTTPHeaderField: "X-Content-Type-Options")?.lowercased() == "nosniff",
+            !data.isEmpty
+        else {
             try rejectContractResponse()
         }
         return AidenBrowserRecordingContent(data: data, mimeType: mimeType)
@@ -2951,7 +3027,8 @@ final class AidenRemoteClient: @unchecked Sendable {
             query: queryItems
         )
         if let botId = query.botId,
-           !page.conversations.allSatisfy({ $0.botId == botId }) {
+            !page.conversations.allSatisfy({ $0.botId == botId })
+        {
             throw AidenRemoteClientError.invalidResponse
         }
         return page
@@ -3193,30 +3270,39 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     /// `bot:settings-changes`: Apply or Dismiss a held change, or Undo a receipt.
     /// No Idempotency-Key: the Mac serializes and compare-and-swaps each change.
-    func respondBotSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision) async throws -> AidenBotSettingsChangeReceipt {
+    func respondBotSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision)
+        async throws -> AidenBotSettingsChangeReceipt
+    {
         try await botReceipt(
             botId: botId, id: changeId, validateID: { try self.validateSafeIdentifier($0, maximumScalars: 160) },
             pathSuffix: ["settings-changes", changeId, "respond"],
-            body: AidenBotUXDecisionRequest(decision: decision)
-        ) { $0.changeId == changeId }
+            body: AidenBotUXDecisionRequest(decision: decision),
+            matches: { $0.changeId == changeId }
+        )
     }
 
     /// `bot:suggestions`: Add or Not now on a suggested skill.
-    func respondBotSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision) async throws -> AidenBotSkillProposalReceipt {
+    func respondBotSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision)
+        async throws -> AidenBotSkillProposalReceipt
+    {
         try await botReceipt(
             botId: botId, id: proposalId, validateID: { try self.validateSafeIdentifier($0, maximumScalars: 160) },
             pathSuffix: ["skill-proposals", proposalId, "respond"],
-            body: AidenBotUXDecisionRequest(decision: decision)
-        ) { $0.proposalId == proposalId }
+            body: AidenBotUXDecisionRequest(decision: decision),
+            matches: { $0.proposalId == proposalId }
+        )
     }
 
     /// `bot:suggestions`: Keep or Not now on a proposed lesson.
-    func respondBotLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) async throws -> AidenBotLessonReceipt {
+    func respondBotLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) async throws
+        -> AidenBotLessonReceipt
+    {
         try await botReceipt(
             botId: botId, id: lessonId, validateID: { try self.validateSafeIdentifier($0, maximumScalars: 160) },
             pathSuffix: ["lessons", lessonId, "respond"],
-            body: AidenBotUXDecisionRequest(decision: decision)
-        ) { $0.lessonId == lessonId }
+            body: AidenBotUXDecisionRequest(decision: decision),
+            matches: { $0.lessonId == lessonId }
+        )
     }
 
     /// `bot:suggestions`: Undo on a Learned line.
@@ -3224,8 +3310,9 @@ final class AidenRemoteClient: @unchecked Sendable {
         try await botReceipt(
             botId: botId, id: lessonId, validateID: { try self.validateSafeIdentifier($0, maximumScalars: 160) },
             pathSuffix: ["lessons", lessonId, "remove"],
-            body: AidenEmptyObject()
-        ) { $0.lessonId == lessonId }
+            body: AidenEmptyObject(),
+            matches: { $0.lessonId == lessonId }
+        )
     }
 
     /// `bot:suggestions`: Undo on a Tidied memory line.
@@ -3233,8 +3320,9 @@ final class AidenRemoteClient: @unchecked Sendable {
         try await botReceipt(
             botId: botId, id: changeId, validateID: { try self.validateSafeIdentifier($0, maximumScalars: 160) },
             pathSuffix: ["learning", changeId, "undo"],
-            body: AidenEmptyObject()
-        ) { $0.changeId == changeId && $0.undone }
+            body: AidenEmptyObject(),
+            matches: { $0.changeId == changeId && $0.undone }
+        )
     }
 
     /// `approvals:settings`: the Mac's approval mode.
@@ -3243,7 +3331,9 @@ final class AidenRemoteClient: @unchecked Sendable {
     }
 
     func setApprovalMode(_ mode: AidenApprovalMode) async throws -> AidenApprovalModeView {
-        try await send(method: "PUT", path: ["approvals", "mode"], body: AidenApprovalModeRequest(mode: mode), acceptedStatus: [200])
+        try await send(
+            method: "PUT", path: ["approvals", "mode"], body: AidenApprovalModeRequest(mode: mode),
+            acceptedStatus: [200])
     }
 
     /// `approvals:settings`: the Mac's rules page.
@@ -3270,7 +3360,9 @@ final class AidenRemoteClient: @unchecked Sendable {
     // MARK: Contract revision 37: Bot hand-offs and pause (`bot:handoffs`)
 
     /// Revision 56. A receipt acknowledges the operation; only the session feed settles its card.
-    func respondBotPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, idempotencyKey: UUID) async throws -> AidenBotPlanRespondReceipt {
+    func respondBotPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, idempotencyKey: UUID)
+        async throws -> AidenBotPlanRespondReceipt
+    {
         try await botReceipt(
             botId: botId, id: planId, validateID: AidenBotHandoffWire.validateWaitID,
             pathSuffix: ["plans", planId, "respond"],
@@ -3284,8 +3376,9 @@ final class AidenRemoteClient: @unchecked Sendable {
     ) async throws -> AidenBotAccessAnswerReceipt {
         try validateBotIdentifier(botId)
         try validateBotWaitIdentifier(waitId)
-        return try await send(method: "POST", path: ["bots", botId, "access-requests", waitId, "answer"],
-                              body: request, headers: idempotencyHeaders(idempotencyKey), acceptedStatus: [200])
+        return try await send(
+            method: "POST", path: ["bots", botId, "access-requests", waitId, "answer"],
+            body: request, headers: idempotencyHeaders(idempotencyKey), acceptedStatus: [200])
     }
 
     /// Answers the hand-off the Bot waits on: Done or Skip, with an optional
@@ -3373,91 +3466,157 @@ final class AidenRemoteClient: @unchecked Sendable {
     // MARK: Approved Bot pairs (`bot:peers`)
     func botPeerSettings(botId: String) async throws -> AidenPeerSettings {
         try AidenPeerWire.id(botId)
-        let value: AidenPeerSettings = try await send(method: "GET", path: ["bots", botId, "peers"], maximumResponseBytes: 900 * 1024)
-        guard value.botId == botId else { throw AidenRemoteClientError.invalidResponse }; return value
+        let value: AidenPeerSettings = try await send(
+            method: "GET", path: ["bots", botId, "peers"], maximumResponseBytes: 900 * 1024)
+        guard value.botId == botId else { throw AidenRemoteClientError.invalidResponse }
+        return value
     }
     func botPeerCatalog(botId: String) async throws -> AidenPeerCatalog {
         try AidenPeerWire.id(botId)
-        let value: AidenPeerCatalog = try await send(method: "GET", path: ["bots", botId, "peers", "catalog"], maximumResponseBytes: 900 * 1024)
-        guard value.botId == botId else { throw AidenRemoteClientError.invalidResponse }; return value
+        let value: AidenPeerCatalog = try await send(
+            method: "GET", path: ["bots", botId, "peers", "catalog"], maximumResponseBytes: 900 * 1024)
+        guard value.botId == botId else { throw AidenRemoteClientError.invalidResponse }
+        return value
     }
     func mutateBotPeers(_ request: AidenPeerMutation) async throws -> AidenPeerMutationResult {
-        try request.validate(); let body = try JSONEncoder().encode(request)
+        try request.validate()
+        let body = try JSONEncoder().encode(request)
         guard body.count <= 16 * 1024 else { throw AidenRemoteContractError.payloadTooLarge }
-        let value: AidenPeerMutationResult = try await send(method: "POST", path: ["bots", request.botId, "peers"], encodedBody: body, maximumResponseBytes: 900 * 1024)
-        if let snapshot = value.snapshot { guard snapshot.botId == request.botId else { throw AidenRemoteClientError.invalidResponse } }
-        if case let .accepted(_, nonce, _) = value { guard nonce == request.mutationId else { throw AidenRemoteClientError.invalidResponse } }; return value
+        let value: AidenPeerMutationResult = try await send(
+            method: "POST", path: ["bots", request.botId, "peers"], encodedBody: body, maximumResponseBytes: 900 * 1024)
+        if let snapshot = value.snapshot {
+            guard snapshot.botId == request.botId else { throw AidenRemoteClientError.invalidResponse }
+        }
+        if case .accepted(_, let nonce, _) = value {
+            guard nonce == request.mutationId else { throw AidenRemoteClientError.invalidResponse }
+        }
+        return value
     }
     func botPeerExchanges(botId: String) async throws -> AidenPeerExchangeList {
         try AidenPeerWire.id(botId)
-        let value: AidenPeerExchangeList = try await send(method: "GET", path: ["bots", botId, "peer-exchanges"], maximumResponseBytes: 900 * 1024)
-        guard value.botId == botId else { throw AidenRemoteClientError.invalidResponse }; return value
+        let value: AidenPeerExchangeList = try await send(
+            method: "GET", path: ["bots", botId, "peer-exchanges"], maximumResponseBytes: 900 * 1024)
+        guard value.botId == botId else { throw AidenRemoteClientError.invalidResponse }
+        return value
     }
     func botPeerExchange(botId: String, exchangeId: String) async throws -> AidenPeerExchangeDetail {
-        try AidenPeerWire.id(botId); try AidenPeerWire.id(exchangeId)
-        let value: AidenPeerExchangeDetail = try await send(method: "GET", path: ["bots", botId, "peer-exchanges", exchangeId], maximumResponseBytes: 900 * 1024)
-        guard value.id == exchangeId, AidenPeerWire.owns(value.summary, botID: botId) else { throw AidenRemoteClientError.invalidResponse }; return value
+        try AidenPeerWire.id(botId)
+        try AidenPeerWire.id(exchangeId)
+        let value: AidenPeerExchangeDetail = try await send(
+            method: "GET", path: ["bots", botId, "peer-exchanges", exchangeId], maximumResponseBytes: 900 * 1024)
+        guard value.id == exchangeId, AidenPeerWire.owns(value.summary, botID: botId) else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        return value
     }
     func stopBotPeerExchange(_ request: AidenPeerStopMutation) async throws -> AidenPeerStopResult {
-        try request.validate(); let body = try JSONEncoder().encode(request)
+        try request.validate()
+        let body = try JSONEncoder().encode(request)
         guard body.count <= 16 * 1024 else { throw AidenRemoteContractError.payloadTooLarge }
-        let value: AidenPeerStopResult = try await send(method: "POST", path: ["bots", request.botId, "peer-exchanges", request.exchangeId, "stop"], encodedBody: body, maximumResponseBytes: 900 * 1024)
-        if let exchange = value.exchange { guard exchange.id == request.exchangeId, AidenPeerWire.owns(exchange.summary, botID: request.botId) else { throw AidenRemoteClientError.invalidResponse } }
-        if case let .accepted(_, nonce, _) = value { guard nonce == request.mutationId else { throw AidenRemoteClientError.invalidResponse } }; return value
+        let value: AidenPeerStopResult = try await send(
+            method: "POST", path: ["bots", request.botId, "peer-exchanges", request.exchangeId, "stop"],
+            encodedBody: body, maximumResponseBytes: 900 * 1024)
+        if let exchange = value.exchange {
+            guard exchange.id == request.exchangeId, AidenPeerWire.owns(exchange.summary, botID: request.botId) else {
+                throw AidenRemoteClientError.invalidResponse
+            }
+        }
+        if case .accepted(_, let nonce, _) = value {
+            guard nonce == request.mutationId else { throw AidenRemoteClientError.invalidResponse }
+        }
+        return value
     }
-    func botPeerEvidence(botId: String, exchangeId: String, kind: AidenOpenWorkEvidenceKind) async throws -> AidenPeerEvidence {
-        try AidenPeerWire.id(botId); try AidenPeerWire.id(exchangeId)
-        let value: AidenPeerEvidence = try await send(method: "GET", path: ["bots", botId, "peer-exchanges", exchangeId, "evidence", kind.rawValue], maximumResponseBytes: 256 * 1024)
-        guard value.exchangeId == exchangeId, value.kind == kind else { throw AidenRemoteClientError.invalidResponse }; return value
+    func botPeerEvidence(botId: String, exchangeId: String, kind: AidenOpenWorkEvidenceKind) async throws
+        -> AidenPeerEvidence
+    {
+        try AidenPeerWire.id(botId)
+        try AidenPeerWire.id(exchangeId)
+        let value: AidenPeerEvidence = try await send(
+            method: "GET", path: ["bots", botId, "peer-exchanges", exchangeId, "evidence", kind.rawValue],
+            maximumResponseBytes: 256 * 1024)
+        guard value.exchangeId == exchangeId, value.kind == kind else { throw AidenRemoteClientError.invalidResponse }
+        return value
     }
 
     // MARK: Routine-only model choices (`bot:routine-models`)
 
     func routineModelDirectory(botId: String) async throws -> AidenRoutineModelDirectory {
         try AidenRoutineModelWire.id(botId)
-        let directory: AidenRoutineModelDirectory = try await send(method: "GET", path: ["bots", botId, "routine-models"], maximumResponseBytes: 900 * 1024)
+        let directory: AidenRoutineModelDirectory = try await send(
+            method: "GET", path: ["bots", botId, "routine-models"], maximumResponseBytes: 900 * 1024)
         guard directory.botId == botId else { throw AidenRemoteClientError.invalidResponse }
         return directory
     }
 
     func routineModelSettings(botId: String, routineId: String) async throws -> AidenRoutineModelSettings {
-        try AidenRoutineModelWire.id(botId); try AidenRoutineModelWire.id(routineId)
-        let settings: AidenRoutineModelSettings = try await send(method: "GET", path: ["bots", botId, "routine-models", routineId], maximumResponseBytes: 900 * 1024)
-        guard settings.botId == botId, settings.routineId == routineId else { throw AidenRemoteClientError.invalidResponse }
+        try AidenRoutineModelWire.id(botId)
+        try AidenRoutineModelWire.id(routineId)
+        let settings: AidenRoutineModelSettings = try await send(
+            method: "GET", path: ["bots", botId, "routine-models", routineId], maximumResponseBytes: 900 * 1024)
+        guard settings.botId == botId, settings.routineId == routineId else {
+            throw AidenRemoteClientError.invalidResponse
+        }
         return settings
     }
     func routineModelCatalog(botId: String, routineId: String) async throws -> AidenRoutineModelCatalog {
-        try AidenRoutineModelWire.id(botId); try AidenRoutineModelWire.id(routineId)
-        return try await send(method: "GET", path: ["bots", botId, "routine-models", routineId, "catalog"], maximumResponseBytes: 900 * 1024)
+        try AidenRoutineModelWire.id(botId)
+        try AidenRoutineModelWire.id(routineId)
+        return try await send(
+            method: "GET", path: ["bots", botId, "routine-models", routineId, "catalog"],
+            maximumResponseBytes: 900 * 1024)
     }
     func routineModelRuns(botId: String, routineId: String) async throws -> [AidenRoutineModelRun] {
-        try AidenRoutineModelWire.id(botId); try AidenRoutineModelWire.id(routineId)
-        let runs: [AidenRoutineModelRun] = try await send(method: "GET", path: ["bots", botId, "routine-models", routineId, "runs"], maximumResponseBytes: 900 * 1024)
-        guard runs.count <= 64, Set(runs.map(\.runId)).count == runs.count else { throw AidenRemoteClientError.invalidResponse }
+        try AidenRoutineModelWire.id(botId)
+        try AidenRoutineModelWire.id(routineId)
+        let runs: [AidenRoutineModelRun] = try await send(
+            method: "GET", path: ["bots", botId, "routine-models", routineId, "runs"], maximumResponseBytes: 900 * 1024)
+        guard runs.count <= 64, Set(runs.map(\.runId)).count == runs.count else {
+            throw AidenRemoteClientError.invalidResponse
+        }
         return runs
     }
     func saveRoutineModel(_ request: AidenRoutineModelSave) async throws -> AidenRoutineModelResult {
         try request.validate()
-        guard try JSONEncoder().encode(request).count <= 16 * 1024 else { throw AidenRemoteContractError.payloadTooLarge }
-        let result: AidenRoutineModelResult = try await send(method: "POST", path: ["bots", request.botId, "routine-models", request.routineId], body: request, maximumResponseBytes: 900 * 1024)
-        if let settings = result.settings { guard settings.botId == request.botId, settings.routineId == request.routineId else { throw AidenRemoteClientError.invalidResponse } }
-        if case let .accepted(_, nonce, _) = result, nonce != request.mutationId { throw AidenRemoteClientError.invalidResponse }
+        guard try JSONEncoder().encode(request).count <= 16 * 1024 else {
+            throw AidenRemoteContractError.payloadTooLarge
+        }
+        let result: AidenRoutineModelResult = try await send(
+            method: "POST", path: ["bots", request.botId, "routine-models", request.routineId], body: request,
+            maximumResponseBytes: 900 * 1024)
+        if let settings = result.settings {
+            guard settings.botId == request.botId, settings.routineId == request.routineId else {
+                throw AidenRemoteClientError.invalidResponse
+            }
+        }
+        if case .accepted(_, let nonce, _) = result, nonce != request.mutationId {
+            throw AidenRemoteClientError.invalidResponse
+        }
         return result
     }
     func botRoutineResumeStatus(botId: String) async throws -> AidenBotResumeStatus {
         try AidenRoutineModelWire.id(botId)
-        return try await send(method: "GET", path: ["bots", botId, "routine-resume-status"], maximumResponseBytes: 1024)
+        return try await send(
+            method: "GET", path: ["bots", botId, "routine-resume-status"], maximumResponseBytes: 1024)
     }
-    func resumeBotSession(botId: String, idempotencyKey: UUID, acknowledgeUnknownCost: Bool, expectedSubmissionId: String? = nil, expectedCostReceiptId: String? = nil) async throws -> AidenBotSessionStateView {
+    func resumeBotSession(
+        botId: String, idempotencyKey: UUID, acknowledgeUnknownCost: Bool, expectedSubmissionId: String? = nil,
+        expectedCostReceiptId: String? = nil
+    ) async throws -> AidenBotSessionStateView {
         try validateBotIdentifier(botId)
-        return try await send(method: "POST", path: ["bots", botId, "resume"], body: AidenBotResumeRequest(acknowledgeUnknownCost: acknowledgeUnknownCost, expectedSubmissionId: expectedSubmissionId, expectedCostReceiptId: expectedCostReceiptId), headers: idempotencyHeaders(idempotencyKey), acceptedStatus: [200, 202])
+        return try await send(
+            method: "POST", path: ["bots", botId, "resume"],
+            body: AidenBotResumeRequest(
+                acknowledgeUnknownCost: acknowledgeUnknownCost, expectedSubmissionId: expectedSubmissionId,
+                expectedCostReceiptId: expectedCostReceiptId), headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [200, 202])
     }
 
     // MARK: Open work (`bot:open-work`)
 
     func botOpenWork(botId: String) async throws -> AidenOpenWorkSnapshot {
         try AidenOpenWorkWire.id(botId)
-        let snapshot: AidenOpenWorkSnapshot = try await send(method: "GET", path: ["bots", botId, "open-work"],
+        let snapshot: AidenOpenWorkSnapshot = try await send(
+            method: "GET", path: ["bots", botId, "open-work"],
             maximumResponseBytes: 900 * 1024)
         guard snapshot.botId == botId else { throw AidenRemoteClientError.invalidResponse }
         return snapshot
@@ -3468,21 +3627,28 @@ final class AidenRemoteClient: @unchecked Sendable {
         try mutation.validate()
         let data = try JSONEncoder().encode(mutation)
         guard data.count <= 16 * 1024 else { throw AidenRemoteContractError.payloadTooLarge }
-        let result: AidenOpenWorkResult = try await send(method: "POST", path: ["bots", botId, "open-work"], encodedBody: data,
+        let result: AidenOpenWorkResult = try await send(
+            method: "POST", path: ["bots", botId, "open-work"], encodedBody: data,
             maximumResponseBytes: 900 * 1024)
-        guard result.snapshot == nil || result.snapshot?.botId == botId else { throw AidenRemoteClientError.invalidResponse }
-        if case let .accepted(receipt) = result {
+        guard result.snapshot == nil || result.snapshot?.botId == botId else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        if case .accepted(let receipt) = result {
             guard receipt.mutationId == mutation.mutationId,
-                  receipt.itemId == nil || mutation.id == nil || receipt.itemId == mutation.id,
-                  receipt.stop == nil || mutation.action.isStop else { throw AidenRemoteClientError.invalidResponse }
+                receipt.itemId == nil || mutation.id == nil || receipt.itemId == mutation.id,
+                receipt.stop == nil || mutation.action.isStop
+            else { throw AidenRemoteClientError.invalidResponse }
         }
         return result
     }
 
-    func botOpenWorkEvidence(botId: String, itemId: String, kind: AidenOpenWorkEvidenceKind) async throws -> AidenOpenWorkEvidence {
+    func botOpenWorkEvidence(botId: String, itemId: String, kind: AidenOpenWorkEvidenceKind) async throws
+        -> AidenOpenWorkEvidence
+    {
         try AidenOpenWorkWire.id(botId)
         try AidenOpenWorkWire.id(itemId)
-        let evidence: AidenOpenWorkEvidence = try await send(method: "GET",
+        let evidence: AidenOpenWorkEvidence = try await send(
+            method: "GET",
             path: ["bots", botId, "open-work", itemId, "evidence", kind.rawValue], maximumResponseBytes: 256 * 1024)
         guard evidence.itemId == itemId, evidence.kind == kind else { throw AidenRemoteClientError.invalidResponse }
         return evidence
@@ -3508,27 +3674,35 @@ final class AidenRemoteClient: @unchecked Sendable {
         try request.validate(isCreate: id == nil)
         if let id { try AidenBotWatchWire.uuid(id) }
         let path = ["bots", botId, "watches"] + (id.map { [$0] } ?? [])
-        let watch: AidenBotWatch = try await send(method: id == nil ? "POST" : "PATCH", path: path,
-                                                body: request, acceptedStatus: [200, 201])
+        let watch: AidenBotWatch = try await send(
+            method: id == nil ? "POST" : "PATCH", path: path,
+            body: request, acceptedStatus: [200, 201])
         guard watch.botId == botId,
-              UUID(uuidString: watch.id) == (id.flatMap(UUID.init(uuidString:)) ?? request.mutationId) else {
+            UUID(uuidString: watch.id) == (id.flatMap(UUID.init(uuidString:)) ?? request.mutationId)
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return watch
     }
 
-    func setBotWatchEnabled(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatch {
+    func setBotWatchEnabled(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatch
+    {
         try validateBotWatchAction(botId: botId, id: id, request: request)
         guard request.enabled != nil else { throw AidenRemoteClientError.invalidResponse }
-        let watch: AidenBotWatch = try await send(method: "POST", path: ["bots", botId, "watches", id, "enabled"], body: request)
+        let watch: AidenBotWatch = try await send(
+            method: "POST", path: ["bots", botId, "watches", id, "enabled"], body: request)
         guard watch.botId == botId, watch.id == id else { throw AidenRemoteClientError.invalidResponse }
         return watch
     }
 
-    func removeBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatchRemoval {
+    func removeBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatchRemoval
+    {
         try validateBotWatchAction(botId: botId, id: id, request: request)
         guard request.enabled == nil else { throw AidenRemoteClientError.invalidResponse }
-        let result: AidenBotWatchRemoval = try await send(method: "DELETE", path: ["bots", botId, "watches", id], body: request)
+        let result: AidenBotWatchRemoval = try await send(
+            method: "DELETE", path: ["bots", botId, "watches", id], body: request)
         guard result.id == id else { throw AidenRemoteClientError.invalidResponse }
         return result
     }
@@ -3538,10 +3712,13 @@ final class AidenRemoteClient: @unchecked Sendable {
         return try await send(method: "POST", path: ["bots", botId, "watches", "test"], body: request)
     }
 
-    func runBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatchRunResult {
+    func runBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatchRunResult
+    {
         try validateBotWatchAction(botId: botId, id: id, request: request)
         guard request.enabled == nil else { throw AidenRemoteClientError.invalidResponse }
-        let result: AidenBotWatchRunResult = try await send(method: "POST", path: ["bots", botId, "watches", id, "run"], body: request)
+        let result: AidenBotWatchRunResult = try await send(
+            method: "POST", path: ["bots", botId, "watches", id, "run"], body: request)
         guard result.id == id else { throw AidenRemoteClientError.invalidResponse }
         return result
     }
@@ -3633,14 +3810,19 @@ final class AidenRemoteClient: @unchecked Sendable {
     func botAllowed(botId: String, cursor: String? = nil) async throws -> AidenBotAllowedList {
         try validateBotIdentifier(botId)
         if let cursor, !AidenBotAllowedList.validCursor(cursor) { throw AidenRemoteClientError.invalidResponse }
-        let view: AidenBotAllowedList = try await send(method: "GET", path: ["bots", botId, "allowed"], query: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
-        guard view.botId == botId else { throw AidenRemoteClientError.invalidResponse }; return view
+        let view: AidenBotAllowedList = try await send(
+            method: "GET", path: ["bots", botId, "allowed"],
+            query: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
+        guard view.botId == botId else { throw AidenRemoteClientError.invalidResponse }
+        return view
     }
     func removeBotAllowed(botId: String, entryId: String) async throws -> AidenBotAllowedList {
         try validateBotIdentifier(botId)
         guard AidenBotAllowedEntry.validID(entryId) else { throw AidenRemoteClientError.invalidResponse }
-        let view: AidenBotAllowedList = try await send(method: "POST", path: ["bots", botId, "allowed", entryId, "remove"], body: [String: String]())
-        guard view.botId == botId else { throw AidenRemoteClientError.invalidResponse }; return view
+        let view: AidenBotAllowedList = try await send(
+            method: "POST", path: ["bots", botId, "allowed", entryId, "remove"], body: [String: String]())
+        guard view.botId == botId else { throw AidenRemoteClientError.invalidResponse }
+        return view
     }
 
     func botMemory(botId: String) async throws -> AidenBotMemory {
@@ -3701,12 +3883,13 @@ final class AidenRemoteClient: @unchecked Sendable {
             // The cursor is a timestamp the Mac sent earlier; never forward
             // anything else in the query.
             guard (1...64).contains(since.unicodeScalars.count),
-                  since.unicodeScalars.allSatisfy({ scalar in
-                      switch scalar.value {
-                      case 48...58, 65...90, 97...122, 43, 45, 46: true
-                      default: false
-                      }
-                  }) else {
+                since.unicodeScalars.allSatisfy({ scalar in
+                    switch scalar.value {
+                    case 48...58, 65...90, 97...122, 43, 45, 46: true
+                    default: false
+                    }
+                })
+            else {
                 throw AidenRemoteClientError.invalidResponse
             }
         }
@@ -3829,13 +4012,14 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
         try validate(response: response, data: data, acceptedStatus: [200])
         guard let httpResponse = response as? HTTPURLResponse,
-              httpResponse.value(forHTTPHeaderField: "Content-Type")?
+            httpResponse.value(forHTTPHeaderField: "Content-Type")?
                 .split(separator: ";", maxSplits: 1).first?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() == "image/png",
-              httpResponse.value(forHTTPHeaderField: "Cache-Control")?.lowercased() == "no-store",
-              httpResponse.value(forHTTPHeaderField: "X-Content-Type-Options")?.lowercased() == "nosniff",
-              Self.isCanonicalBotPNG(data) else {
+            httpResponse.value(forHTTPHeaderField: "Cache-Control")?.lowercased() == "no-store",
+            httpResponse.value(forHTTPHeaderField: "X-Content-Type-Options")?.lowercased() == "nosniff",
+            Self.isCanonicalBotPNG(data)
+        else {
             try rejectContractResponse()
         }
         return AidenBotAvatarContent(data: data, assetRevision: assetRevision)
@@ -3862,14 +4046,15 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
         try validate(response: response, data: data, acceptedStatus: [200])
         guard let httpResponse = response as? HTTPURLResponse,
-              let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type")?
+            let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type")?
                 .split(separator: ";", maxSplits: 1).first?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased(),
-              AidenBotSessionWire.sharedImageMIMETypes.contains(contentType),
-              httpResponse.value(forHTTPHeaderField: "Cache-Control")?.lowercased() == "no-store",
-              httpResponse.value(forHTTPHeaderField: "X-Content-Type-Options")?.lowercased() == "nosniff",
-              !data.isEmpty else {
+            AidenBotSessionWire.sharedImageMIMETypes.contains(contentType),
+            httpResponse.value(forHTTPHeaderField: "Cache-Control")?.lowercased() == "no-store",
+            httpResponse.value(forHTTPHeaderField: "X-Content-Type-Options")?.lowercased() == "nosniff",
+            !data.isEmpty
+        else {
             try rejectContractResponse()
         }
         return data
@@ -3956,9 +4141,10 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     /// Completed runs across all tasks since `since` (epoch-ms cursor) — the polling feed behind schedule notifications.
     func scheduledRunNotifications(since: Date? = nil) async throws -> AidenScheduledRunNotificationFeed {
-        let query = since.map {
-            [URLQueryItem(name: "since", value: String(Int64($0.timeIntervalSince1970 * 1000)))]
-        } ?? []
+        let query =
+            since.map {
+                [URLQueryItem(name: "since", value: String(Int64($0.timeIntervalSince1970 * 1000)))]
+            } ?? []
         let value: ScheduledRunNotificationList = try await send(
             method: "GET", path: ["scheduled-tasks", "notifications"], query: query
         )
@@ -3984,7 +4170,8 @@ final class AidenRemoteClient: @unchecked Sendable {
             method: "GET", path: ["scheduled-tasks", "scripts"], query: query
         )
         guard value.scripts.count <= 4_000,
-              value.scripts.allSatisfy({ $0.id.hasPrefix("script_") && $0.id.count == 50 && !$0.name.isEmpty }) else {
+            value.scripts.allSatisfy({ $0.id.hasPrefix("script_") && $0.id.count == 50 && !$0.name.isEmpty })
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return value.scripts
@@ -3995,8 +4182,11 @@ final class AidenRemoteClient: @unchecked Sendable {
             method: "GET", path: ["scheduled-tasks", "mcp-servers"]
         )
         guard value.servers.count <= 4_000,
-              value.servers.allSatisfy({ !$0.id.isEmpty && $0.id.count <= 256 && !$0.name.isEmpty && $0.name.count <= 256 }),
-              Set(value.servers.map(\.id)).count == value.servers.count else {
+            value.servers.allSatisfy({
+                !$0.id.isEmpty && $0.id.count <= 256 && !$0.name.isEmpty && $0.name.count <= 256
+            }),
+            Set(value.servers.map(\.id)).count == value.servers.count
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return value.servers
@@ -4041,10 +4231,11 @@ final class AidenRemoteClient: @unchecked Sendable {
     }
 
     func transcribeSpeech(pcm16: Data, modelId: String) async throws -> AidenSpeechTranscription {
-        let body = try JSONEncoder().encode(AidenSpeechTranscriptionRequest(
-            pcmBase64: pcm16.base64EncodedString(),
-            modelId: modelId
-        ))
+        let body = try JSONEncoder().encode(
+            AidenSpeechTranscriptionRequest(
+                pcmBase64: pcm16.base64EncodedString(),
+                modelId: modelId
+            ))
         let canCompress = serverFeatureLock.withLock { speechRequestGzipSupported }
         let compressed = canCompress ? try AidenSpeechRequestGzip.compress(body) : nil
         let useGzip = compressed.map { $0.count < body.count } ?? false
@@ -4077,7 +4268,9 @@ final class AidenRemoteClient: @unchecked Sendable {
                     maximumResponseBytes: AidenRemoteProtocol.maxFileJSONBodyBytes
                 )
                 return try AidenWorkspaceEnvironmentValidation.validatedSave(value, expectedDisplayPath: path)
-            } catch let AidenRemoteClientError.server(statusCode: 404, body: body) where body.code.rawValue == "not_found" {
+            } catch let AidenRemoteClientError.server(statusCode: 404, body: body)
+                where body.code.rawValue == "not_found"
+            {
                 serverFeatureLock.withLock {
                     workspaceFileByPathUnsupported = true
                 }
@@ -4086,7 +4279,9 @@ final class AidenRemoteClient: @unchecked Sendable {
         return try await workspaceLinkedFileLegacyWalk(workspaceId: workspaceId, path: path)
     }
 
-    private func workspaceLinkedFileLegacyWalk(workspaceId: String, path: String) async throws -> AidenWorkspaceFileDocument {
+    private func workspaceLinkedFileLegacyWalk(workspaceId: String, path: String) async throws
+        -> AidenWorkspaceFileDocument
+    {
         let parts = path.split(separator: "/")
         var directory: String?
         var requests = 0
@@ -4112,7 +4307,9 @@ final class AidenRemoteClient: @unchecked Sendable {
         throw AidenRemoteClientError.invalidResponse
     }
 
-    func workspaceFilePage(workspaceId: String, directoryId: String? = nil, cursor: String? = nil) async throws -> AidenWorkspaceFileIndex {
+    func workspaceFilePage(workspaceId: String, directoryId: String? = nil, cursor: String? = nil) async throws
+        -> AidenWorkspaceFileIndex
+    {
         var query = [URLQueryItem(name: "tree", value: "1")]
         if let directoryId { query.append(URLQueryItem(name: "directory", value: directoryId)) }
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
@@ -4159,11 +4356,12 @@ final class AidenRemoteClient: @unchecked Sendable {
     }
 
     func gitDiff(workspaceId: String, snapshotId: String, fileId: String) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "POST",
-            path: ["workspaces", workspaceId, "git", "diff"],
-            body: AidenGitDiffRequest(snapshotId: snapshotId, fileId: fileId)
-        ))
+        try validatedGit(
+            await send(
+                method: "POST",
+                path: ["workspaces", workspaceId, "git", "diff"],
+                body: AidenGitDiffRequest(snapshotId: snapshotId, fileId: fileId)
+            ))
     }
 
     func gitBranches(workspaceId: String) async throws -> AidenGitResult {
@@ -4176,13 +4374,14 @@ final class AidenRemoteClient: @unchecked Sendable {
         startPoint: String,
         idempotencyKey: UUID = UUID()
     ) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "POST",
-            path: ["workspaces", workspaceId, "git", "branches"],
-            body: AidenGitCreateBranchRequest(name: name, startPoint: startPoint),
-            headers: idempotencyHeaders(idempotencyKey),
-            acceptedStatus: [202]
-        ))
+        try validatedGit(
+            await send(
+                method: "POST",
+                path: ["workspaces", workspaceId, "git", "branches"],
+                body: AidenGitCreateBranchRequest(name: name, startPoint: startPoint),
+                headers: idempotencyHeaders(idempotencyKey),
+                acceptedStatus: [202]
+            ))
     }
 
     func checkoutGitBranch(
@@ -4191,13 +4390,14 @@ final class AidenRemoteClient: @unchecked Sendable {
         snapshotId: String,
         idempotencyKey: UUID = UUID()
     ) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "POST",
-            path: ["workspaces", workspaceId, "git", "checkout"],
-            body: AidenGitCheckoutRequest(branch: branch, snapshotId: snapshotId),
-            headers: idempotencyHeaders(idempotencyKey),
-            acceptedStatus: [202]
-        ))
+        try validatedGit(
+            await send(
+                method: "POST",
+                path: ["workspaces", workspaceId, "git", "checkout"],
+                body: AidenGitCheckoutRequest(branch: branch, snapshotId: snapshotId),
+                headers: idempotencyHeaders(idempotencyKey),
+                acceptedStatus: [202]
+            ))
     }
 
     func commitGit(
@@ -4207,17 +4407,18 @@ final class AidenRemoteClient: @unchecked Sendable {
         stagedOnly: Bool,
         idempotencyKey: UUID = UUID()
     ) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "POST",
-            path: ["workspaces", workspaceId, "git", "commit"],
-            body: AidenGitCommitRequest(
-                snapshotId: snapshotId,
-                message: message,
-                scope: stagedOnly ? "staged-reviewed" : "all-reviewed"
-            ),
-            headers: idempotencyHeaders(idempotencyKey),
-            acceptedStatus: [202]
-        ))
+        try validatedGit(
+            await send(
+                method: "POST",
+                path: ["workspaces", workspaceId, "git", "commit"],
+                body: AidenGitCommitRequest(
+                    snapshotId: snapshotId,
+                    message: message,
+                    scope: stagedOnly ? "staged-reviewed" : "all-reviewed"
+                ),
+                headers: idempotencyHeaders(idempotencyKey),
+                acceptedStatus: [202]
+            ))
     }
 
     func gitPushCapability(workspaceId: String) async throws -> AidenGitResult {
@@ -4231,29 +4432,32 @@ final class AidenRemoteClient: @unchecked Sendable {
         branch: String,
         idempotencyKey: UUID = UUID()
     ) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "POST",
-            path: ["workspaces", workspaceId, "git", "push"],
-            body: AidenGitPushRequest(snapshotId: snapshotId, remote: remote, branch: branch),
-            headers: idempotencyHeaders(idempotencyKey),
-            acceptedStatus: [202]
-        ))
+        try validatedGit(
+            await send(
+                method: "POST",
+                path: ["workspaces", workspaceId, "git", "push"],
+                body: AidenGitPushRequest(snapshotId: snapshotId, remote: remote, branch: branch),
+                headers: idempotencyHeaders(idempotencyKey),
+                acceptedStatus: [202]
+            ))
     }
 
     func compareGit(workspaceId: String, baseRef: String) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "POST",
-            path: ["workspaces", workspaceId, "git", "compare"],
-            body: AidenGitCompareRequest(baseRef: baseRef)
-        ))
+        try validatedGit(
+            await send(
+                method: "POST",
+                path: ["workspaces", workspaceId, "git", "compare"],
+                body: AidenGitCompareRequest(baseRef: baseRef)
+            ))
     }
 
     func gitComparisonDiff(workspaceId: String, comparisonId: String, fileId: String) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "POST",
-            path: ["workspaces", workspaceId, "git", "comparison-diff"],
-            body: AidenGitComparisonDiffRequest(comparisonId: comparisonId, fileId: fileId)
-        ))
+        try validatedGit(
+            await send(
+                method: "POST",
+                path: ["workspaces", workspaceId, "git", "comparison-diff"],
+                body: AidenGitComparisonDiffRequest(comparisonId: comparisonId, fileId: fileId)
+            ))
     }
 
     func gitWorktrees(workspaceId: String) async throws -> AidenGitResult {
@@ -4266,13 +4470,14 @@ final class AidenRemoteClient: @unchecked Sendable {
         name: String,
         idempotencyKey: UUID = UUID()
     ) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "POST",
-            path: ["workspaces", workspaceId, "git", "worktrees"],
-            body: AidenGitCreateWorktreeRequest(branch: branch, name: name),
-            headers: idempotencyHeaders(idempotencyKey),
-            acceptedStatus: [202]
-        ))
+        try validatedGit(
+            await send(
+                method: "POST",
+                path: ["workspaces", workspaceId, "git", "worktrees"],
+                body: AidenGitCreateWorktreeRequest(branch: branch, name: name),
+                headers: idempotencyHeaders(idempotencyKey),
+                acceptedStatus: [202]
+            ))
     }
 
     func deleteManagedGitWorktree(
@@ -4280,16 +4485,17 @@ final class AidenRemoteClient: @unchecked Sendable {
         revision: String,
         idempotencyKey: UUID = UUID()
     ) async throws -> AidenGitResult {
-        try validatedGit(await send(
-            method: "DELETE",
-            path: ["workspaces", workspaceId, "git", "managed-worktree"],
-            body: AidenForegroundConfirmation(),
-            headers: [
-                "If-Match": revision,
-                "Idempotency-Key": idempotencyKey.uuidString.lowercased(),
-            ],
-            acceptedStatus: [202]
-        ))
+        try validatedGit(
+            await send(
+                method: "DELETE",
+                path: ["workspaces", workspaceId, "git", "managed-worktree"],
+                body: AidenForegroundConfirmation(),
+                headers: [
+                    "If-Match": revision,
+                    "Idempotency-Key": idempotencyKey.uuidString.lowercased(),
+                ],
+                acceptedStatus: [202]
+            ))
     }
 
     func startTurn(
@@ -4589,15 +4795,17 @@ final class AidenRemoteClient: @unchecked Sendable {
                 throw AidenRemoteClientError.invalidResponse
             }
             if progressOnly,
-               event.type != .taskUpdate,
-               event.type != .agentsUpdate,
-               event.type != .appControlsChanged {
+                event.type != .taskUpdate,
+                event.type != .agentsUpdate,
+                event.type != .appControlsChanged
+            {
                 // The progress channel uses SSE comments for keep-alive.
                 // A protocol heartbeat belongs to the transcript channel.
                 throw AidenRemoteClientError.invalidResponse
             }
             if !progressOnly,
-               event.type == .taskUpdate || event.type == .agentsUpdate || event.type == .appControlsChanged {
+                event.type == .taskUpdate || event.type == .agentsUpdate || event.type == .appControlsChanged
+            {
                 // Progress snapshots are a separate chat-scoped channel;
                 // never let one enter the parent turn cursor.
                 throw AidenRemoteClientError.invalidResponse
@@ -4616,7 +4824,8 @@ final class AidenRemoteClient: @unchecked Sendable {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let query = sequence > 0
+                    let query =
+                        sequence > 0
                         ? [URLQueryItem(name: "after", value: String(sequence))]
                         : []
                     var request = try makeRequest(
@@ -4624,7 +4833,9 @@ final class AidenRemoteClient: @unchecked Sendable {
                         path: path,
                         query: query,
                         body: nil,
-                        headers: headers.merging(sequence > 0 ? ["Last-Event-ID": String(sequence)] : [:]) { _, new in new },
+                        headers: headers.merging(sequence > 0 ? ["Last-Event-ID": String(sequence)] : [:]) { _, new in
+                            new
+                        },
                         authenticated: true
                     )
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -4669,16 +4880,20 @@ final class AidenRemoteClient: @unchecked Sendable {
                         // The request/HTTP boundary already emitted the single auth or network category.
                         break
                     case .invalidEndpoint, .missingTrustConfiguration, .installationChanged:
-                        AidenDiagnostics.record(.connection, event: .streamInterrupted, outcome: .failed, code: .network)
+                        AidenDiagnostics.record(
+                            .connection, event: .streamInterrupted, outcome: .failed, code: .network)
                     case .invalidResponse:
-                        AidenDiagnostics.record(.stream, event: .streamInterrupted, outcome: .failed, code: .invalidResponse)
+                        AidenDiagnostics.record(
+                            .stream, event: .streamInterrupted, outcome: .failed, code: .invalidResponse)
                     }
                     continuation.finish(throwing: clientError)
                 } catch let contractError as AidenRemoteContractError {
-                    AidenDiagnostics.record(.stream, event: .streamInterrupted, outcome: .failed, code: .invalidResponse)
+                    AidenDiagnostics.record(
+                        .stream, event: .streamInterrupted, outcome: .failed, code: .invalidResponse)
                     continuation.finish(throwing: contractError)
                 } catch let parserError as AidenSSEParserError {
-                    AidenDiagnostics.record(.stream, event: .streamInterrupted, outcome: .failed, code: .invalidResponse)
+                    AidenDiagnostics.record(
+                        .stream, event: .streamInterrupted, outcome: .failed, code: .invalidResponse)
                     continuation.finish(throwing: parserError)
                 } catch {
                     AidenDiagnostics.record(.connection, event: .streamInterrupted, outcome: .failed, code: .network)
@@ -4754,11 +4969,15 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
         let unchanged = (response as? HTTPURLResponse)?.statusCode == 304 && cached?.data != nil
         let data = unchanged ? cached!.data! : receivedData
-        try validate(response: response, data: receivedData, acceptedStatus: unchanged ? acceptedStatus.union([304]) : acceptedStatus)
+        try validate(
+            response: response, data: receivedData,
+            acceptedStatus: unchanged ? acceptedStatus.union([304]) : acceptedStatus)
         do {
-            let decoded = try AidenRemoteJSONDecoder.decode(Response.self, from: data, maximumBytes: maximumResponseBytes)
+            let decoded = try AidenRemoteJSONDecoder.decode(
+                Response.self, from: data, maximumBytes: maximumResponseBytes)
             if method == "GET", authenticated, !unchanged {
-                cache.store(cacheKey, etag: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag"), data: data)
+                cache.store(
+                    cacheKey, etag: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag"), data: data)
             }
             return decoded
         } catch {
@@ -4842,7 +5061,8 @@ final class AidenRemoteClient: @unchecked Sendable {
             }
         }
         do {
-            let decoded = try AidenRemoteJSONDecoder.decode(Response.self, from: receivedData, maximumBytes: maximumResponseBytes)
+            let decoded = try AidenRemoteJSONDecoder.decode(
+                Response.self, from: receivedData, maximumBytes: maximumResponseBytes)
             let responseETag = httpResponse?.value(forHTTPHeaderField: "ETag")
             if method == "GET", authenticated {
                 cache.store(cacheKey, etag: responseETag, data: receivedData)
@@ -4866,7 +5086,8 @@ final class AidenRemoteClient: @unchecked Sendable {
         maximumResponseBytes: Int = AidenRemoteProtocol.maxJSONBodyBytes
     ) async throws -> Response {
         let encodedBody = try JSONEncoder().encode(body)
-        return try await send(method: method, path: path, query: query,
+        return try await send(
+            method: method, path: path, query: query,
             encodedBody: encodedBody, headers: headers, authenticated: authenticated,
             acceptedStatus: acceptedStatus, timeoutInterval: timeoutInterval,
             maximumResponseBytes: maximumResponseBytes)
@@ -4996,7 +5217,8 @@ final class AidenRemoteClient: @unchecked Sendable {
         do {
             for try await byte in bytes {
                 guard data.count < maximumBytes else {
-                    AidenDiagnostics.record(.contract, event: .contractRejected, outcome: .failed, code: .invalidResponse)
+                    AidenDiagnostics.record(
+                        .contract, event: .contractRejected, outcome: .failed, code: .invalidResponse)
                     throw AidenRemoteContractError.payloadTooLarge
                 }
                 data.append(byte)
@@ -5039,16 +5261,18 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     private func validateRevision(_ value: String) throws {
         guard !value.isEmpty,
-              value.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
-              value.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7e }) else {
+            value.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
+            value.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7e })
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
     }
 
     private func validateSafeIdentifier(_ value: String, maximumScalars: Int) throws {
         guard !value.isEmpty,
-              value.unicodeScalars.count <= maximumScalars,
-              value.unicodeScalars.allSatisfy(AidenRemoteProtocol.isSafeIdentifierScalar) else {
+            value.unicodeScalars.count <= maximumScalars,
+            value.unicodeScalars.allSatisfy(AidenRemoteProtocol.isSafeIdentifierScalar)
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
     }
@@ -5056,14 +5280,15 @@ final class AidenRemoteClient: @unchecked Sendable {
     private func validateOpaqueFileIdentifier(_ value: String) throws {
         let suffix = value.dropFirst(5)
         guard value.hasPrefix("file_"), suffix.count == 43,
-              suffix.unicodeScalars.allSatisfy({ scalar in
-                  switch scalar.value {
-                  case 48...57, 65...90, 97...122, 45, 95:
-                      return true
-                  default:
-                      return false
-                  }
-              }) else {
+            suffix.unicodeScalars.allSatisfy({ scalar in
+                switch scalar.value {
+                case 48...57, 65...90, 97...122, 45, 95:
+                    return true
+                default:
+                    return false
+                }
+            })
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
     }
@@ -5071,9 +5296,10 @@ final class AidenRemoteClient: @unchecked Sendable {
     private func validateAvatarRevision(_ value: String) throws {
         let suffix = value.dropFirst("avatar_revision_".count)
         guard value.hasPrefix("avatar_revision_"), suffix.count == 32,
-              suffix.unicodeScalars.allSatisfy({ scalar in
-                  (48...57).contains(scalar.value) || (97...102).contains(scalar.value)
-              }) else {
+            suffix.unicodeScalars.allSatisfy({ scalar in
+                (48...57).contains(scalar.value) || (97...102).contains(scalar.value)
+            })
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
     }
@@ -5090,35 +5316,36 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     private static func isCanonicalBotPNG(_ data: Data) -> Bool {
         guard data.count >= 24,
-              data.prefix(8).elementsEqual([137, 80, 78, 71, 13, 10, 26, 10]),
-              data[12..<16].elementsEqual([73, 72, 68, 82]),
-              [UInt8](data.suffix(12)) == [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130],
-              let source = CGImageSourceCreateWithData(
-                  data as CFData,
-                  [kCGImageSourceShouldCache: false] as CFDictionary
-              ),
-              CGImageSourceGetType(source) as String? == "public.png",
-              CGImageSourceGetStatus(source) == .statusComplete,
-              CGImageSourceGetCount(source) == 1,
-              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+            data.prefix(8).elementsEqual([137, 80, 78, 71, 13, 10, 26, 10]),
+            data[12..<16].elementsEqual([73, 72, 68, 82]),
+            [UInt8](data.suffix(12)) == [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130],
+            let source = CGImageSourceCreateWithData(
+                data as CFData,
+                [kCGImageSourceShouldCache: false] as CFDictionary
+            ),
+            CGImageSourceGetType(source) as String? == "public.png",
+            CGImageSourceGetStatus(source) == .statusComplete,
+            CGImageSourceGetCount(source) == 1,
+            CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
                 as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
-              width.intValue == 512,
-              height.intValue == 512,
-              let pngProperties = properties[kCGImagePropertyPNGDictionary]
+            let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+            let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
+            width.intValue == 512,
+            height.intValue == 512,
+            let pngProperties = properties[kCGImagePropertyPNGDictionary]
                 as? [CFString: Any],
-              pngProperties[kCGImagePropertyAPNGLoopCount] == nil,
-              pngProperties[kCGImagePropertyAPNGDelayTime] == nil,
-              pngProperties[kCGImagePropertyAPNGUnclampedDelayTime] == nil,
-              let image = CGImageSourceCreateImageAtIndex(
-                  source,
-                  0,
-                  [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-              ),
-              image.width == 512,
-              image.height == 512 else {
+            pngProperties[kCGImagePropertyAPNGLoopCount] == nil,
+            pngProperties[kCGImagePropertyAPNGDelayTime] == nil,
+            pngProperties[kCGImagePropertyAPNGUnclampedDelayTime] == nil,
+            let image = CGImageSourceCreateImageAtIndex(
+                source,
+                0,
+                [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+            ),
+            image.width == 512,
+            image.height == 512
+        else {
             return false
         }
         return true
@@ -5154,7 +5381,6 @@ final class AidenRemoteClient: @unchecked Sendable {
         }
     }
 }
-
 
 // MARK: - Contract revision 26: mobile simulator viewer
 
@@ -5229,8 +5455,9 @@ extension AidenRemoteClient {
             authenticated: true
         )
         guard let url = request.url,
-              var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == "https" else {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            components.scheme?.lowercased() == "https"
+        else {
             throw AidenRemoteClientError.invalidEndpoint
         }
         components.scheme = "wss"
@@ -5285,9 +5512,9 @@ struct AidenReadAloudJob: Codable, Sendable {
     let readySegments: Int
     let error: AidenReadAloudError?
     var isValid: Bool {
-        !jobId.isEmpty && jobId.utf8.count <= 128 && totalSegments > 0 && totalSegments <= 256 &&
-        readySegments >= 0 && readySegments <= totalSegments &&
-        ["preparing", "generating", "buffering", "paused", "completed", "cancelled", "failed"].contains(phase)
+        !jobId.isEmpty && jobId.utf8.count <= 128 && totalSegments > 0 && totalSegments <= 256 && readySegments >= 0
+            && readySegments <= totalSegments
+            && ["preparing", "generating", "buffering", "paused", "completed", "cancelled", "failed"].contains(phase)
     }
 }
 struct AidenReadAloudStatus: Codable, Sendable {
@@ -5296,7 +5523,8 @@ struct AidenReadAloudStatus: Codable, Sendable {
     let settingsRevision: String
     let source: AidenReadAloudSource?
     let job: AidenReadAloudJob?
-    static let setupGuidance = "Turn on Read Aloud in Aiden Agent on your computer: Settings → Voice & Speech → Text to Speech. Voice and keys stay on your computer, which sends the selected reply text to Google when you press Play. Charges may apply."
+    static let setupGuidance =
+        "Turn on Read Aloud in Aiden Agent on your computer: Settings → Voice & Speech → Text to Speech. Voice and keys stay on your computer, which sends the selected reply text to Google when you press Play. Charges may apply."
 }
 struct AidenReadAloudAudio: Codable, Sendable {
     let bytesBase64: String
@@ -5308,11 +5536,12 @@ struct AidenReadAloudAudio: Codable, Sendable {
     let complete: Bool
     func validatedBytes(offset: Int, expectedTotal: Int?) throws -> Data {
         guard bytesBase64.utf8.count <= 87_384, let data = Data(base64Encoded: bytesBase64),
-              !data.isEmpty, data.count <= 65_536, mimeType == "audio/wav",
-              sampleRate == 24_000, channels == 1, segmentBytes > 0, segmentBytes <= 8 * 1_024 * 1_024,
-              expectedTotal == nil || expectedTotal == segmentBytes,
-              nextOffset == offset + data.count, nextOffset <= segmentBytes,
-              complete == (nextOffset == segmentBytes) else { throw AidenReadAloudFailure.invalidAudio }
+            !data.isEmpty, data.count <= 65_536, mimeType == "audio/wav",
+            sampleRate == 24_000, channels == 1, segmentBytes > 0, segmentBytes <= 8 * 1_024 * 1_024,
+            expectedTotal == nil || expectedTotal == segmentBytes,
+            nextOffset == offset + data.count, nextOffset <= segmentBytes,
+            complete == (nextOffset == segmentBytes)
+        else { throw AidenReadAloudFailure.invalidAudio }
         return data
     }
 }
@@ -5333,10 +5562,14 @@ extension AidenRemoteClient {
         try await send(method: "POST", path: ["chats", chatId, "read-aloud"], body: request)
     }
     func stopReadAloud(chatId: String, requestId: String) async throws {
-        let _: AidenReadAloudAcknowledgement = try await send(method: "POST", path: ["chats", chatId, "read-aloud", "stop"], body: AidenReadAloudStop(requestId: requestId))
+        let _: AidenReadAloudAcknowledgement = try await send(
+            method: "POST", path: ["chats", chatId, "read-aloud", "stop"],
+            body: AidenReadAloudStop(requestId: requestId))
     }
     func readAloudAudio(chatId: String, jobId: String, segment: Int, offset: Int) async throws -> AidenReadAloudAudio {
-        try await send(method: "GET", path: ["chats", chatId, "read-aloud", "audio", jobId, String(segment), String(offset)], maximumResponseBytes: 100_000)
+        try await send(
+            method: "GET", path: ["chats", chatId, "read-aloud", "audio", jobId, String(segment), String(offset)],
+            maximumResponseBytes: 100_000)
     }
 }
 
@@ -5346,7 +5579,6 @@ protocol AidenSSEEventParsing: Sendable {
     mutating func consume(line: String) throws -> Event?
 }
 
-
 private struct AidenEmptyObject: Encodable {}
 
 private enum AidenSpeechRequestGzip {
@@ -5354,9 +5586,12 @@ private enum AidenSpeechRequestGzip {
 
     static func compress(_ input: Data) throws -> Data {
         var stream = z_stream()
-        guard deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED,
-            MAX_WBITS + 16, MAX_MEM_LEVEL, Z_DEFAULT_STRATEGY,
-            ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+        guard
+            deflateInit2_(
+                &stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED,
+                MAX_WBITS + 16, MAX_MEM_LEVEL, Z_DEFAULT_STRATEGY,
+                ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
+        else {
             throw CompressionError.failed
         }
         defer { deflateEnd(&stream) }
@@ -5416,11 +5651,12 @@ struct AidenRawAttachmentUpload: Equatable, Sendable {
 
     /// Nil when the upload is not a picture the raw route takes.
     init?(_ upload: AidenAttachmentUpload) {
-        guard case let .image(name, mimeType, data) = upload,
-              Self.mimeTypes.contains(mimeType),
-              !data.isEmpty, data.count <= Self.maxBytes,
-              let encoded = name.addingPercentEncoding(withAllowedCharacters: Self.unreserved),
-              !encoded.isEmpty, encoded.count <= Self.maxEncodedNameLength else { return nil }
+        guard case .image(let name, let mimeType, let data) = upload,
+            Self.mimeTypes.contains(mimeType),
+            !data.isEmpty, data.count <= Self.maxBytes,
+            let encoded = name.addingPercentEncoding(withAllowedCharacters: Self.unreserved),
+            !encoded.isEmpty, encoded.count <= Self.maxEncodedNameLength
+        else { return nil }
         self.mimeType = mimeType
         self.encodedName = encoded
         self.data = data
@@ -5475,7 +5711,8 @@ extension AidenRemoteClient: AidenLiveVoiceTransport {
     }
 
     func sendLiveVoiceFrame(sessionId: String, jpeg: Data) async throws {
-        guard AidenLiveVoiceWire.isSessionId(sessionId), !jpeg.isEmpty, jpeg.count <= AidenLiveVoiceWire.maxFrameBytes else {
+        guard AidenLiveVoiceWire.isSessionId(sessionId), !jpeg.isEmpty, jpeg.count <= AidenLiveVoiceWire.maxFrameBytes
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         try await sendWithoutResponse(
@@ -5501,6 +5738,8 @@ extension AidenRemoteClient: AidenLiveVoiceTransport {
         guard AidenLiveVoiceWire.isSessionId(sessionId) else {
             return AsyncThrowingStream { $0.finish(throwing: AidenRemoteClientError.invalidResponse) }
         }
-        return sseStream(path: ["live", "sessions", sessionId, "events"], after: 0, parser: AidenLiveVoiceSSEParser()) { _ in }
+        return sseStream(path: ["live", "sessions", sessionId, "events"], after: 0, parser: AidenLiveVoiceSSEParser()) {
+            _ in
+        }
     }
 }

@@ -5,7 +5,9 @@ extension AidenBotCreateOperations {
     /// one's when none was picked. A picked machine that left throws, because the Bot
     /// must never land on the default instead.
     @MainActor
-    static func context(for target: AidenNewWorkTarget?, coordinator: AidenRemoteCoordinator) throws -> AidenRemoteRequestContext {
+    static func context(for target: AidenNewWorkTarget?, coordinator: AidenRemoteCoordinator) throws
+        -> AidenRemoteRequestContext
+    {
         guard let target else { return try coordinator.requestContext() }
         return try coordinator.ownerContext(for: target.instanceId)
     }
@@ -13,7 +15,9 @@ extension AidenBotCreateOperations {
     /// A create on the context's machine. An owner context stays good when the
     /// default moves; a selected one ends with the selection.
     @MainActor
-    static func make(coordinator: AidenRemoteCoordinator, context: AidenRemoteRequestContext) -> AidenBotCreateOperations {
+    static func make(coordinator: AidenRemoteCoordinator, context: AidenRemoteRequestContext)
+        -> AidenBotCreateOperations
+    {
         AidenBotCreateOperations(
             instanceId: context.instanceId,
             deviceId: context.deviceId,
@@ -28,9 +32,12 @@ extension AidenBotCreateOperations {
                 }
             },
             catalog: { try await coordinator.remoteClient(for: context).botCapabilityCatalog() },
-            create: { request, key in try await coordinator.remoteClient(for: context).createBot(request, idempotencyKey: key) },
+            create: { request, key in
+                try await coordinator.remoteClient(for: context).createBot(request, idempotencyKey: key)
+            },
             createChat: { botID, request, key in
-                _ = try await coordinator.remoteClient(for: context).createBotChat(botId: botID, request: request, idempotencyKey: key)
+                _ = try await coordinator.remoteClient(for: context).createBotChat(
+                    botId: botID, request: request, idempotencyKey: key)
             },
             readBot: { botID in try await coordinator.remoteClient(for: context).bot(id: botID) },
             isCurrent: { coordinator.holds(context) },
@@ -109,14 +116,17 @@ extension AidenBotCreateFlow.Failure {
     @MainActor
     func retryPairing(coordinator: AidenRemoteCoordinator) -> (instanceId: String, deviceId: String)? {
         guard let installation = coordinator.hosts.connection(for: instanceId)?.installation,
-              installation.deviceId == deviceId else { return nil }
+            installation.deviceId == deviceId
+        else { return nil }
         return (installation.id, installation.deviceId)
     }
 
     /// The alert's words, naming the machine when it isn't the default.
     @MainActor
     func shownMessage(coordinator: AidenRemoteCoordinator) -> String {
-        guard instanceId != coordinator.defaultInstanceId, let name = coordinator.machineName(of: instanceId) else { return message }
+        guard instanceId != coordinator.defaultInstanceId, let name = coordinator.machineName(of: instanceId) else {
+            return message
+        }
         return "\(name): \(message)"
     }
 }

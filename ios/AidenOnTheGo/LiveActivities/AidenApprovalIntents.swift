@@ -10,14 +10,14 @@ enum AidenAlertAction: Equatable, Sendable {
 
     var instanceID: String {
         switch self {
-        case let .approve(instanceID, _, _), let .deny(instanceID, _, _), let .reply(instanceID, _, _, _, _):
+        case .approve(let instanceID, _, _), .deny(let instanceID, _, _), .reply(let instanceID, _, _, _, _):
             instanceID
         }
     }
 
     var chatID: String {
         switch self {
-        case let .approve(_, chatID, _), let .deny(_, chatID, _), let .reply(_, chatID, _, _, _):
+        case .approve(_, let chatID, _), .deny(_, let chatID, _), .reply(_, let chatID, _, _, _):
             chatID
         }
     }
@@ -57,7 +57,7 @@ final class AidenBackgroundActionBroker {
     /// `run`, for a button on a Live Activity.
     func runFromCard(_ action: AidenAlertAction) async -> AidenAlertActionOutcome {
         let outcome = await run(action)
-        if case let .openApp(link) = outcome {
+        if case .openApp(let link) = outcome {
             await onCardActionUnanswered?(action, link)
         }
         return outcome

@@ -29,7 +29,7 @@ enum AidenComposerPrimaryActionState: Equatable, Sendable {
     /// Talk and recording read a press as a tap or a hold; send and stop only tap.
     var acceptsHold: Bool {
         switch self {
-        case let .talk(isEnabled): isEnabled
+        case .talk(let isEnabled): isEnabled
         case .recording: true
         case .send, .stop: false
         }
@@ -37,7 +37,7 @@ enum AidenComposerPrimaryActionState: Equatable, Sendable {
 
     var isEnabled: Bool {
         switch self {
-        case let .send(isEnabled), let .stop(isEnabled), let .talk(isEnabled): isEnabled
+        case .send(let isEnabled), .stop(let isEnabled), .talk(let isEnabled): isEnabled
         case .recording: true
         }
     }
@@ -56,7 +56,10 @@ enum AidenComposerPrimaryActionState: Equatable, Sendable {
 struct AidenHoldToTalkTracker: Equatable, Sendable {
     enum Event: Equatable, Sendable { case tap, holdBegan, holdEnded }
     /// What the button's action does once the tracker has read the press.
-    enum Activation: Equatable, Sendable { case send, stop, talk(Event) }
+    enum Activation: Equatable, Sendable {
+        case send, stop
+        case talk(Event)
+    }
 
     static let holdDelay: Duration = .milliseconds(300)
 
@@ -227,7 +230,7 @@ struct AidenComposerPrimaryAction: View {
         switch tracker.activation(in: state) {
         case .send: onSend()
         case .stop: onStop()
-        case let .talk(event): deliver(event)
+        case .talk(let event): deliver(event)
         case nil: break
         }
     }

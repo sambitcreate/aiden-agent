@@ -12,7 +12,7 @@ struct AidenRunsSummaryLiveActivityWidget: Widget {
                 machineName: context.attributes.machineName,
                 systemMarkedStale: context.isStale
             )
-                .widgetURL(Self.tapURL(context))
+            .widgetURL(Self.tapURL(context))
         } dynamicIsland: { context in
             let rows = context.state.rows
             let headline = AidenRunsSummaryPolicy.headline(rows: rows, machineName: context.attributes.machineName)
@@ -23,7 +23,7 @@ struct AidenRunsSummaryLiveActivityWidget: Widget {
                         machineName: context.attributes.machineName,
                         systemMarkedStale: context.isStale
                     )
-                        .padding(.horizontal, 4)
+                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
                 Text("\(rows.count) runs")

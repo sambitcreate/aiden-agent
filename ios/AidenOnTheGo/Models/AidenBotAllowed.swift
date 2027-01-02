@@ -20,13 +20,20 @@ struct AidenBotAllowedEntry: Decodable, Equatable, Identifiable, Sendable {
         uses = try AidenBotWire.optional(Int.self, from: v, forKey: .uses)
         lastUsedAt = try AidenBotWire.optional(AidenRemoteTimestamp.self, from: v, forKey: .lastUsedAt)
         guard Self.validID(id), !what.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              what.unicodeScalars.count <= 200,
-              !what.unicodeScalars.contains(where: { $0.value < 9 || (14...31).contains($0.value) || (127...159).contains($0.value) }),
-              kind == .rule ? (uses != nil && uses! >= 0 && uses! <= 9_007_199_254_740_991 && (lastUsedAt == nil || uses! > 0)) : (!v.contains(.uses) && !v.contains(.lastUsedAt)) else {
+            what.unicodeScalars.count <= 200,
+            !what.unicodeScalars.contains(where: {
+                $0.value < 9 || (14...31).contains($0.value) || (127...159).contains($0.value)
+            }),
+            kind == .rule
+                ? (uses != nil && uses! >= 0 && uses! <= 9_007_199_254_740_991 && (lastUsedAt == nil || uses! > 0))
+                : (!v.contains(.uses) && !v.contains(.lastUsedAt))
+        else {
             throw AidenBotContractError.invalidField("allowed.entry")
         }
     }
-    static func validID(_ text: String) -> Bool { text.range(of: "\\A[A-Za-z0-9_-]{1,80}\\z", options: .regularExpression) != nil }
+    static func validID(_ text: String) -> Bool {
+        text.range(of: "\\A[A-Za-z0-9_-]{1,80}\\z", options: .regularExpression) != nil
+    }
     private enum CodingKeys: String, CodingKey { case id, kind, what, addedAt, uses, lastUsedAt }
 }
 struct AidenBotAllowedList: Decodable, Equatable, Sendable {
@@ -37,13 +44,17 @@ struct AidenBotAllowedList: Decodable, Equatable, Sendable {
         try AidenBotWire.requireOnlyKeys(decoder, allowed: ["botId", "entries", "nextCursor"])
         let v = try decoder.container(keyedBy: CodingKeys.self)
         botId = try v.decode(String.self, forKey: .botId)
-        try AidenBotWire.validateIdentifier(botId, field: "botId", maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
+        try AidenBotWire.validateIdentifier(
+            botId, field: "botId", maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
         entries = try v.decode([AidenBotAllowedEntry].self, forKey: .entries)
         nextCursor = try AidenBotWire.optional(String.self, from: v, forKey: .nextCursor)
         guard entries.count <= 50, Set(entries.map(\.id)).count == entries.count,
-              nextCursor == nil || Self.validCursor(nextCursor!) else { throw AidenBotContractError.invalidField("allowed.list") }
+            nextCursor == nil || Self.validCursor(nextCursor!)
+        else { throw AidenBotContractError.invalidField("allowed.list") }
     }
-    static func validCursor(_ text: String) -> Bool { text.range(of: "\\Acur_[A-Za-z0-9_-]{43}\\z", options: .regularExpression) != nil }
+    static func validCursor(_ text: String) -> Bool {
+        text.range(of: "\\Acur_[A-Za-z0-9_-]{43}\\z", options: .regularExpression) != nil
+    }
     private enum CodingKeys: String, CodingKey { case botId, entries, nextCursor }
 }
 

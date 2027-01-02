@@ -32,7 +32,8 @@ enum AidenBotUXWire {
     /// `blank` is allowed it must hold something besides whitespace.
     static func text(_ value: String, field: String, max: Int, blank: Bool = false) throws -> String {
         guard value.unicodeScalars.count <= max,
-              blank || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            blank || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
             throw AidenBotContractError.invalidField(field)
         }
         return value
@@ -52,7 +53,8 @@ enum AidenBotUXWire {
             let v = scalar.value
             if v == 0x20 { return true }
             if scalar.properties.isWhitespace { return false }
-            return !(v <= 0x1F || (0x7F...0x9F).contains(v) || (0x200B...0x200F).contains(v)
+            return
+                !(v <= 0x1F || (0x7F...0x9F).contains(v) || (0x200B...0x200F).contains(v)
                 || (0x2028...0x202E).contains(v) || (0x2060...0x2069).contains(v) || v == 0xFEFF)
         }
     }
@@ -71,7 +73,9 @@ enum AidenBotUXWire {
         return value
     }
 
-    static func timestamp<Key: CodingKey>(_ values: KeyedDecodingContainer<Key>, _ key: Key) throws -> AidenRemoteTimestamp? {
+    static func timestamp<Key: CodingKey>(_ values: KeyedDecodingContainer<Key>, _ key: Key) throws
+        -> AidenRemoteTimestamp?
+    {
         try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: key)
     }
 }
@@ -222,7 +226,10 @@ struct AidenApprovalCardModel: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         try AidenBotWire.requireOnlyKeys(
             decoder,
-            allowed: ["kind", "mac", "title", "arguments", "body", "explanation", "tags", "previous", "rows", "notes", "buttons", "allowOnMac"]
+            allowed: [
+                "kind", "mac", "title", "arguments", "body", "explanation", "tags", "previous", "rows", "notes",
+                "buttons", "allowOnMac",
+            ]
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
         kind = try values.decode(AidenApprovalCardKind.self, forKey: .kind)
@@ -240,7 +247,9 @@ struct AidenApprovalCardModel: Codable, Equatable, Sendable {
         }
         title = try AidenBotUXWire.text(values, .title, max: AidenBotUXWire.cardTitleMax)
         arguments = try values.decode([AidenApprovalCardArgument].self, forKey: .arguments)
-        guard arguments.count <= AidenBotUXWire.cardArgumentsMax else { throw AidenBotContractError.invalidField("arguments") }
+        guard arguments.count <= AidenBotUXWire.cardArgumentsMax else {
+            throw AidenBotContractError.invalidField("arguments")
+        }
         body = try AidenBotWire.optional(AidenApprovalCardText.self, from: values, forKey: .body)
         let plainWords = kind == .mac && mac == .shell && body?.format == .command
         guard plainWords || !(values.contains(.explanation) || values.contains(.tags)) else {
@@ -327,7 +336,10 @@ struct AidenBotSettingsChangeEntry: Codable, Equatable, Sendable {
         let kind: Kind
         let text: String
 
-        init(kind: Kind, text: String) { self.kind = kind; self.text = text }
+        init(kind: Kind, text: String) {
+            self.kind = kind
+            self.text = text
+        }
 
         init(from decoder: Decoder) throws {
             try AidenBotWire.requireOnlyKeys(decoder, allowed: ["kind", "text"])
@@ -355,30 +367,43 @@ struct AidenBotSettingsChangeEntry: Codable, Equatable, Sendable {
     let createdAt: AidenRemoteTimestamp?
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: [
-            "type", "id", "changeId", "mode", "status", "title", "fields", "lines", "heldReason",
-            "instructions", "previousInstructions", "instructionsDiff", "undoable", "createdAt",
-        ])
+        try AidenBotWire.requireOnlyKeys(
+            decoder,
+            allowed: [
+                "type", "id", "changeId", "mode", "status", "title", "fields", "lines", "heldReason",
+                "instructions", "previousInstructions", "instructionsDiff", "undoable", "createdAt",
+            ])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
         try AidenBotSessionWire.validateEntryID(id, field: "entry.id")
         mode = try values.decode(Mode.self, forKey: .mode)
-        guard mode == .held || !(values.contains(.heldReason) || values.contains(.instructions) || values.contains(.previousInstructions)) else {
-            throw AidenBotContractError.invalidCombination("only a held change carries a reason and proposed instructions")
+        guard
+            mode == .held
+                || !(values.contains(.heldReason) || values.contains(.instructions)
+                    || values.contains(.previousInstructions))
+        else {
+            throw AidenBotContractError.invalidCombination(
+                "only a held change carries a reason and proposed instructions")
         }
         changeId = try AidenBotUXWire.opaqueID(values, .changeId)
         status = try values.decode(Status.self, forKey: .status)
         title = try AidenBotUXWire.text(values, .title, max: 80)
         fields = try values.decode([AidenBotSettingsField].self, forKey: .fields)
-        guard fields.count <= AidenBotSettingsField.allCases.count else { throw AidenBotContractError.invalidField("fields") }
+        guard fields.count <= AidenBotSettingsField.allCases.count else {
+            throw AidenBotContractError.invalidField("fields")
+        }
         let rawLines = try values.decode([String].self, forKey: .lines)
         guard rawLines.count <= 10 else { throw AidenBotContractError.invalidField("lines") }
         lines = try rawLines.map { try AidenBotUXWire.text($0, field: "lines", max: 400) }
         heldReason = try AidenBotWire.optional(HeldReason.self, from: values, forKey: .heldReason)
-        instructions = try AidenBotUXWire.optionalText(values, .instructions, max: AidenBotUXWire.instructionsMax, blank: true)
-        previousInstructions = try AidenBotUXWire.optionalText(values, .previousInstructions, max: AidenBotUXWire.instructionsMax, blank: true)
+        instructions = try AidenBotUXWire.optionalText(
+            values, .instructions, max: AidenBotUXWire.instructionsMax, blank: true)
+        previousInstructions = try AidenBotUXWire.optionalText(
+            values, .previousInstructions, max: AidenBotUXWire.instructionsMax, blank: true)
         instructionsDiff = try AidenBotWire.optional([DiffLine].self, from: values, forKey: .instructionsDiff)
-        guard (instructionsDiff?.count ?? 0) <= AidenBotUXWire.diffLinesMax else { throw AidenBotContractError.invalidField("instructionsDiff") }
+        guard (instructionsDiff?.count ?? 0) <= AidenBotUXWire.diffLinesMax else {
+            throw AidenBotContractError.invalidField("instructionsDiff")
+        }
         undoable = try values.decode(Bool.self, forKey: .undoable)
         createdAt = try AidenBotUXWire.timestamp(values, .createdAt)
     }
@@ -410,10 +435,12 @@ struct AidenBotSkillProposalEntry: Codable, Equatable, Sendable {
     let createdAt: AidenRemoteTimestamp?
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: [
-            "type", "id", "proposalId", "name", "description", "reason", "update", "preview",
-            "previewTruncated", "status", "createdAt",
-        ])
+        try AidenBotWire.requireOnlyKeys(
+            decoder,
+            allowed: [
+                "type", "id", "proposalId", "name", "description", "reason", "update", "preview",
+                "previewTruncated", "status", "createdAt",
+            ])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
         try AidenBotSessionWire.validateEntryID(id, field: "entry.id")
@@ -475,9 +502,11 @@ struct AidenBotLessonEntry: Codable, Equatable, Sendable {
     let createdAt: AidenRemoteTimestamp?
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: [
-            "type", "id", "lessonId", "kind", "text", "routineName", "runs", "status", "createdAt",
-        ])
+        try AidenBotWire.requireOnlyKeys(
+            decoder,
+            allowed: [
+                "type", "id", "lessonId", "kind", "text", "routineName", "runs", "status", "createdAt",
+            ])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
         try AidenBotSessionWire.validateEntryID(id, field: "entry.id")
@@ -565,13 +594,6 @@ struct AidenBotTemplateFields: Codable, Equatable, Sendable {
     /// The live Bot this template already made: offer Open instead of Create Bot.
     let existingBotId: String?
 
-    init(version: Int, instructions: String, sample: [String], existingBotId: String?) {
-        self.version = version
-        self.instructions = instructions
-        self.sample = sample
-        self.existingBotId = existingBotId
-    }
-
     /// Reads the template fields from a preset row's own container, or nil
     /// for a row without them (an older Mac, or a device without the opt-in).
     /// Present at all, all three are required.
@@ -579,17 +601,26 @@ struct AidenBotTemplateFields: Codable, Equatable, Sendable {
         _ values: KeyedDecodingContainer<Key>,
         version: Key, instructions: Key, sample: Key, existingBotId: Key
     ) throws -> Self? {
-        guard values.contains(version) || values.contains(instructions) || values.contains(sample) || values.contains(existingBotId) else {
+        guard
+            values.contains(version) || values.contains(instructions) || values.contains(sample)
+                || values.contains(existingBotId)
+        else {
             return nil
         }
         let number = try values.decode(Int.self, forKey: version)
-        guard number >= 1, number <= AidenRemoteProtocol.maxSafeInteger else { throw AidenBotContractError.invalidField("version") }
+        guard number >= 1, number <= AidenRemoteProtocol.maxSafeInteger else {
+            throw AidenBotContractError.invalidField("version")
+        }
         let lines = try values.decode([String].self, forKey: sample)
-        guard lines.count <= AidenBotUXWire.templateSampleLines else { throw AidenBotContractError.invalidField("sample") }
+        guard lines.count <= AidenBotUXWire.templateSampleLines else {
+            throw AidenBotContractError.invalidField("sample")
+        }
         return Self(
             version: number,
             instructions: try AidenBotUXWire.text(values, instructions, max: AidenBotUXWire.instructionsMax),
-            sample: try lines.map { try AidenBotUXWire.text($0, field: "sample", max: AidenBotUXWire.templateSampleLineMax) },
+            sample: try lines.map {
+                try AidenBotUXWire.text($0, field: "sample", max: AidenBotUXWire.templateSampleLineMax)
+            },
             existingBotId: values.contains(existingBotId) ? try AidenBotUXWire.opaqueID(values, existingBotId) : nil
         )
     }
@@ -642,22 +673,29 @@ indirect enum AidenOpaqueJSON: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
-        if value.decodeNil() { self = .null }
-        else if let bool = try? value.decode(Bool.self) { self = .bool(bool) }
-        else if let number = try? value.decode(Double.self) { self = .number(number) }
-        else if let string = try? value.decode(String.self) { self = .string(string) }
-        else if let array = try? value.decode([AidenOpaqueJSON].self) { self = .array(array) }
-        else { self = .object(try value.decode([String: AidenOpaqueJSON].self)) }
+        if value.decodeNil() {
+            self = .null
+        } else if let bool = try? value.decode(Bool.self) {
+            self = .bool(bool)
+        } else if let number = try? value.decode(Double.self) {
+            self = .number(number)
+        } else if let string = try? value.decode(String.self) {
+            self = .string(string)
+        } else if let array = try? value.decode([AidenOpaqueJSON].self) {
+            self = .array(array)
+        } else {
+            self = .object(try value.decode([String: AidenOpaqueJSON].self))
+        }
     }
 
     func encode(to encoder: Encoder) throws {
         var value = encoder.singleValueContainer()
         switch self {
-        case let .object(object): try value.encode(object)
-        case let .array(array): try value.encode(array)
-        case let .string(string): try value.encode(string)
-        case let .number(number): try value.encode(number)
-        case let .bool(bool): try value.encode(bool)
+        case .object(let object): try value.encode(object)
+        case .array(let array): try value.encode(array)
+        case .string(let string): try value.encode(string)
+        case .number(let number): try value.encode(number)
+        case .bool(let bool): try value.encode(bool)
         case .null: try value.encodeNil()
         }
     }
@@ -665,8 +703,9 @@ indirect enum AidenOpaqueJSON: Codable, Hashable, Sendable {
     /// An object no larger than `maxEncodedBytes` once encoded.
     static func boundedObject(_ value: AidenOpaqueJSON, field: String) throws -> AidenOpaqueJSON {
         guard case .object = value,
-              let data = try? JSONEncoder().encode(value),
-              data.count <= maxEncodedBytes else {
+            let data = try? JSONEncoder().encode(value),
+            data.count <= maxEncodedBytes
+        else {
             throw AidenBotContractError.invalidField(field)
         }
         return value
@@ -714,9 +753,11 @@ struct AidenApprovalRuleRow: Codable, Equatable, Identifiable, Sendable {
     var id: AidenOpaqueJSON { ref }
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: [
-            "ref", "group", "title", "kind", "scope", "legacy", "decisions", "handOff", "createdAt",
-        ])
+        try AidenBotWire.requireOnlyKeys(
+            decoder,
+            allowed: [
+                "ref", "group", "title", "kind", "scope", "legacy", "decisions", "handOff", "createdAt",
+            ])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         ref = try AidenOpaqueJSON.boundedObject(try values.decode(AidenOpaqueJSON.self, forKey: .ref), field: "ref")
         group = try values.decode(AidenApprovalRuleGroup.self, forKey: .group)
@@ -724,13 +765,16 @@ struct AidenApprovalRuleRow: Codable, Equatable, Identifiable, Sendable {
         kind = try AidenBotUXWire.text(values, .kind, max: 80)
         scope = try values.decode(Scope.self, forKey: .scope)
         if values.contains(.legacy) {
-            guard try values.decode(Bool.self, forKey: .legacy) else { throw AidenBotContractError.invalidField("legacy") }
+            guard try values.decode(Bool.self, forKey: .legacy) else {
+                throw AidenBotContractError.invalidField("legacy")
+            }
             legacy = true
         } else {
             legacy = false
         }
         decisions = try values.decode([AidenApprovalRuleDecision].self, forKey: .decisions)
-        guard decisions.count <= AidenApprovalRuleDecision.allCases.count, Set(decisions).count == decisions.count else {
+        guard decisions.count <= AidenApprovalRuleDecision.allCases.count, Set(decisions).count == decisions.count
+        else {
             throw AidenBotContractError.invalidField("decisions")
         }
         handOff = try AidenBotWire.optional(HandOff.self, from: values, forKey: .handOff)
@@ -773,7 +817,9 @@ struct AidenApprovalRulesView: Codable, Equatable, Sendable {
         rows = try values.decode([AidenApprovalRuleRow].self, forKey: .rows)
         guard rows.count <= Self.maxRows else { throw AidenBotContractError.invalidField("rows") }
         if values.contains(.unreadable) {
-            guard try values.decode(Bool.self, forKey: .unreadable) else { throw AidenBotContractError.invalidField("unreadable") }
+            guard try values.decode(Bool.self, forKey: .unreadable) else {
+                throw AidenBotContractError.invalidField("unreadable")
+            }
             unreadable = true
         } else {
             unreadable = false
@@ -800,7 +846,8 @@ struct AidenApprovalRulePickerOption: Codable, Equatable, Identifiable, Sendable
     init(from decoder: Decoder) throws {
         try AidenBotWire.requireOnlyKeys(decoder, allowed: ["target", "label", "group", "description"])
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        target = try AidenOpaqueJSON.boundedObject(try values.decode(AidenOpaqueJSON.self, forKey: .target), field: "target")
+        target = try AidenOpaqueJSON.boundedObject(
+            try values.decode(AidenOpaqueJSON.self, forKey: .target), field: "target")
         label = try AidenBotUXWire.text(values, .label, max: 200)
         group = try AidenBotUXWire.text(values, .group, max: 200)
         description = try AidenBotUXWire.optionalText(values, .description, max: 400)
@@ -856,7 +903,9 @@ extension AidenRemoteCapability {
 
     /// The five revision-61 opt-ins, negotiated with the other advertised opt-ins; per-group
     /// fallback keeps a refusal of one name from costing the rest.
-    static let botUX: [Self] = [.approvalCards, .approvalsSettings, .botSettingsChanges, .botSuggestions, .botTemplates]
+    static let botUX: [Self] = [
+        .approvalCards, .approvalsSettings, .botSettingsChanges, .botSuggestions, .botTemplates,
+    ]
 }
 
 extension AidenInstallation {

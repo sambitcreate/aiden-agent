@@ -28,7 +28,8 @@ enum AidenApprovalSettingsCopy {
         switch mode {
         case .auto: "A model approves routine actions and asks you about the rest."
         case .ask: "Asks before sending, spending or changing anything."
-        case .never: "Runs commands on your computer, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply."
+        case .never:
+            "Runs commands on your computer, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply."
         }
     }
 
@@ -117,7 +118,9 @@ final class AidenApprovalSettingsModel {
         let (nextMode, nextRules) = await (loadedMode, loadedRules)
         if let nextMode { mode = nextMode }
         if let nextRules, generation == rulesGeneration { rules = nextRules }
-        if nextMode == nil || nextRules == nil { errorMessage = "Aiden couldn’t read your approvals. Please try again." }
+        if nextMode == nil || nextRules == nil {
+            errorMessage = "Aiden couldn’t read your approvals. Please try again."
+        }
     }
 
     @discardableResult
@@ -141,10 +144,12 @@ final class AidenApprovalSettingsModel {
     @discardableResult
     func change(_ row: AidenApprovalRuleRow, to decision: AidenApprovalRuleDecision) async -> Bool {
         guard let page = rules, !page.unreadable, row.decisions.contains(decision),
-              !busyRefs.contains(row.ref), let index = page.rows.firstIndex(where: { $0.ref == row.ref }) else { return false }
+            !busyRefs.contains(row.ref), let index = page.rows.firstIndex(where: { $0.ref == row.ref })
+        else { return false }
         var optimistic = page
         optimistic.rows[index].group = Self.group(for: decision)
-        return await write(row.ref, optimistic: optimistic, original: page, failure: "Couldn’t change that rule.") { [transport] in
+        return await write(row.ref, optimistic: optimistic, original: page, failure: "Couldn’t change that rule.") {
+            [transport] in
             try await transport.changeApprovalRule(AidenApprovalRuleChangeRequest(ref: row.ref, decision: decision))
         }
     }
@@ -154,7 +159,9 @@ final class AidenApprovalSettingsModel {
         guard let page = rules, !page.unreadable, !busyRefs.contains(row.ref) else { return false }
         var optimistic = page
         optimistic.rows.removeAll { $0.ref == row.ref }
-        return await write(row.ref, optimistic: optimistic, original: page, failure: "Couldn’t remove that rule.", goneIsDone: true) { [transport] in
+        return await write(
+            row.ref, optimistic: optimistic, original: page, failure: "Couldn’t remove that rule.", goneIsDone: true
+        ) { [transport] in
             try await transport.removeApprovalRule(AidenApprovalRuleRemoveRequest(ref: row.ref))
         }
     }
@@ -176,7 +183,8 @@ final class AidenApprovalSettingsModel {
         defer { isAdding = false }
         let generation = beginRulesWrite()
         do {
-            let page = try await transport.addApprovalRule(AidenApprovalRuleAddRequest(target: option.target, decision: decision))
+            let page = try await transport.addApprovalRule(
+                AidenApprovalRuleAddRequest(target: option.target, decision: decision))
             if generation == rulesGeneration { rules = page }
             await endRulesWrite(failed: false)
             return true
@@ -246,7 +254,7 @@ final class AidenApprovalSettingsModel {
     }
 
     private func message(for error: Error, fallback: String) -> String {
-        if case let AidenRemoteClientError.server(409, body) = error, !body.message.isEmpty { return body.message }
+        if case AidenRemoteClientError.server(409, let body) = error, !body.message.isEmpty { return body.message }
         return fallback
     }
 

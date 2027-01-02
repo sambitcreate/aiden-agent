@@ -109,9 +109,9 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
         switch phase {
         case .idle:
             return nil
-        case let .inFlight(attempt, _), let .uncertain(attempt):
+        case .inFlight(let attempt, _), .uncertain(let attempt):
             return attempt
-        case let .storageBlocked(retained):
+        case .storageBlocked(let retained):
             return retained
         }
     }
@@ -128,11 +128,11 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
         switch phase {
         case .idle:
             return false
-        case let .inFlight(_, previouslyUnknown):
+        case .inFlight(_, let previouslyUnknown):
             return previouslyUnknown
         case .uncertain:
             return true
-        case let .storageBlocked(retained):
+        case .storageBlocked(let retained):
             return retained != nil
         }
     }
@@ -150,13 +150,13 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
 
     /// True when `id` matches the currently active in-flight attempt.
     func isCurrentInFlight(matching id: UUID?) -> Bool {
-        guard let id, case let .inFlight(attempt, _) = phase else { return false }
+        guard let id, case .inFlight(let attempt, _) = phase else { return false }
         return attempt.pendingAttemptID == id
     }
 
     /// True when `attempt` equals the currently active in-flight attempt.
     func isCurrentInFlight(_ attempt: Attempt) -> Bool {
-        guard case let .inFlight(current, _) = phase else { return false }
+        guard case .inFlight(let current, _) = phase else { return false }
         return current == attempt
     }
 
@@ -220,7 +220,7 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
         policy: ReplayPolicy = .bounded(),
         persist: (_ pending: Attempt) -> PersistOutcome
     ) -> RetryStart {
-        guard canWrite, case let .uncertain(attempt) = phase else {
+        guard canWrite, case .uncertain(let attempt) = phase else {
             return .unavailable
         }
         let age = now.timeIntervalSince(attempt.pendingAttemptCreatedAt)
@@ -263,8 +263,9 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
     /// Moves an in-flight attempt to `.uncertain(attempt)` without settling it
     /// (for example, a non-terminal Stop acknowledgement).
     mutating func markUncertain(matching id: UUID) {
-        guard case let .inFlight(attempt, _) = phase,
-              attempt.pendingAttemptID == id else {
+        guard case .inFlight(let attempt, _) = phase,
+            attempt.pendingAttemptID == id
+        else {
             return
         }
         phase = .uncertain(attempt: attempt)
@@ -277,8 +278,9 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
     /// dispatched identity is kept.
     mutating func abandonInFlightIfUnsettled(matching id: UUID?) {
         guard let id,
-              case let .inFlight(attempt, _) = phase,
-              attempt.pendingAttemptID == id else {
+            case .inFlight(let attempt, _) = phase,
+            attempt.pendingAttemptID == id
+        else {
             return
         }
         phase = .uncertain(attempt: attempt)
@@ -293,8 +295,9 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
         policy: AidenRemoteFailureClassification.Policy = .beforeEffectRefusal(),
         persistClear: (_ settlingID: UUID) -> PersistOutcome
     ) -> FailureResolution {
-        guard case let .inFlight(attempt, previouslyUnknown) = phase,
-              attempt.pendingAttemptID == id else {
+        guard case .inFlight(let attempt, let previouslyUnknown) = phase,
+            attempt.pendingAttemptID == id
+        else {
             return .superseded
         }
         let ambiguous = AidenRemoteFailureClassification.isAmbiguous(error, policy: policy)
@@ -320,8 +323,9 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
         isUncertainOutcome: Bool,
         persistClear: (_ settlingID: UUID) -> PersistOutcome
     ) -> FailureResolution {
-        guard case let .inFlight(attempt, previouslyUnknown) = phase,
-              attempt.pendingAttemptID == id else {
+        guard case .inFlight(let attempt, let previouslyUnknown) = phase,
+            attempt.pendingAttemptID == id
+        else {
             return .superseded
         }
         if previouslyUnknown || isUncertainOutcome {
@@ -347,7 +351,7 @@ struct AidenDurablePendingMutation<Attempt: AidenDurablePendingAttempt> {
 
     private static func allowsReplay(age: TimeInterval, policy: ReplayPolicy) -> Bool {
         switch policy {
-        case let .bounded(maxAge):
+        case .bounded(let maxAge):
             return age >= 0 && age < maxAge
         case .nonNegativeAgeOnly:
             return age >= 0

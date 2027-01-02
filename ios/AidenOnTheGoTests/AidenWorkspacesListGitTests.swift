@@ -9,11 +9,13 @@ final class AidenWorkspacesListGitTests: XCTestCase {
     // MARK: Workspaces list
 
     func testRowLineNamesTheBranchAndHowManyFilesChanged() {
-        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "main", uncommitted: 3, fallback: "Ask"), "main · 3 changes")
+        XCTAssertEqual(
+            AidenWorkspaceRowDetail.text(branch: "main", uncommitted: 3, fallback: "Ask"), "main · 3 changes")
         XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "main", uncommitted: 1, fallback: "Ask"), "main · 1 change")
         // A clean branch is just its name; a count it doesn't know isn't zero.
         XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "feature/x", uncommitted: 0, fallback: "Ask"), "feature/x")
-        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "feature/x", uncommitted: nil, fallback: "Ask"), "feature/x")
+        XCTAssertEqual(
+            AidenWorkspaceRowDetail.text(branch: "feature/x", uncommitted: nil, fallback: "Ask"), "feature/x")
         // A folder that isn't a repository says what it is allowed to do instead.
         XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: nil, uncommitted: 4, fallback: "Ask"), "Ask")
         XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "  \n", uncommitted: 4, fallback: "Ask"), "Ask")
@@ -28,7 +30,8 @@ final class AidenWorkspacesListGitTests: XCTestCase {
         // Nothing archived on this phone: Archived is empty however the
         // computer is doing.
         XCTAssertEqual(
-            Placeholder.resolve(scope: .archived, connectionState: .connecting, hasLoadedWorkspaces: false, rowCount: 0),
+            Placeholder.resolve(
+                scope: .archived, connectionState: .connecting, hasLoadedWorkspaces: false, rowCount: 0),
             .empty(.archived)
         )
         // Archived ids on the phone name rows the computer's list still has
@@ -67,20 +70,27 @@ final class AidenWorkspacesListGitTests: XCTestCase {
         let studioConnecting = Placeholder.HostLoad(connectionState: .connecting, hasLoadedWorkspaces: false)
         let laptopConnecting = Placeholder.HostLoad(connectionState: .connecting, hasLoadedWorkspaces: false)
         let studioEmpty = Placeholder.HostLoad(connectionState: .connected, hasLoadedWorkspaces: false)
-        let laptopOffline = Placeholder.HostLoad(connectionState: .offline(message: "Asleep"), hasLoadedWorkspaces: false)
+        let laptopOffline = Placeholder.HostLoad(
+            connectionState: .offline(message: "Asleep"), hasLoadedWorkspaces: false)
         // A cold launch with two Macs: skeletons, not "No Workspaces".
-        XCTAssertEqual(Placeholder.resolve(scope: .active, hosts: [studioConnecting, laptopConnecting], rowCount: 0), .loading)
+        XCTAssertEqual(
+            Placeholder.resolve(scope: .active, hosts: [studioConnecting, laptopConnecting], rowCount: 0), .loading)
         // One answered with nothing while the other is still connecting.
-        XCTAssertEqual(Placeholder.resolve(scope: .active, hosts: [studioEmpty, laptopConnecting], rowCount: 0), .loading)
+        XCTAssertEqual(
+            Placeholder.resolve(scope: .active, hosts: [studioEmpty, laptopConnecting], rowCount: 0), .loading)
         // Every machine has answered or can't: the list is empty.
-        XCTAssertEqual(Placeholder.resolve(scope: .active, hosts: [studioEmpty, laptopOffline], rowCount: 0), .empty(.active))
-        XCTAssertEqual(Placeholder.resolve(scope: .active, hosts: [studioConnecting, laptopOffline], rowCount: 3), .none)
+        XCTAssertEqual(
+            Placeholder.resolve(scope: .active, hosts: [studioEmpty, laptopOffline], rowCount: 0), .empty(.active))
+        XCTAssertEqual(
+            Placeholder.resolve(scope: .active, hosts: [studioConnecting, laptopOffline], rowCount: 3), .none)
     }
 
     // MARK: Commit scope
 
     private func file(_ id: String, staged: Bool?, additions: Int? = 1, deletions: Int? = 0) -> AidenGitFile {
-        AidenGitFile(id: id, displayPath: "\(id).swift", status: .modified, staged: staged, additions: additions, deletions: deletions)
+        AidenGitFile(
+            id: id, displayPath: "\(id).swift", status: .modified, staged: staged, additions: additions,
+            deletions: deletions)
     }
 
     func testStagedScopeTakesOnlyStagedFilesAndSaysWhatItLeavesOut() {
@@ -122,7 +132,9 @@ final class AidenWorkspacesListGitTests: XCTestCase {
 
     func testOnlyWholeFileChangesAndConflictsAreColoured() {
         let tone = { (status: AidenGitFileStatus) in
-            AidenGitReviewFile(AidenGitFile(id: "f", displayPath: "f", status: status, staged: nil, additions: nil, deletions: nil)).change.tone
+            AidenGitReviewFile(
+                AidenGitFile(id: "f", displayPath: "f", status: status, staged: nil, additions: nil, deletions: nil)
+            ).change.tone
         }
         XCTAssertEqual(tone(.modified), .neutral)
         XCTAssertEqual(tone(.renamed), .neutral)
@@ -136,19 +148,20 @@ final class AidenWorkspacesListGitTests: XCTestCase {
 
     func testDiffHeadersAreNotMistakenForChangedLines() {
         let diff = """
-        diff --git a/notes.md b/notes.md
-        index 3b18e51..a9c4f1e 100644
-        --- a/notes.md
-        +++ b/notes.md
-        @@ -1,3 +1,3 @@
-         # Notes
-        --- old rule
-        +++ new rule
-        \\ No newline at end of file
+            diff --git a/notes.md b/notes.md
+            index 3b18e51..a9c4f1e 100644
+            --- a/notes.md
+            +++ b/notes.md
+            @@ -1,3 +1,3 @@
+             # Notes
+            --- old rule
+            +++ new rule
+            \\ No newline at end of file
 
-        """
+            """
         let lines = AidenGitDiffLine.parse(diff)
-        XCTAssertEqual(lines.map(\.kind), [.header, .header, .header, .header, .hunk, .context, .removed, .added, .context])
+        XCTAssertEqual(
+            lines.map(\.kind), [.header, .header, .header, .header, .hunk, .context, .removed, .added, .context])
         XCTAssertEqual(lines[5].body, "# Notes")
         XCTAssertEqual(lines[6].body, "-- old rule")
         XCTAssertEqual(lines[7].body, "++ new rule")
@@ -162,18 +175,18 @@ final class AidenWorkspacesListGitTests: XCTestCase {
     /// file's hunk has used up the lines it declared.
     func testASecondFileWithoutAGitSeparatorStartsWithHeaders() {
         let diff = """
-        --- a/one.txt
-        +++ b/one.txt
-        @@ -1,2 +1,2 @@
-         kept
-        -old
-        +new
-        --- a/two.txt
-        +++ b/two.txt
-        @@ -1 +1,2 @@
-         first
-        +second
-        """
+            --- a/one.txt
+            +++ b/one.txt
+            @@ -1,2 +1,2 @@
+             kept
+            -old
+            +new
+            --- a/two.txt
+            +++ b/two.txt
+            @@ -1 +1,2 @@
+             first
+            +second
+            """
         let lines = AidenGitDiffLine.parse(diff)
         XCTAssertEqual(
             lines.map(\.kind),
@@ -202,7 +215,8 @@ final class AidenWorkspacesListGitTests: XCTestCase {
         let responder = AidenDemoResponder()
         let coordinator = AidenDemoHosts.coordinator(.full, responder: responder)
         let installation = try XCTUnwrap(coordinator.installationStore.installations.first)
-        let client = AidenRemoteClient(endpoint: installation.endpoint, credential: "demo-test-credential", session: responder.session)
+        let client = AidenRemoteClient(
+            endpoint: installation.endpoint, credential: "demo-test-credential", session: responder.session)
         return DemoGit(responder: responder, instanceId: installation.id, client: client)
     }
 
@@ -223,26 +237,35 @@ final class AidenWorkspacesListGitTests: XCTestCase {
         await model.refresh(client: git.client, workspaceId: git.workspace, isCurrent: { true })
         let files = try XCTUnwrap(model.review?.files)
         XCTAssertEqual(files.count, 2)
-        func asked() -> Int { git.responder.requests(instanceId: git.instanceId).filter { $0 == "POST \(git.root)/diff" }.count }
+        func asked() -> Int {
+            git.responder.requests(instanceId: git.instanceId).filter { $0 == "POST \(git.root)/diff" }.count
+        }
 
         // The first file's answer is parked behind its own hold, the second
         // file's behind a newer one, so the first answer lands last.
         let releaseFirst = git.responder.hold(instanceId: git.instanceId, path: "\(git.root)/diff")
-        let first = Task { await model.diff(client: git.client, workspaceId: git.workspace, file: files[0], isCurrent: { true }) }
+        let first = Task {
+            await model.diff(client: git.client, workspaceId: git.workspace, file: files[0], isCurrent: { true })
+        }
         try await waitUntil("the first diff asks") { asked() == 1 }
         let releaseSecond = git.responder.hold(instanceId: git.instanceId, path: "\(git.root)/diff")
-        let second = Task { await model.diff(client: git.client, workspaceId: git.workspace, file: files[1], isCurrent: { true }) }
+        let second = Task {
+            await model.diff(client: git.client, workspaceId: git.workspace, file: files[1], isCurrent: { true })
+        }
         try await waitUntil("the second diff asks") { asked() == 2 }
         releaseSecond()
         await second.value
         XCTAssertEqual(model.selectedDiff?.displayPath, files[1].displayPath)
         releaseFirst()
         await first.value
-        XCTAssertEqual(model.selectedDiff?.displayPath, files[1].displayPath, "An older tap's late diff replaced the newer one")
+        XCTAssertEqual(
+            model.selectedDiff?.displayPath, files[1].displayPath, "An older tap's late diff replaced the newer one")
 
         model.dismissDiff()
         let closing = git.responder.hold(instanceId: git.instanceId, path: "\(git.root)/diff")
-        let late = Task { await model.diff(client: git.client, workspaceId: git.workspace, file: files[0], isCurrent: { true }) }
+        let late = Task {
+            await model.diff(client: git.client, workspaceId: git.workspace, file: files[0], isCurrent: { true })
+        }
         try await waitUntil("the late diff asks") { asked() == 3 }
         model.dismissDiff()
         closing()
@@ -260,7 +283,8 @@ final class AidenWorkspacesListGitTests: XCTestCase {
 
         git.responder.fail(instanceId: git.instanceId, path: "\(git.root)/review", code: .notConnectedToInternet)
         let committed = await model.commit(
-            client: git.client, workspaceId: git.workspace, message: "Retry uploads", stagedOnly: false, isCurrent: { true }
+            client: git.client, workspaceId: git.workspace, message: "Retry uploads", stagedOnly: false,
+            isCurrent: { true }
         )
         XCTAssertTrue(committed)
         XCTAssertNotNil(model.errorMessage, "The failed refresh said nothing")
@@ -318,7 +342,8 @@ final class AidenWorkspacesListGitTests: XCTestCase {
             XCTAssertEqual(lines.filter { $0.kind == .removed }.count, file.deletions, file.displayPath)
         }
 
-        await model.commit(client: client, workspaceId: workspace, message: "Retry uploads", stagedOnly: false, isCurrent: { true })
+        await model.commit(
+            client: client, workspaceId: workspace, message: "Retry uploads", stagedOnly: false, isCurrent: { true })
         XCTAssertNil(model.errorMessage)
         XCTAssertFalse(model.canRetryPendingMutation)
         XCTAssertNotNil(model.lastMessage)
@@ -329,7 +354,8 @@ final class AidenWorkspacesListGitTests: XCTestCase {
         XCTAssertEqual(comparison.head, model.review?.branch)
         XCTAssertTrue(Set(files.map(\.displayPath)).isSubset(of: Set(comparison.files.map(\.displayPath))))
         for file in comparison.files {
-            await model.diff(client: client, workspaceId: workspace, file: file, comparisonMode: true, isCurrent: { true })
+            await model.diff(
+                client: client, workspaceId: workspace, file: file, comparisonMode: true, isCurrent: { true })
             XCTAssertEqual(model.selectedDiff?.displayPath, file.displayPath)
         }
 

@@ -15,7 +15,8 @@ enum AidenBotMemoryWire {
     static func validateHexID(_ value: String, field: String) throws {
         let scalars = Array(value.unicodeScalars)
         guard scalars.count == 16,
-              scalars.allSatisfy({ (48...57).contains($0.value) || (97...102).contains($0.value) }) else {
+            scalars.allSatisfy({ (48...57).contains($0.value) || (97...102).contains($0.value) })
+        else {
             throw AidenBotContractError.invalidField(field)
         }
     }
@@ -34,7 +35,8 @@ struct AidenBotMemoryEntry: Codable, Equatable, Identifiable, Sendable {
 
     init(id: String, text: String) throws {
         try AidenBotMemoryWire.validateHexID(id, field: "entry.id")
-        try AidenBotWire.validateString(text, field: "entry.text", maxLength: AidenBotMemoryWire.maxEntryLength, allowEmpty: false)
+        try AidenBotWire.validateString(
+            text, field: "entry.text", maxLength: AidenBotMemoryWire.maxEntryLength, allowEmpty: false)
         self.id = id
         self.text = text
     }
@@ -59,9 +61,10 @@ struct AidenBotMemoryGroup: Codable, Equatable, Sendable {
 
     init(entries: [AidenBotMemoryEntry], usedChars: Int, limitChars: Int, overBudget: Bool) throws {
         guard entries.count <= AidenBotMemoryWire.maxEntriesPerGroup,
-              Set(entries.map(\.id)).count == entries.count,
-              (0...AidenBotMemoryWire.maxChars).contains(usedChars),
-              (1...AidenBotMemoryWire.maxChars).contains(limitChars) else {
+            Set(entries.map(\.id)).count == entries.count,
+            (0...AidenBotMemoryWire.maxChars).contains(usedChars),
+            (1...AidenBotMemoryWire.maxChars).contains(limitChars)
+        else {
             throw AidenBotContractError.invalidField("memory group")
         }
         self.entries = entries
@@ -106,14 +109,16 @@ struct AidenBotMemory: Codable, Equatable, Sendable {
             allowed: ["botId", "revision", "readable", "memory", "user", "updatedAt"]
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        botId = try AidenBotWire.identifier(values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
+        botId = try AidenBotWire.identifier(
+            values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
         revision = try values.decode(String.self, forKey: .revision)
         try AidenBotMemoryWire.validateHexID(revision, field: "revision")
         readable = try values.decode(Bool.self, forKey: .readable)
         memory = try values.decode(AidenBotMemoryGroup.self, forKey: .memory)
         user = try values.decode(AidenBotMemoryGroup.self, forKey: .user)
         guard values.contains(.updatedAt) else { throw AidenBotContractError.invalidField("updatedAt") }
-        updatedAt = try values.decodeNil(forKey: .updatedAt)
+        updatedAt =
+            try values.decodeNil(forKey: .updatedAt)
             ? nil : try values.decode(AidenRemoteTimestamp.self, forKey: .updatedAt)
     }
 
@@ -124,7 +129,11 @@ struct AidenBotMemory: Codable, Equatable, Sendable {
         try values.encode(readable, forKey: .readable)
         try values.encode(memory, forKey: .memory)
         try values.encode(user, forKey: .user)
-        if let updatedAt { try values.encode(updatedAt, forKey: .updatedAt) } else { try values.encodeNil(forKey: .updatedAt) }
+        if let updatedAt {
+            try values.encode(updatedAt, forKey: .updatedAt)
+        } else {
+            try values.encodeNil(forKey: .updatedAt)
+        }
     }
 
     func group(_ target: AidenBotMemoryTarget) -> AidenBotMemoryGroup {
@@ -178,28 +187,31 @@ struct AidenBotMemory: Codable, Equatable, Sendable {
             )
         }
         switch edit {
-        case let .replace(target, entryId, text):
+        case .replace(let target, let entryId, let text):
             let current = group(target)
             guard let old = current.entries.first(where: { $0.id == entryId }),
-                  let replacement = try? AidenBotMemoryEntry(id: entryId, text: text),
-                  let next = changed(
-                      current,
-                      entries: current.entries.map { $0.id == entryId ? replacement : $0 },
-                      used: current.usedChars - size(old.text) + size(text)
-                  ) else { return nil }
+                let replacement = try? AidenBotMemoryEntry(id: entryId, text: text),
+                let next = changed(
+                    current,
+                    entries: current.entries.map { $0.id == entryId ? replacement : $0 },
+                    used: current.usedChars - size(old.text) + size(text)
+                )
+            else { return nil }
             return with(target, next)
-        case let .remove(target, entryId):
+        case .remove(let target, let entryId):
             let current = group(target)
             guard let old = current.entries.first(where: { $0.id == entryId }),
-                  let next = changed(
-                      current,
-                      entries: current.entries.filter { $0.id != entryId },
-                      used: current.usedChars - size(old.text)
-                  ) else { return nil }
+                let next = changed(
+                    current,
+                    entries: current.entries.filter { $0.id != entryId },
+                    used: current.usedChars - size(old.text)
+                )
+            else { return nil }
             return with(target, next)
         case .clear:
             guard let emptyMemory = changed(memory, entries: [], used: 0),
-                  let emptyUser = changed(user, entries: [], used: 0) else { return nil }
+                let emptyUser = changed(user, entries: [], used: 0)
+            else { return nil }
             return AidenBotMemory(
                 botId: botId, revision: revision, readable: true,
                 memory: emptyMemory, user: emptyUser, updatedAt: updatedAt
@@ -219,7 +231,8 @@ enum AidenBotMemoryEdit: Codable, Equatable, Sendable {
     static func replacing(target: AidenBotMemoryTarget, entryId: String, text: String) throws -> Self {
         try AidenBotMemoryWire.validateHexID(entryId, field: "entryId")
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        try AidenBotWire.validateString(trimmed, field: "text", maxLength: AidenBotMemoryWire.maxEntryLength, allowEmpty: false)
+        try AidenBotWire.validateString(
+            trimmed, field: "text", maxLength: AidenBotMemoryWire.maxEntryLength, allowEmpty: false)
         return .replace(target: target, entryId: entryId, text: trimmed)
     }
 
@@ -255,12 +268,12 @@ enum AidenBotMemoryEdit: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .replace(target, entryId, text):
+        case .replace(let target, let entryId, let text):
             try values.encode("replace", forKey: .kind)
             try values.encode(target, forKey: .target)
             try values.encode(entryId, forKey: .entryId)
             try values.encode(text, forKey: .text)
-        case let .remove(target, entryId):
+        case .remove(let target, let entryId):
             try values.encode("remove", forKey: .kind)
             try values.encode(target, forKey: .target)
             try values.encode(entryId, forKey: .entryId)
@@ -322,7 +335,7 @@ enum AidenBotMemoryEditFailure: Equatable, Sendable {
     case other
 
     init(_ error: Error) {
-        guard case let AidenRemoteClientError.server(_, body) = error else {
+        guard case AidenRemoteClientError.server(_, let body) = error else {
             self = .other
             return
         }

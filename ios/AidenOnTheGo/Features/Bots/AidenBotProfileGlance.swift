@@ -62,9 +62,9 @@ enum AidenBotProfileGlance {
     static func lastActivity(in entries: [AidenBotSessionEntry]) -> Date? {
         entries.compactMap { entry -> Date? in
             switch entry {
-            case let .message(message): message.createdAt?.date
-            case let .failedTurn(turn): turn.createdAt?.date
-            case let .memoryUpdate(_, createdAt, _): createdAt?.date
+            case .message(let message): message.createdAt?.date
+            case .failedTurn(let turn): turn.createdAt?.date
+            case .memoryUpdate(_, let createdAt, _): createdAt?.date
             default: nil
             }
         }.max()
@@ -139,7 +139,8 @@ enum AidenBotProfileGlance {
     /// was chosen. Whether each one asks first comes from the Mac's approval
     /// rules, which this page doesn't read, so items carry no access and the
     /// card shows names alone rather than claim "Allowed".
-    static func canUseItems(access: AidenBotAccessView, catalog: AidenBotCapabilityCatalog) -> [AidenBotCapabilityItem] {
+    static func canUseItems(access: AidenBotAccessView, catalog: AidenBotCapabilityCatalog) -> [AidenBotCapabilityItem]
+    {
         let custom = access.accessMode == .custom ? access.custom : nil
         if access.accessMode == .custom, custom == nil { return [] }
         func chosen(_ id: String, in ids: [String]?) -> Bool { ids.map { $0.contains(id) } ?? true }
@@ -148,7 +149,8 @@ enum AidenBotProfileGlance {
         for option in catalog.connections where option.available && chosen(option.id, in: custom?.connectionIds) {
             items.append(item(id: option.id, label: option.label))
         }
-        for option in catalog.otherCapabilities where option.available && chosen(option.id, in: custom?.otherCapabilityIds) {
+        for option in catalog.otherCapabilities
+        where option.available && chosen(option.id, in: custom?.otherCapabilityIds) {
             items.append(item(id: option.id, label: option.label))
         }
         if catalog.skillsEnabled {
@@ -157,10 +159,13 @@ enum AidenBotProfileGlance {
             }
         }
         if catalog.shellAvailable, custom?.shellEnabled ?? true {
-            items.append(AidenBotCapabilityItem(id: "shell", symbol: "terminal", title: String(localized: "Shell"), access: nil))
+            items.append(
+                AidenBotCapabilityItem(id: "shell", symbol: "terminal", title: String(localized: "Shell"), access: nil))
         }
         for scope in catalog.fileScopes where scope.available && chosen(scope.id, in: custom?.fileScopeIds) {
-            items.append(AidenBotCapabilityItem(id: scope.id, symbol: fileScopeSymbol(scope.kind), title: scope.label, access: nil))
+            items.append(
+                AidenBotCapabilityItem(
+                    id: scope.id, symbol: fileScopeSymbol(scope.kind), title: scope.label, access: nil))
         }
         return items
     }
@@ -196,7 +201,7 @@ enum AidenBotProfileGlance {
     static func routineSymbol(_ schedule: AidenBotRoutineSchedule?) -> String {
         switch schedule {
         case .once: "calendar"
-        case let .daily(time): isMorning(time) ? "sun.max" : "clock"
+        case .daily(let time): isMorning(time) ? "sun.max" : "clock"
         case .weekdays: "briefcase"
         case .weekly: "calendar"
         case .monthly: "calendar.badge.clock"

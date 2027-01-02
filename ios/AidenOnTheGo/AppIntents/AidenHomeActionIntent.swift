@@ -91,12 +91,12 @@ enum AidenHomeActionDispatch {
         pending.append(action)
     }
 
-#if DEBUG
-    static func resetForTesting() {
-        pending = []
-        handler = nil
-    }
-#endif
+    #if DEBUG
+        static func resetForTesting() {
+            pending = []
+            handler = nil
+        }
+    #endif
 }
 
 /// Foreground App Intent used by the Home Screen widget's buttons.

@@ -23,7 +23,10 @@ struct AidenBotLookPicker: View {
         AidenBotAvatarRecipe(shape: .squircle, color: .aqua),
     ]
 
-    init(looks: [AidenBotAvatarRecipe] = Self.defaultLooks, selection: Binding<AidenBotAvatarRecipe>, onMore: (() -> Void)? = nil) {
+    init(
+        looks: [AidenBotAvatarRecipe] = Self.defaultLooks, selection: Binding<AidenBotAvatarRecipe>,
+        onMore: (() -> Void)? = nil
+    ) {
         self.looks = looks
         _selection = selection
         self.onMore = onMore
@@ -42,7 +45,10 @@ struct AidenBotLookPicker: View {
                             .fontWeight(.semibold)
                             .foregroundStyle(palette.foreground)
                             .frame(width: cell, height: cell)
-                            .background(palette.foreground.opacity(0.08), in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+                            .background(
+                                palette.foreground.opacity(0.08),
+                                in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
+                            )
                             .contentShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
                     }
                     .buttonStyle(.plain)

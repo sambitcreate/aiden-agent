@@ -128,7 +128,8 @@ struct AidenPillSegmentedControl<Value: Hashable>: View {
     }
 
     var body: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 0))
             : AnyLayout(HStackLayout(spacing: 0))
         layout {
@@ -136,7 +137,10 @@ struct AidenPillSegmentedControl<Value: Hashable>: View {
                 segment(option)
             }
         }
-        .background(palette.sidebar, in: RoundedRectangle(cornerRadius: AidenSettingsTokens.minimumHitSize / 2, style: .continuous))
+        .background(
+            palette.sidebar,
+            in: RoundedRectangle(cornerRadius: AidenSettingsTokens.minimumHitSize / 2, style: .continuous)
+        )
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityLabel)
@@ -264,7 +268,10 @@ struct AidenStatHero<Accessory: View>: View {
     @Environment(\.aidenPalette) private var palette
 
     /// `value` is a figure and draws as it is; `caption` is looked up.
-    init(value: String, caption: LocalizedStringKey, isPlaceholder: Bool = false, @ViewBuilder accessory: @escaping () -> Accessory) {
+    init(
+        value: String, caption: LocalizedStringKey, isPlaceholder: Bool = false,
+        @ViewBuilder accessory: @escaping () -> Accessory
+    ) {
         self.value = value
         self.caption = caption
         self.isPlaceholder = isPlaceholder

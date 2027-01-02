@@ -23,7 +23,8 @@ final class AidenBotWatchDraftStore {
 
     init(root: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        self.root = root ?? AidenBotJournal.appSupportDirectory("AidenOnTheGo/BotWatchDrafts-v1", fileManager: fileManager)
+        self.root =
+            root ?? AidenBotJournal.appSupportDirectory("AidenOnTheGo/BotWatchDrafts-v1", fileManager: fileManager)
         prepareExistingStorage()
     }
 
@@ -33,14 +34,17 @@ final class AidenBotWatchDraftStore {
     }
 
     func load(_ scope: Scope) throws -> State? {
-        guard let state: State = try AidenBotJournal.read(
-            fileURL(scope),
-            scope: scope,
-            maximumBytes: maximumBytes,
-            fileManager: fileManager
-        ) else { return nil }
+        guard
+            let state: State = try AidenBotJournal.read(
+                fileURL(scope),
+                scope: scope,
+                maximumBytes: maximumBytes,
+                fileManager: fileManager
+            )
+        else { return nil }
         guard (state.pending == nil) == (state.pendingSince == nil),
-              state.baseline == nil || state.baseline?.botId == scope.botID else {
+            state.baseline == nil || state.baseline?.botId == scope.botID
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return state
@@ -48,7 +52,8 @@ final class AidenBotWatchDraftStore {
 
     func save(_ state: State, scope: Scope, settling mutationID: UUID? = nil) throws {
         if let existing = try load(scope)?.pending, existing != state.pending,
-           existing.mutationID != mutationID {
+            existing.mutationID != mutationID
+        {
             // A second window cannot overwrite another window’s unresolved command.
             throw AidenRemoteClientError.invalidResponse
         }
@@ -64,7 +69,8 @@ final class AidenBotWatchDraftStore {
     }
 
     func purge(instanceID: String) {
-        try? fileManager.removeItem(at: root.appending(path: AidenBotJournal.digest(instanceID), directoryHint: .isDirectory))
+        try? fileManager.removeItem(
+            at: root.appending(path: AidenBotJournal.digest(instanceID), directoryHint: .isDirectory))
     }
 
     func fileURL(_ scope: Scope) -> URL {

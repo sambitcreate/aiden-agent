@@ -4,8 +4,10 @@ import XCTest
 /// The prompt an Inbox card answers in place (Figma 07), read from a run's
 /// frames as the Mac sends them.
 final class AidenPendingPromptTests: XCTestCase {
-    private let full = AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: true, canWriteSchedules: true, canRespondToQuestions: true)
-    private let readOnly = AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: false, canWriteSchedules: false, canRespondToQuestions: false)
+    private let full = AidenPendingPromptAccess(
+        canObserve: true, canRespondToApprovals: true, canWriteSchedules: true, canRespondToQuestions: true)
+    private let readOnly = AidenPendingPromptAccess(
+        canObserve: true, canRespondToApprovals: false, canWriteSchedules: false, canRespondToQuestions: false)
 
     struct WrongEvent: Error {}
 
@@ -14,26 +16,33 @@ final class AidenPendingPromptTests: XCTestCase {
             "protocolVersion": 1, "streamId": runId, "sequence": 3, "timestamp": "2026-11-27T00:00:00Z",
             "type": type, "terminal": type == "run.ended", "payload": payload,
         ]
-        return try AidenRemoteJSONDecoder.decode(AidenRemoteRunEvent.self, from: JSONSerialization.data(withJSONObject: frame))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenRemoteRunEvent.self, from: JSONSerialization.data(withJSONObject: frame))
     }
 
     private func approval(_ payload: [String: Any]) throws -> AidenRemoteRunApproval {
-        guard case .approvalRequired(let approval) = try Self.event(type: "approval_required", payload: payload).kind else {
+        guard case .approvalRequired(let approval) = try Self.event(type: "approval_required", payload: payload).kind
+        else {
             throw WrongEvent()
         }
         return approval
     }
 
     private func question(_ payload: [String: Any]) throws -> AidenRemoteRunQuestion {
-        guard case .questionRequired(let question) = try Self.event(type: "question_required", payload: payload).kind else {
+        guard case .questionRequired(let question) = try Self.event(type: "question_required", payload: payload).kind
+        else {
             throw WrongEvent()
         }
         return question
     }
 
-    private func plainApproval(scopes: [String], canAllow: Bool = true, toolName: String = "run_command") -> [String: Any] {
-        var payload: [String: Any] = ["approvalId": "approval-1", "summary": "Run npm test", "toolCallId": "call-1",
-                                      "toolName": toolName, "canAllow": canAllow]
+    private func plainApproval(scopes: [String], canAllow: Bool = true, toolName: String = "run_command") -> [String:
+        Any]
+    {
+        var payload: [String: Any] = [
+            "approvalId": "approval-1", "summary": "Run npm test", "toolCallId": "call-1",
+            "toolName": toolName, "canAllow": canAllow,
+        ]
         // The Mac sends no scopes for an approval the phone can't allow.
         if canAllow { payload["scopes"] = scopes }
         return payload
@@ -82,7 +91,10 @@ final class AidenPendingPromptTests: XCTestCase {
             ["label": "Deny", "decision": "deny", "answered": "Denied"],
             ["label": "Allow once", "decision": "allow", "answered": "Allowed once"],
             ["label": "Allow in this chat", "decision": "allow", "scope": "chat", "answered": "Allowed in this chat"],
-            ["label": "Allow in this workspace", "decision": "allow", "scope": "always", "answered": "Always allowed in this workspace"],
+            [
+                "label": "Allow in this workspace", "decision": "allow", "scope": "always",
+                "answered": "Always allowed in this workspace",
+            ],
         ]
         payload["card"] = card
         let prompt = AidenPendingPrompt.approvalPrompt(try approval(payload), runId: "run-1", access: full)
@@ -106,7 +118,8 @@ final class AidenPendingPromptTests: XCTestCase {
     }
 
     func testAOneTimeOnlyApprovalOffersDenyAndAllowOnce() throws {
-        let prompt = AidenPendingPrompt.approvalPrompt(try approval(plainApproval(scopes: ["once"])), runId: "run-1", access: full)
+        let prompt = AidenPendingPrompt.approvalPrompt(
+            try approval(plainApproval(scopes: ["once"])), runId: "run-1", access: full)
         XCTAssertEqual(prompt.choices.map(\.decision), [.deny, .allow])
         XCTAssertEqual(prompt.choices.map(\.scope), [nil, nil])
     }
@@ -123,7 +136,8 @@ final class AidenPendingPromptTests: XCTestCase {
     }
 
     func testAScheduledTaskWithoutTheScheduleGrantCantBeAllowed() throws {
-        let access = AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: true, canWriteSchedules: false, canRespondToQuestions: true)
+        let access = AidenPendingPromptAccess(
+            canObserve: true, canRespondToApprovals: true, canWriteSchedules: false, canRespondToQuestions: true)
         let prompt = AidenPendingPrompt.approvalPrompt(
             try approval(plainApproval(scopes: ["once"], toolName: "schedule_task")),
             runId: "run-1",
@@ -208,9 +222,10 @@ final class AidenPendingPromptTests: XCTestCase {
 
     func testAQuickReplySendsItsOptionAsTheOnlyAnswer() throws {
         let reply = AidenPendingQuestionReply(text: "Window", answer: "Window (Recommended)", isRecommended: true)
-        let body = try JSONSerialization.jsonObject(
-            with: JSONEncoder().encode(AidenPendingPrompt.request(for: reply))
-        ) as? [String: Any]
+        let body =
+            try JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(AidenPendingPrompt.request(for: reply))
+            ) as? [String: Any]
         XCTAssertEqual(body?["cancelled"] as? Bool, false)
         let answers = try XCTUnwrap(body?["answers"] as? [[String: Any]])
         XCTAssertEqual(answers.count, 1)
@@ -247,23 +262,31 @@ final class AidenPendingPromptTests: XCTestCase {
     }
 
     func testVoiceOverHearsAnAnswerOnceAndSomeoneElsesAnswerWhenItWins() throws {
-        let prompt = try XCTUnwrap(AidenPendingPrompt.make(
-            runId: "run-1",
-            approvals: [approval(plainApproval(scopes: ["once"]))],
-            questions: [],
-            access: AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: true, canWriteSchedules: true, canRespondToQuestions: true)
-        ))
+        let prompt = try XCTUnwrap(
+            AidenPendingPrompt.make(
+                runId: "run-1",
+                approvals: [approval(plainApproval(scopes: ["once"]))],
+                questions: [],
+                access: AidenPendingPromptAccess(
+                    canObserve: true, canRespondToApprovals: true, canWriteSchedules: true, canRespondToQuestions: true)
+            ))
         typealias Entry = AidenPendingPromptLoader.Entry
-        XCTAssertEqual(AidenInboxPromptCard.announcement(from: .loaded(prompt), to: .answering(prompt, line: "Allowed once")), "Allowed once")
+        XCTAssertEqual(
+            AidenInboxPromptCard.announcement(from: .loaded(prompt), to: .answering(prompt, line: "Allowed once")),
+            "Allowed once")
         XCTAssertNil(
-            AidenInboxPromptCard.announcement(from: .answering(prompt, line: "Allowed once"), to: .answered("Allowed once")),
+            AidenInboxPromptCard.announcement(
+                from: .answering(prompt, line: "Allowed once"), to: .answered("Allowed once")),
             "The same answer was read out twice"
         )
         XCTAssertEqual(
-            AidenInboxPromptCard.announcement(from: .answering(prompt, line: "Allowed once"), to: .answered("Denied on the Mac")),
+            AidenInboxPromptCard.announcement(
+                from: .answering(prompt, line: "Allowed once"), to: .answered("Denied on the Mac")),
             "Denied on the Mac"
         )
-        XCTAssertNil(AidenInboxPromptCard.announcement(from: .loading, to: .loaded(prompt)), "A prompt being read is not news")
-        XCTAssertNil(AidenInboxPromptCard.announcement(from: .answering(prompt, line: "Allowed once"), to: .loaded(prompt)))
+        XCTAssertNil(
+            AidenInboxPromptCard.announcement(from: .loading, to: .loaded(prompt)), "A prompt being read is not news")
+        XCTAssertNil(
+            AidenInboxPromptCard.announcement(from: .answering(prompt, line: "Allowed once"), to: .loaded(prompt)))
     }
 }

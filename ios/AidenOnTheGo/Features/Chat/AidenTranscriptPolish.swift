@@ -10,10 +10,11 @@ enum AidenTurnElapsed {
     /// trustworthy completed timeline (running, failed, cancelled, legacy).
     static func completedSeconds(for message: AidenChatMessage) -> TimeInterval? {
         guard message.role == .assistant,
-              let timeline = message.timeline,
-              timeline.status == .completed,
-              let finishedAt = timeline.finishedAt,
-              finishedAt >= timeline.startedAt else { return nil }
+            let timeline = message.timeline,
+            timeline.status == .completed,
+            let finishedAt = timeline.finishedAt,
+            finishedAt >= timeline.startedAt
+        else { return nil }
         return (finishedAt - timeline.startedAt) / 1_000
     }
 
@@ -62,7 +63,8 @@ enum AidenMessageTimestamp {
         let time = formatter(template: "jmm", calendar: calendar, locale: locale).string(from: date)
         if calendar.isDate(date, inSameDayAs: now) { return time }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) {
+            calendar.isDate(date, inSameDayAs: yesterday)
+        {
             return "Yesterday \(time)"
         }
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
@@ -102,10 +104,12 @@ enum AidenSelectionQuote {
     static func draft(quoting selection: String, into draft: String) -> String? {
         let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let bounded = trimmed.count > maximumQuotedCharacters
+        let bounded =
+            trimmed.count > maximumQuotedCharacters
             ? String(trimmed.prefix(maximumQuotedCharacters)) + "…"
             : trimmed
-        let quote = bounded
+        let quote =
+            bounded
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { line -> String in
                 let text = line.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
@@ -467,8 +471,9 @@ struct AidenSelectableTextView: UIViewRepresentable {
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
             guard range.length > 0,
-                  let text = textView.text,
-                  let swiftRange = Range(range, in: text) else { return nil }
+                let text = textView.text,
+                let swiftRange = Range(range, in: text)
+            else { return nil }
             let selection = String(text[swiftRange])
             let ask = UIAction(
                 title: "Ask About This",

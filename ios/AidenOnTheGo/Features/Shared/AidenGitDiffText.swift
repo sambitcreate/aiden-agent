@@ -64,7 +64,10 @@ struct AidenGitDiffLine: Equatable, Sendable {
             }
             old = count("-")
             new = count("+")
-            if old == nil || new == nil { old = nil; new = nil }
+            if old == nil || new == nil {
+                old = nil
+                new = nil
+            }
         }
 
         mutating func consume(_ kind: Kind, isMarker: Bool) {
@@ -72,7 +75,9 @@ struct AidenGitDiffLine: Equatable, Sendable {
             switch kind {
             case .removed: old = oldCount - 1
             case .added: new = newCount - 1
-            case .context: old = oldCount - 1; new = newCount - 1
+            case .context:
+                old = oldCount - 1
+                new = newCount - 1
             case .header, .hunk: break
             }
         }

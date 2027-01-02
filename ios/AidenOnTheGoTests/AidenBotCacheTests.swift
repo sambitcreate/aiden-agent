@@ -20,11 +20,13 @@ final class AidenBotCacheTests: XCTestCase {
         let cache = AidenBotCache(root: root)
         let generic = try fixture().botCapabilityCatalog
         func scoped(_ id: String) throws -> AidenBotCapabilityCatalog {
-            var data = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(generic)) as? [String: Any])
+            var data = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(generic)) as? [String: Any])
             data["revision"] = "catalog-\(id)"
             data["skillsEnabled"] = false
             data["skills"] = [["id": "skill-\(id)", "label": "Saved skill", "available": false]]
-            return try JSONDecoder.aidenRemote().decode(AidenBotCapabilityCatalog.self, from: JSONSerialization.data(withJSONObject: data))
+            return try JSONDecoder.aidenRemote().decode(
+                AidenBotCapabilityCatalog.self, from: JSONSerialization.data(withJSONObject: data))
         }
         let first = try scoped("a")
         let second = try scoped("b")
@@ -33,8 +35,10 @@ final class AidenBotCacheTests: XCTestCase {
         let legacy = await cache.load(instanceId: "instance", deviceId: "device")
         XCTAssertEqual(legacy?.catalog(forBotID: nil), generic)
         XCTAssertNil(legacy?.catalog(forBotID: "bot:a"), "Legacy global data is not scoped authority")
-        _ = try await cache.mergeAndStore(AidenBotCacheSegments(catalogsByBotID: ["bot:a": first]), activation: activation)
-        _ = try await cache.mergeAndStore(AidenBotCacheSegments(catalogsByBotID: ["bot:b": second]), activation: activation)
+        _ = try await cache.mergeAndStore(
+            AidenBotCacheSegments(catalogsByBotID: ["bot:a": first]), activation: activation)
+        _ = try await cache.mergeAndStore(
+            AidenBotCacheSegments(catalogsByBotID: ["bot:b": second]), activation: activation)
         let restarted = AidenBotCache(root: root)
         let restored = await restarted.load(instanceId: "instance", deviceId: "device")
         XCTAssertEqual(restored?.catalog(forBotID: nil), generic)
@@ -43,8 +47,12 @@ final class AidenBotCacheTests: XCTestCase {
         XCTAssertNil(restored?.catalog(forBotID: "bot:unknown"))
         let otherPairing = await restarted.load(instanceId: "instance", deviceId: "other-device")
         XCTAssertNil(otherPairing)
-        for id in ["../bad", "bot:newline\n", "", String(repeating: "a", count: AidenRemoteProtocol.maxBotIdentifierLength + 1)] {
-            let invalid = try await cache.mergeAndStore(AidenBotCacheSegments(catalogsByBotID: [id: first]), activation: activation)
+        for id in [
+            "../bad", "bot:newline\n", "",
+            String(repeating: "a", count: AidenRemoteProtocol.maxBotIdentifierLength + 1),
+        ] {
+            let invalid = try await cache.mergeAndStore(
+                AidenBotCacheSegments(catalogsByBotID: [id: first]), activation: activation)
             XCTAssertNil(invalid)
         }
         let afterInvalid = await cache.load(instanceId: "instance", deviceId: "device")
@@ -54,7 +62,8 @@ final class AidenBotCacheTests: XCTestCase {
         XCTAssertTrue(stillCurrent, "Another machine's activation leaves this one current")
         // Activating the same machine again is what makes the first activation stale.
         let reactivated = await cache.activate(instanceId: "instance", deviceId: "device")
-        let stale = try await cache.mergeAndStore(AidenBotCacheSegments(catalogsByBotID: ["bot:a": second]), activation: activation)
+        let stale = try await cache.mergeAndStore(
+            AidenBotCacheSegments(catalogsByBotID: ["bot:a": second]), activation: activation)
         XCTAssertNil(stale)
         let current = await cache.isCurrent(otherActivation)
         let reactivatedIsCurrent = await cache.isCurrent(reactivated)
@@ -67,9 +76,10 @@ final class AidenBotCacheTests: XCTestCase {
     }
 
     private func catalog(revision: String) throws -> AidenBotCapabilityCatalog {
-        var data = try XCTUnwrap(JSONSerialization.jsonObject(
-            with: JSONEncoder().encode(fixture().botCapabilityCatalog)
-        ) as? [String: Any])
+        var data = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(fixture().botCapabilityCatalog)
+            ) as? [String: Any])
         data["revision"] = revision
         return try JSONDecoder.aidenRemote().decode(
             AidenBotCapabilityCatalog.self,
@@ -95,7 +105,8 @@ final class AidenBotCacheTests: XCTestCase {
                 "revision": "bot_revision_\(id)", "lastActiveAt": "2026-11-29T09:00:00.000Z",
             ]
             object["lastTurnEnd"] = ending
-            return try AidenRemoteJSONDecoder.decode(AidenBotSummary.self, from: JSONSerialization.data(withJSONObject: object))
+            return try AidenRemoteJSONDecoder.decode(
+                AidenBotSummary.self, from: JSONSerialization.data(withJSONObject: object))
         }
         let list = try AidenBotList(bots: [
             try summary("newer", ending: "timed_out"),
@@ -110,7 +121,9 @@ final class AidenBotCacheTests: XCTestCase {
         let bots = try XCTUnwrap(loaded?.list?.bots)
         let byID = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
         XCTAssertNil(byID["newer"]?.lastTurnEnd)
-        XCTAssertEqual(byID["newer"]?.lastTurnEndedUncleanly, true, "Read back from disk, an unknown ending still isn't a clean finish")
+        XCTAssertEqual(
+            byID["newer"]?.lastTurnEndedUncleanly, true,
+            "Read back from disk, an unknown ending still isn't a clean finish")
         XCTAssertEqual(byID["failed"]?.lastTurnEnd, .failed)
         XCTAssertEqual(byID["clean"]?.lastTurnEndedUncleanly, false)
     }
@@ -237,16 +250,19 @@ final class AidenBotCacheTests: XCTestCase {
         encoder.dateEncodingStrategy = .iso8601
         var wire = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(snapshot)) as? [String: Any])
         wire.removeValue(forKey: "catalogsByBotID")
-        let legacy = try JSONDecoder.aidenRemote().decode(AidenBotCacheSnapshot.self, from: JSONSerialization.data(withJSONObject: wire))
+        let legacy = try JSONDecoder.aidenRemote().decode(
+            AidenBotCacheSnapshot.self, from: JSONSerialization.data(withJSONObject: wire))
         XCTAssertNil(legacy.catalogsByBotID)
         XCTAssertEqual(legacy.catalog, contract.botCapabilityCatalog)
         let retainedID = try XCTUnwrap(contract.botList.bots.first?.id)
-        let existing = AidenBotCacheSnapshot(catalog: contract.botCapabilityCatalog, catalogsByBotID: [
-            retainedID: contract.botCapabilityCatalog,
-            "bot:deleted": contract.botCapabilityCatalog,
-        ])
+        let existing = AidenBotCacheSnapshot(
+            catalog: contract.botCapabilityCatalog,
+            catalogsByBotID: [
+                retainedID: contract.botCapabilityCatalog,
+                "bot:deleted": contract.botCapabilityCatalog,
+            ])
         let pruned = AidenBotCacheSegments(list: contract.botList).applying(to: existing, savedAt: Date())
-        XCTAssertEqual(Set(pruned.catalogsByBotID?.keys ?? Dictionary<String, AidenBotCapabilityCatalog>().keys), [retainedID])
+        XCTAssertEqual(Set(pruned.catalogsByBotID?.keys ?? [String: AidenBotCapabilityCatalog]().keys), [retainedID])
         XCTAssertEqual(pruned.catalog, existing.catalog)
     }
 
@@ -501,7 +517,8 @@ final class AidenBotCacheTests: XCTestCase {
         let store = AidenChatDraftStore(root: root)
         let session = await store.beginSession(instanceId: "mac", chatId: "chat")
         _ = try await store.save("Editable private draft", session: session)
-        let pending = AidenChatDraftStore.PendingSend(deviceId: "phone", request: .init(text: "Unconfirmed private send"),
+        let pending = AidenChatDraftStore.PendingSend(
+            deviceId: "phone", request: .init(text: "Unconfirmed private send"),
             key: UUID(), createdAt: Date(), attachments: [])
         try await store.savePendingSend(pending, session: session)
         try assertDraftBackupExclusion(root, expectedFiles: 2)
@@ -521,7 +538,8 @@ final class AidenBotCacheTests: XCTestCase {
         let original = AidenChatDraftStore(root: root)
         let session = await original.beginSession(instanceId: "mac", chatId: "chat")
         _ = try await original.save("Keep the existing draft", session: session)
-        let pending = AidenChatDraftStore.PendingSend(deviceId: "phone", request: .init(text: "Unconfirmed"),
+        let pending = AidenChatDraftStore.PendingSend(
+            deviceId: "phone", request: .init(text: "Unconfirmed"),
             key: UUID(), createdAt: Date(), attachments: [])
         try await original.savePendingSend(pending, session: session)
         let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
@@ -531,7 +549,9 @@ final class AidenBotCacheTests: XCTestCase {
         var values = URLResourceValues()
         values.isExcludedFromBackup = false
         try legacyRoot.setResourceValues(values)
-        XCTAssertEqual(try URL(filePath: root.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, false)
+        XCTAssertEqual(
+            try URL(filePath: root.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, false
+        )
         let migrated = AidenChatDraftStore(root: root)
         // Check immediately after opening, before load/save/session calls can hide a missing migration.
         try assertDraftBackupExclusion(root, expectedFiles: 2)
@@ -552,12 +572,17 @@ final class AidenBotCacheTests: XCTestCase {
         _ = try await original.save("Original\nPrivate remainder", session: session)
         let failed = AidenChatDraftStore(root: root, excludeFromBackup: { _ in throw ExclusionFailure.denied })
         let next = await failed.beginSession(instanceId: "mac", chatId: "chat")
-        do { _ = try await failed.save("Must not persist", session: next); XCTFail("Exclusion must succeed before a text write") }
-        catch ExclusionFailure.denied { }
-        let pending = AidenChatDraftStore.PendingSend(deviceId: "phone", request: .init(text: "Must not persist"),
+        do {
+            _ = try await failed.save("Must not persist", session: next)
+            XCTFail("Exclusion must succeed before a text write")
+        } catch ExclusionFailure.denied {}
+        let pending = AidenChatDraftStore.PendingSend(
+            deviceId: "phone", request: .init(text: "Must not persist"),
             key: UUID(), createdAt: Date(), attachments: [])
-        do { try await failed.savePendingSend(pending, session: next); XCTFail("Exclusion must succeed before a pending-send write") }
-        catch ExclusionFailure.denied { }
+        do {
+            try await failed.savePendingSend(pending, session: next)
+            XCTFail("Exclusion must succeed before a pending-send write")
+        } catch ExclusionFailure.denied {}
         await failed.consumeDraft(submitted: "Original", from: "Original\nPrivate remainder", session: next)
         let retained = await failed.load(session: next)
         let attempt = try await failed.loadPendingSend(session: next, deviceId: "phone")
@@ -565,10 +590,16 @@ final class AidenBotCacheTests: XCTestCase {
         XCTAssertNil(attempt)
     }
 
-    private func assertDraftBackupExclusion(_ root: URL, expectedFiles: Int,
-                                               file: StaticString = #filePath, line: UInt = #line) throws {
-        XCTAssertEqual(try URL(filePath: root.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true, file: file, line: line)
-        let entries = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]), file: file, line: line)
+    private func assertDraftBackupExclusion(
+        _ root: URL, expectedFiles: Int,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        XCTAssertEqual(
+            try URL(filePath: root.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true,
+            file: file, line: line)
+        let entries = try XCTUnwrap(
+            FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]), file: file,
+            line: line)
         var files = 0
         for case let url as URL in entries {
             if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { files += 1 }
@@ -579,26 +610,34 @@ final class AidenBotCacheTests: XCTestCase {
     func testDraftStoragePreservesCompleteUntilFirstUnlockProtectionWhenPlatformExposesIt() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "draft-protection-\(UUID())")
         let control = root.appendingPathExtension("control")
-        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: control) }
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: control)
+        }
         // An independent system-written control distinguishes unavailable simulator metadata
         // from the store failing to apply protection on a platform that exposes it.
-        try Data("control".utf8).write(to: control, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try Data("control".utf8).write(
+            to: control, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         func protection(_ url: URL) throws -> String? {
             let value = try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey]
             return (value as? FileProtectionType)?.rawValue ?? value as? String
         }
         guard try protection(control) != nil else {
-#if targetEnvironment(simulator)
-            throw XCTSkip("This simulator does not expose Data Protection even for an independently protected control file; verify on signed physical hardware.")
-#else
-            return XCTFail("Physical iOS must expose Data Protection for the independently protected control file")
-#endif
+            #if targetEnvironment(simulator)
+                throw XCTSkip(
+                    "This simulator does not expose Data Protection even for an independently protected control file; verify on signed physical hardware."
+                )
+            #else
+                return XCTFail("Physical iOS must expose Data Protection for the independently protected control file")
+            #endif
         }
         let store = AidenChatDraftStore(root: root)
         let session = await store.beginSession(instanceId: "mac", chatId: "chat")
         _ = try await store.save("Private draft", session: session)
-        try await store.savePendingSend(.init(deviceId: "phone", request: .init(text: "Private pending send"),
-            key: UUID(), createdAt: Date(), attachments: []), session: session)
+        try await store.savePendingSend(
+            .init(
+                deviceId: "phone", request: .init(text: "Private pending send"),
+                key: UUID(), createdAt: Date(), attachments: []), session: session)
         XCTAssertEqual(try protection(control), FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
         func verifyTreeProtection() throws {
             XCTAssertEqual(try protection(root), FileProtectionType.completeUntilFirstUserAuthentication.rawValue)

@@ -27,7 +27,8 @@ struct KeychainStore: KeychainStoring {
     private let keychain: Keychain
 
     init(service: String? = nil) {
-        let service = service
+        let service =
+            service
             ?? Bundle.main.object(forInfoDictionaryKey: "AidenKeychainService") as? String
             ?? Bundle.main.bundleIdentifier
             ?? "sbtbiswas.AidenOnTheGo.pairing"

@@ -92,28 +92,28 @@ struct AidenVisualViewer: View {
                 onMessage: handle,
                 onProcessFailure: { phase = .failed(String(localized: "This visual stopped responding.")) }
             )
-                .opacity(isPageReady ? 1 : 0)
-                .overlay {
-                    if !isPageReady {
-                        ProgressView()
-                            .tint(palette.secondary)
-                            .accessibilityLabel("Loading \(title)")
-                    }
+            .opacity(isPageReady ? 1 : 0)
+            .overlay {
+                if !isPageReady {
+                    ProgressView()
+                        .tint(palette.secondary)
+                        .accessibilityLabel("Loading \(title)")
                 }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if outdated { outdatedNote }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if let pendingPrompt { promptBar(pendingPrompt) }
-                }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isPageReady)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: pendingPrompt)
-                .task(id: documentID) {
-                    // A page that never reports ready still shows itself.
-                    try? await Task.sleep(for: .seconds(4))
-                    guard !Task.isCancelled else { return }
-                    isPageReady = true
-                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if outdated { outdatedNote }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let pendingPrompt { promptBar(pendingPrompt) }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isPageReady)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: pendingPrompt)
+            .task(id: documentID) {
+                // A page that never reports ready still shows itself.
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
+                isPageReady = true
+            }
         }
     }
 
@@ -284,12 +284,12 @@ struct AidenVisualWebView: UIViewRepresentable {
     /// is cut off (the expand button shows all of it), and a drag on it
     /// always moves the transcript.
     static let inlineLayoutScript = """
-    if (window.top === window) {
-      const style = document.createElement("style");
-      style.textContent = "#root { overflow: hidden !important; overscroll-behavior: auto !important; }";
-      document.documentElement.appendChild(style);
-    }
-    """
+        if (window.top === window) {
+          const style = document.createElement("style");
+          style.textContent = "#root { overflow: hidden !important; overscroll-behavior: auto !important; }";
+          document.documentElement.appendChild(style);
+        }
+        """
 
     /// The locked-down web view, wired to `coordinator`; nothing loaded yet.
     static func makeWebView(coordinator: AidenVisualWebViewCoordinator) -> WKWebView {
@@ -307,11 +307,12 @@ struct AidenVisualWebView: UIViewRepresentable {
             name: AidenVisualViewerMessage.handlerName
         )
         if coordinator.isInline {
-            contentController.addUserScript(WKUserScript(
-                source: AidenVisualWebView.inlineLayoutScript,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            ))
+            contentController.addUserScript(
+                WKUserScript(
+                    source: AidenVisualWebView.inlineLayoutScript,
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: true
+                ))
         }
         configuration.userContentController = contentController
 
@@ -327,9 +328,10 @@ struct AidenVisualWebView: UIViewRepresentable {
             webView.scrollView.isScrollEnabled = false
             webView.scrollView.bounces = false
             webView.scrollView.contentInsetAdjustmentBehavior = .never
-            webView.addGestureRecognizer(AidenTouchRecorder { [weak coordinator] in
-                coordinator?.recordTouch()
-            })
+            webView.addGestureRecognizer(
+                AidenTouchRecorder { [weak coordinator] in
+                    coordinator?.recordTouch()
+                })
         }
         return webView
     }
@@ -414,13 +416,17 @@ final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
     /// activation of a link or button produces no touch.
     private var hasAssistiveFocus: Bool {
         guard let webView else { return false }
-        for technology in [UIAccessibility.AssistiveTechnologyIdentifier.notificationVoiceOver, .notificationSwitchControl] {
-            if let element = UIAccessibility.focusedElement(using: technology), Self.element(element, isInside: webView) {
+        for technology in [
+            UIAccessibility.AssistiveTechnologyIdentifier.notificationVoiceOver, .notificationSwitchControl,
+        ] {
+            if let element = UIAccessibility.focusedElement(using: technology), Self.element(element, isInside: webView)
+            {
                 return true
             }
         }
         if let focused = webView.window?.windowScene?.focusSystem?.focusedItem as? UIView,
-           focused.isDescendant(of: webView) {
+            focused.isDescendant(of: webView)
+        {
             return true
         }
         return Self.firstResponder(in: webView)
@@ -446,8 +452,9 @@ final class AidenVisualWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
 
     func receive(_ message: WKScriptMessage) {
         guard message.name == AidenVisualViewerMessage.handlerName,
-              message.frameInfo.isMainFrame,
-              let parsed = AidenVisualViewerMessage.parse(message.body) else { return }
+            message.frameInfo.isMainFrame,
+            let parsed = AidenVisualViewerMessage.parse(message.body)
+        else { return }
         deliver(parsed)
     }
 

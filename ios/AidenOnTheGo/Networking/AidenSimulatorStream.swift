@@ -22,12 +22,13 @@ final class AidenSimulatorTransport: @unchecked Sendable {
     private let router: AidenSimulatorSessionRouter
 
     init(trust: AidenSimulatorTransportTrust) {
-        router = AidenSimulatorSessionRouter(trust: AidenPinnedServerSessionDelegate(
-            expectedHost: trust.host,
-            expectedPort: trust.port,
-            expectedFingerprint: trust.fingerprint,
-            trustPolicy: trust.policy
-        ))
+        router = AidenSimulatorSessionRouter(
+            trust: AidenPinnedServerSessionDelegate(
+                expectedHost: trust.host,
+                expectedPort: trust.port,
+                expectedFingerprint: trust.fingerprint,
+                trustPolicy: trust.policy
+            ))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForRequest = Self.idleTimeout
@@ -83,7 +84,8 @@ extension AidenSimulatorTaskReceiver {
 }
 
 final class AidenSimulatorSessionRouter: NSObject, URLSessionDataDelegate, URLSessionWebSocketDelegate,
-    @unchecked Sendable {
+    @unchecked Sendable
+{
     private let trust: AidenPinnedServerSessionDelegate
     private let lock = NSLock()
     private var receivers: [Int: any AidenSimulatorTaskReceiver] = [:]
@@ -239,10 +241,12 @@ final class AidenSimulatorFrameDecoder: @unchecked Sendable {
     }
 
     static func decode(_ jpeg: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(
-            jpeg as CFData,
-            [kCGImageSourceShouldCache: false] as CFDictionary
-        ) else { return nil }
+        guard
+            let source = CGImageSourceCreateWithData(
+                jpeg as CFData,
+                [kCGImageSourceShouldCache: false] as CFDictionary
+            )
+        else { return nil }
         return CGImageSourceCreateImageAtIndex(
             source,
             0,
@@ -428,7 +432,8 @@ final class AidenSimulatorInputSocket: AidenSimulatorTaskReceiver, @unchecked Se
         task.receive { [weak self] result in
             guard let self, case .success(let message) = result else { return }
             if case .data(let data) = message,
-               let screen = AidenSimulatorHelperMessage.screenConfig(from: data) {
+                let screen = AidenSimulatorHelperMessage.screenConfig(from: data)
+            {
                 emit(.screen(screen))
             }
             guard !lock.withLock({ self.isClosed }) else { return }

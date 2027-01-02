@@ -89,7 +89,8 @@ struct AidenComposerView: View {
             model: model.showsComposerModelControl ? model.selectedModelDisplayLabel : nil
         )
         // While a run goes, what's typed steers it or waits as the next turn.
-        config.placeholder = model.isStreaming && model.showsRunInputOptions
+        config.placeholder =
+            model.isStreaming && model.showsRunInputOptions
             ? String(localized: "Steer or add a follow-up")
             : placeholder
         return config
@@ -176,13 +177,14 @@ struct AidenComposerView: View {
     }
 
     private var attachButton: some View {
-        let hint: String = if onLongPressAttachmentButton != nil {
-            String(localized: "Tap for attachment options, or touch and hold for quick photos")
-        } else if model.acceptsImageAttachments {
-            String(localized: "Attach an image or bounded text file")
-        } else {
-            String(localized: "Attach a bounded text file. This model cannot read images")
-        }
+        let hint: String =
+            if onLongPressAttachmentButton != nil {
+                String(localized: "Tap for attachment options, or touch and hold for quick photos")
+            } else if model.acceptsImageAttachments {
+                String(localized: "Attach an image or bounded text file")
+            } else {
+                String(localized: "Attach a bounded text file. This model cannot read images")
+            }
         return AidenComposerAttachButton(
             isOpen: attachmentPicker.isPresented,
             isBusy: model.isUploadingAttachment || model.isPreparingAttachments || !model.stagingAttachments.isEmpty,
@@ -202,7 +204,8 @@ struct AidenComposerView: View {
         } else if model.showsComposerModelControl, !model.visibleProviders.isEmpty {
             AidenModelPickerChip(model: model, accessibilityValue: selectedModelAccessibilityValue)
         } else if model.showsComposerModelControl,
-                  let selectedModel = model.selectedModel {
+            let selectedModel = model.selectedModel
+        {
             HStack(spacing: 4) {
                 Text(selectedModel.label).lineLimit(1)
                 Text("· Hidden")
@@ -267,7 +270,7 @@ struct AidenComposerView: View {
     private var selectedModelAccessibilityValue: String {
         guard let selectedModel = model.selectedModel else { return model.selectedModelDisplayLabel }
         guard let level = model.selectedThinkingLevel,
-              selectedModel.thinkingLevels?.isEmpty == false
+            selectedModel.thinkingLevels?.isEmpty == false
         else { return selectedModel.label }
         return "\(selectedModel.label), \(level.capitalized) thinking"
     }
@@ -333,7 +336,10 @@ struct AidenComposerModelChipLabel: View {
         .font(.caption)
         .foregroundStyle(palette.secondary)
         // At accessibility sizes the chip has its own line to use.
-        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : AidenComposerLayout.longestChip, alignment: .leading)
+        .frame(
+            maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : AidenComposerLayout.longestChip,
+            alignment: .leading
+        )
         .frame(minHeight: 44)
     }
 

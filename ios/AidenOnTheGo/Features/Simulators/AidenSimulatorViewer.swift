@@ -140,10 +140,13 @@ struct AidenSimulatorViewer: View {
         } message: {
             Text(toolVersionsText)
         }
-        .alert("Aiden On The Go", isPresented: Binding(
-            get: { model.alertMessage != nil },
-            set: { if !$0 { model.alertMessage = nil } }
-        )) {
+        .alert(
+            "Aiden On The Go",
+            isPresented: Binding(
+                get: { model.alertMessage != nil },
+                set: { if !$0 { model.alertMessage = nil } }
+            )
+        ) {
             Button("OK", role: .cancel) { model.alertMessage = nil }
         } message: {
             Text(model.alertMessage ?? AidenSimulatorViewerCopy.generic)
@@ -184,7 +187,8 @@ struct AidenSimulatorViewer: View {
         guard let versions = model.listing.toolVersions else {
             return String(localized: "Your Mac didn’t report its device tool versions.")
         }
-        return String(localized: "Hub \(versions.hub)\nAgent \(versions.agent)\n\nDevice tools update with Aiden on your Mac.")
+        return String(
+            localized: "Hub \(versions.hub)\nAgent \(versions.agent)\n\nDevice tools update with Aiden on your Mac.")
     }
 
     // MARK: Screen
@@ -357,8 +361,9 @@ struct AidenSimulatorViewer: View {
                 ) {
                     isConfirmingShutdown = true
                 }
-                .disabled(model.isShuttingDown || model.selectedDevice?.booted != true
-                    || model.selectedDevice?.platform.isViewableOnPhone != true)
+                .disabled(
+                    model.isShuttingDown || model.selectedDevice?.booted != true
+                        || model.selectedDevice?.platform.isViewableOnPhone != true)
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -385,7 +390,8 @@ struct AidenSimulatorViewer: View {
                 Text(device.booted ? device.version : String(localized: "\(device.version) · Not running"))
             }
         } else {
-            Button {} label: {
+            Button {
+            } label: {
                 Text(device.name)
                 Text(AidenSimulatorViewerCopy.openOnMac)
             }
@@ -492,10 +498,11 @@ private struct AidenSimulatorFrameView: View {
                             )
                         }
                         .onEnded { value in
-                            onTouchEnded(AidenSimulatorTouchMapping.normalizedPoint(
-                                value.location, imageSize: imageSize, rotation: rotation,
-                                container: proxy.size, clamped: true
-                            ))
+                            onTouchEnded(
+                                AidenSimulatorTouchMapping.normalizedPoint(
+                                    value.location, imageSize: imageSize, rotation: rotation,
+                                    container: proxy.size, clamped: true
+                                ))
                         }
                 )
                 // A completed drag already ended its touch, so this only lifts a cancelled one.

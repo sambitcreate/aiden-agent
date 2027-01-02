@@ -38,7 +38,9 @@ enum AidenBotRoutineProposalPresentation: Equatable {
         case .pending:
             self = canRespond ? .offer : .readOnly
         case .accepted:
-            self = .receipt(symbol: "calendar.badge.checkmark", text: AidenBotSessionCopy.proposalAdded(name: card.name, label: card.label))
+            self = .receipt(
+                symbol: "calendar.badge.checkmark",
+                text: AidenBotSessionCopy.proposalAdded(name: card.name, label: card.label))
         case .dismissed:
             self = .receipt(symbol: "calendar", text: AidenBotSessionCopy.proposalNotAdded(name: card.name))
         }
@@ -70,7 +72,7 @@ struct AidenBotRoutineProposalCardView: View {
             .disabled(isBusy)
         case .readOnly:
             readOnlyCard
-        case let .receipt(symbol, text):
+        case .receipt(let symbol, let text):
             AidenInlineActionRow(symbol: symbol, text: "\(text)")
         }
     }

@@ -64,7 +64,10 @@ struct AidenBotMemoryView: View {
                 Section {
                     header
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 0, leading: AidenSettingsTokens.rowHPadding, bottom: 0, trailing: AidenSettingsTokens.rowHPadding))
+                        .listRowInsets(
+                            EdgeInsets(
+                                top: 0, leading: AidenSettingsTokens.rowHPadding, bottom: 0,
+                                trailing: AidenSettingsTokens.rowHPadding))
                 }
                 if memory.readable {
                     group(.user, in: memory)
@@ -96,7 +99,8 @@ struct AidenBotMemoryView: View {
     private var header: some View {
         HStack(spacing: AidenSpacing.s) {
             if let avatar {
-                AidenBotSemanticAvatarView(avatar: avatar, name: model.botName, size: min(spriteSize, 44), isDecorative: true)
+                AidenBotSemanticAvatarView(
+                    avatar: avatar, name: model.botName, size: min(spriteSize, 44), isDecorative: true)
             }
             Text(verbatim: model.botName)
                 .aidenType(.rowValue)
@@ -143,12 +147,14 @@ struct AidenBotMemoryView: View {
         let group = memory.group(target)
         return Section {
             if group.entries.isEmpty {
-                Text(target == .user
-                     ? AidenBotMemoryCopy.aboutYouEmpty(botName: model.botName)
-                     : AidenBotMemoryCopy.notesEmpty(botName: model.botName))
-                    .aidenType(.rowValue)
-                    .foregroundStyle(palette.secondary)
-                    .listRowBackground(AidenSettingsTokens.cardFill(palette))
+                Text(
+                    target == .user
+                        ? AidenBotMemoryCopy.aboutYouEmpty(botName: model.botName)
+                        : AidenBotMemoryCopy.notesEmpty(botName: model.botName)
+                )
+                .aidenType(.rowValue)
+                .foregroundStyle(palette.secondary)
+                .listRowBackground(AidenSettingsTokens.cardFill(palette))
             }
             ForEach(group.entries) { entry in
                 row(entry, target: target)
@@ -277,7 +283,10 @@ private struct AidenBotMemoryEditSheet: View {
                     .scrollContentBackground(.hidden)
                     .padding(AidenSpacing.m)
                     .frame(minHeight: 160, alignment: .top)
-                    .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+                    .background(
+                        AidenSettingsTokens.cardFill(palette),
+                        in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
+                    )
                     .accessibilityLabel(AidenBotMemoryCopy.groupTitle(target, botName: model.botName))
                 Text("\(count) / \(AidenBotMemoryWire.maxEntryLength)")
                     .font(.caption.monospacedDigit())

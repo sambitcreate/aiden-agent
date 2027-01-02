@@ -34,9 +34,10 @@ enum AidenMarkdownBlockSplitter {
             let isBlank = line.allSatisfy { $0 == 0x20 || $0 == 0x09 }
 
             if openFence == nil,
-               previousLineWasBlank,
-               lineStart > chunkStart,
-               startsIndependentBlock(line) {
+                previousLineWasBlank,
+                lineStart > chunkStart,
+                startsIndependentBlock(line)
+            {
                 settled.append(text[chunkStart..<lineStart])
                 chunkStart = lineStart
             }
@@ -68,18 +69,21 @@ enum AidenMarkdownBlockSplitter {
         return true
     }
 
-    private static let blankLineSpanningHTMLTags: [[UInt8]] = ["pre", "script", "style", "textarea"].map { Array($0.utf8) }
+    private static let blankLineSpanningHTMLTags: [[UInt8]] = ["pre", "script", "style", "textarea"].map {
+        Array($0.utf8)
+    }
 
     /// True when the text contains `<!`, `<?`, or one of the raw HTML tag
     /// openers, matching the tag name ASCII case-insensitively as CommonMark
     /// does. Scans bytes in place instead of lowercasing the whole reply.
     private static func containsBlankLineSpanningHTML(_ utf8: String.UTF8View) -> Bool {
         var searchStart = utf8.startIndex
-        while let open = utf8[searchStart...].firstIndex(of: 0x3C /* < */) {
+        while let open = utf8[searchStart...].firstIndex(of: 0x3C) {  // "<"
             let next = utf8.index(after: open)
             guard next < utf8.endIndex else { return false }
             let marker = utf8[next]
-            if marker == 0x21 /* ! */ || marker == 0x3F /* ? */ { return true }
+            if marker == 0x21 || marker == 0x3F { return true }  // "!" or "?"
+
             for tag in blankLineSpanningHTMLTags where hasASCIICaseInsensitivePrefix(utf8[next...], tag) {
                 return true
             }
@@ -107,10 +111,10 @@ enum AidenMarkdownBlockSplitter {
             indent += 1
             index = line.index(after: index)
         }
-        guard indent <= 3, index < line.endIndex, line[index] == 0x5B /* [ */ else { return false }
-        guard let close = line[index...].firstIndex(of: 0x5D /* ] */) else { return false }
+        guard indent <= 3, index < line.endIndex, line[index] == 0x5B else { return false }  // "["
+        guard let close = line[index...].firstIndex(of: 0x5D) else { return false }  // "]"
         let afterClose = line.index(after: close)
-        return afterClose < line.endIndex && line[afterClose] == 0x3A /* : */
+        return afterClose < line.endIndex && line[afterClose] == 0x3A  // ":"
     }
 
     /// True when a complete line, following a blank line, cannot belong to any
@@ -126,7 +130,7 @@ enum AidenMarkdownBlockSplitter {
         func isMarkerTerminator(_ byte: UInt8?) -> Bool {
             byte == nil || byte == 0x20 || byte == 0x09 || byte == 0x0D
         }
-        if first == 0x2D || first == 0x2A || first == 0x2B { // - * +
+        if first == 0x2D || first == 0x2A || first == 0x2B {  // - * +
             return isMarkerTerminator(bytes.next())
         }
         guard (0x30...0x39).contains(first) else { return false }
@@ -137,7 +141,7 @@ enum AidenMarkdownBlockSplitter {
                 if digits > 9 { return false }
                 continue
             }
-            guard byte == 0x2E || byte == 0x29 else { return false } // . )
+            guard byte == 0x2E || byte == 0x29 else { return false }  // . )
             return isMarkerTerminator(bytes.next())
         }
         return false
@@ -175,7 +179,7 @@ enum AidenMarkdownBlockSplitter {
             }
             guard index < line.endIndex else { return nil }
             let marker = line[index]
-            guard marker == 0x60 || marker == 0x7E else { return nil } // ` ~
+            guard marker == 0x60 || marker == 0x7E else { return nil }  // ` ~
             var length = 0
             while index < line.endIndex, line[index] == marker {
                 length += 1
@@ -246,13 +250,15 @@ final class AidenMarkdownContentCache {
         let split = AidenMarkdownBlockSplitter.split(markdown)
         guard !split.settled.isEmpty else {
             let text = streaming ? AidenStreamingMarkdownTail.displayText(markdown) : markdown
-            return [AidenMarkdownChunk(
-                index: 0,
-                text: text,
-                content: streaming ? parse(text) : cachedContent(for: text),
-                leadingGap: 0,
-                openCode: streaming ? AidenStreamingMarkdownTail.openCodeBlock(in: text) : nil
-            )]
+            return [
+                AidenMarkdownChunk(
+                    index: 0,
+                    text: text,
+                    content: streaming ? parse(text) : cachedContent(for: text),
+                    leadingGap: 0,
+                    openCode: streaming ? AidenStreamingMarkdownTail.openCodeBlock(in: text) : nil
+                )
+            ]
         }
         var pieces = split.settled.map { (text: String($0), sealed: true) }
         if !split.tail.isEmpty {
@@ -262,17 +268,20 @@ final class AidenMarkdownContentCache {
         var chunks: [AidenMarkdownChunk] = []
         chunks.reserveCapacity(pieces.count)
         for (index, piece) in pieces.enumerated() {
-            let gap = index == 0
+            let gap =
+                index == 0
                 ? 0
                 : AidenMarkdownChunkSpacing.gap(after: pieces[index - 1].text, before: piece.text)
-            chunks.append(AidenMarkdownChunk(
-                index: index,
-                text: piece.text,
-                content: piece.sealed || !streaming ? cachedContent(for: piece.text) : parse(piece.text),
-                leadingGap: gap,
-                // Only the open tail is looked at, so sealed chunks cost nothing extra.
-                openCode: streaming && !piece.sealed ? AidenStreamingMarkdownTail.openCodeBlock(in: piece.text) : nil
-            ))
+            chunks.append(
+                AidenMarkdownChunk(
+                    index: index,
+                    text: piece.text,
+                    content: piece.sealed || !streaming ? cachedContent(for: piece.text) : parse(piece.text),
+                    leadingGap: gap,
+                    // Only the open tail is looked at, so sealed chunks cost nothing extra.
+                    openCode: streaming && !piece.sealed
+                        ? AidenStreamingMarkdownTail.openCodeBlock(in: piece.text) : nil
+                ))
         }
         return chunks
     }
@@ -376,7 +385,10 @@ enum AidenMarkdownChunkSpacing {
         // Don't treat a line as a Setext underline if the first line opens a
         // fenced code block (e.g., ```yaml\n--- should not be a heading).
         if lines.count > 1, AidenMarkdownBlockSplitter.Fence(opening: lines[0].utf8) == nil,
-           isSetextUnderline(lines[1]) { return headingTop }
+            isSetextUnderline(lines[1])
+        {
+            return headingTop
+        }
         if first.hasPrefix(">") {
             for line in lines where line.hasPrefix(">") {
                 let quoted = stripQuoteMarkers(line)
@@ -687,7 +699,8 @@ enum AidenStreamingMarkdownTail {
         in open: inout [(marker: Marker, offset: Int)]
     ) {
         if let match = open.lastIndex(where: { $0.marker == marker }),
-           let previous, !previous.isWhitespace {
+            let previous, !previous.isWhitespace
+        {
             open.removeSubrange(match...)
             return
         }
@@ -746,13 +759,15 @@ enum AidenStreamingMarkdownTail {
         let next = quoteContent(text, at: newline + 1)
         deepestQuote = max(deepestQuote, previous.depth)
         let boundary: Bool
-        if next.depth > deepestQuote || isBlank(text, at: previous.start) || isBlank(text, at: next.start) ||
-            startsHeading(text, at: previous.start) ||
-            startsHeading(text, at: next.start) || startsBullet(text, at: next.start) {
+        if next.depth > deepestQuote || isBlank(text, at: previous.start) || isBlank(text, at: next.start)
+            || startsHeading(text, at: previous.start) || startsHeading(text, at: next.start)
+            || startsBullet(text, at: next.start)
+        {
             boundary = true
         } else if let number = orderedListNumber(text, at: next.start) {
-            boundary = number == 1 || startsBullet(text, at: previous.start) ||
-                orderedListNumber(text, at: previous.start) != nil
+            boundary =
+                number == 1 || startsBullet(text, at: previous.start)
+                || orderedListNumber(text, at: previous.start) != nil
         } else {
             boundary = false
         }
@@ -806,7 +821,8 @@ enum AidenStreamingMarkdownTail {
     /// A `-`, `*` or `+` bullet list item.
     private static func startsBullet(_ text: [Character], at start: Int) -> Bool {
         guard let position = contentStart(text, at: start), position < text.count,
-              "-*+".contains(text[position]) else { return false }
+            "-*+".contains(text[position])
+        else { return false }
         return isSpaceOrLineEnd(text, at: position + 1)
     }
 
@@ -816,7 +832,8 @@ enum AidenStreamingMarkdownTail {
         var end = position
         while end < text.count, end - position < 9, text[end].isASCII, text[end].isNumber { end += 1 }
         guard end > position, end < text.count, text[end] == "." || text[end] == ")",
-              isSpaceOrLineEnd(text, at: end + 1) else { return nil }
+            isSpaceOrLineEnd(text, at: end + 1)
+        else { return nil }
         return Int(String(text[position..<end]))
     }
 
@@ -831,9 +848,10 @@ enum AidenStreamingMarkdownTail {
     /// an image).
     private static func openLinkLabel(in text: [Character]) -> (start: Int, text: String)? {
         guard let open = text.lastIndex(of: "["),
-              let close = text[open...].firstIndex(of: "]"),
-              close + 1 < text.count, text[close + 1] == "(",
-              !text[(close + 1)...].contains(")") else { return nil }
+            let close = text[open...].firstIndex(of: "]"),
+            close + 1 < text.count, text[close + 1] == "(",
+            !text[(close + 1)...].contains(")")
+        else { return nil }
         guard !isInsideCodeSpan(text, at: open) else { return nil }
         if open > 0, text[open - 1] == "!" { return (open - 1, "") }
         return (open, String(text[(open + 1)..<close]))

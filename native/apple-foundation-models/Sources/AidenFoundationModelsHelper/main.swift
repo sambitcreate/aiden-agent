@@ -29,10 +29,11 @@ struct AidenFoundationModelsHelper {
         let processURL: URL?
         let cancellationURL: URL?
         if arguments.count == 9,
-           arguments[1] == "--request-file",
-           arguments[3] == "--response-file",
-           arguments[5] == "--process-file",
-           arguments[7] == "--cancellation-file" {
+            arguments[1] == "--request-file",
+            arguments[3] == "--response-file",
+            arguments[5] == "--process-file",
+            arguments[7] == "--cancellation-file"
+        {
             requestURL = URL(fileURLWithPath: arguments[2])
             responseURL = URL(fileURLWithPath: arguments[4])
             processURL = URL(fileURLWithPath: arguments[6])

@@ -62,7 +62,9 @@ struct AidenSettingsMenuRow<Value: Hashable>: View {
             }
         } label: {
             if valueBelowTitle {
-                AidenSettingsRow(icon: icon, title: title, subtitle: "\(label(selection))", accessory: .none) { menuIndicator }
+                AidenSettingsRow(icon: icon, title: title, subtitle: "\(label(selection))", accessory: .none) {
+                    menuIndicator
+                }
             } else {
                 AidenSettingsRow(icon: icon, title: title, accessory: .value("\(label(selection))")) { menuIndicator }
             }

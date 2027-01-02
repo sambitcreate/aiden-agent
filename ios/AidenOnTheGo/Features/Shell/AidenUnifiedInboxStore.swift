@@ -83,7 +83,8 @@ final class AidenUnifiedInboxStore {
     @ObservationIgnored private let timing: Timing
     @ObservationIgnored private let drawJitter: @MainActor () -> Double
     @ObservationIgnored private let now: @MainActor () -> Date
-    @ObservationIgnored private let openHintStream: @MainActor (AidenHostConnection) throws -> AsyncThrowingStream<AidenInboxHintEvent, Error>
+    @ObservationIgnored private let openHintStream:
+        @MainActor (AidenHostConnection) throws -> AsyncThrowingStream<AidenInboxHintEvent, Error>
 
     @ObservationIgnored private var machines: [String: Machine] = [:]
     @ObservationIgnored private var pollers: [String: Poller] = [:]
@@ -115,9 +116,10 @@ final class AidenUnifiedInboxStore {
         drafts: AidenChatDraftStore = .shared,
         jitter: @escaping @MainActor () -> Double = { .random(in: AidenInboxPollPolicy.jitterRange) },
         now: @escaping @MainActor () -> Date = { Date() },
-        hintStream: @escaping @MainActor (AidenHostConnection) throws -> AsyncThrowingStream<AidenInboxHintEvent, Error> = {
-            try $0.client().inboxEvents()
-        }
+        hintStream:
+            @escaping @MainActor (AidenHostConnection) throws -> AsyncThrowingStream<AidenInboxHintEvent, Error> = {
+                try $0.client().inboxEvents()
+            }
     ) {
         self.hosts = hosts
         self.preferences = preferences
@@ -179,8 +181,9 @@ final class AidenUnifiedInboxStore {
         var running: [Task<Void, Never>] = []
         for (instanceId, poller) in pollers {
             guard let connection = hosts.connection(for: instanceId),
-                  connection.connectionState == .connected,
-                  let fetch = fetch(poller, instanceId, connection) else { continue }
+                connection.connectionState == .connected,
+                let fetch = fetch(poller, instanceId, connection)
+            else { continue }
             running.append(fetch)
         }
         for fetch in running { await fetch.value }
@@ -269,7 +272,10 @@ final class AidenUnifiedInboxStore {
     func botSections() -> [AidenMachineSection<AidenMachineBotRow>] {
         AidenMachineSection.grouped(
             roster.tabMachines.map { label in
-                (instanceId: label.instanceId, rows: snapshots[label.instanceId].map(AidenMachineBotRow.rows(of:)) ?? [])
+                (
+                    instanceId: label.instanceId,
+                    rows: snapshots[label.instanceId].map(AidenMachineBotRow.rows(of:)) ?? []
+                )
             },
             filter: filter
         )
@@ -344,7 +350,8 @@ final class AidenUnifiedInboxStore {
     @discardableResult
     func delete(_ id: AidenHostObjectID) async -> AidenInboxDeletion {
         guard let (model, connection) = owner(of: id), let context = try? connection.homeContext(),
-              let index = model.chats.firstIndex(where: { $0.id == id.objectId }) else { return .abandoned }
+            let index = model.chats.firstIndex(where: { $0.id == id.objectId })
+        else { return .abandoned }
         let connectBefore = connection.connectionGeneration
         let row = model.chats[index]
         machines.values.forEach { $0.model.inboxNotice = nil }
@@ -370,7 +377,8 @@ final class AidenUnifiedInboxStore {
             guard connection.holdsHomeContext(context) else { return .abandoned }
             model.restoreChat(row, at: index)
             guard !aidenIsCancellation(error) else { return .abandoned }
-            model.inboxNotice = AidenInboxNotice(message: String(localized: "Couldn’t delete that chat. It’s back where it was."))
+            model.inboxNotice = AidenInboxNotice(
+                message: String(localized: "Couldn’t delete that chat. It’s back where it was."))
             // The answer may be what was lost, with the chat gone after all.
             _ = await model.pollChats(host: connection, walkingPages: false, now: now())
             return .failed
@@ -381,9 +389,10 @@ final class AidenUnifiedInboxStore {
     /// offers none rather than writing unconditionally.
     func undo(_ notice: AidenInboxMachineNotice) async {
         guard let model = homeModel(for: notice.instanceId),
-              let connection = hosts.connection(for: notice.instanceId),
-              let undo = notice.notice.undo, let chatID = notice.notice.chatID,
-              let revision = notice.notice.revision else { return }
+            let connection = hosts.connection(for: notice.instanceId),
+            let undo = notice.notice.undo, let chatID = notice.notice.chatID,
+            let revision = notice.notice.revision
+        else { return }
         model.inboxNotice = nil
         await model.setTriage(undo, chatID: chatID, host: connection, now: now(), undoRevision: revision)
     }
@@ -397,8 +406,9 @@ final class AidenUnifiedInboxStore {
     /// a device that machine no longer knows, or the store no longer reads.
     private func owner(of id: AidenHostObjectID) -> (AidenHomeModel, AidenHostConnection)? {
         guard let machine = machines[id.instanceId], machine.lease.deviceId == id.deviceId,
-              let connection = hosts.connection(for: id.instanceId),
-              connection.installation.deviceId == id.deviceId else { return nil }
+            let connection = hosts.connection(for: id.instanceId),
+            connection.installation.deviceId == id.deviceId
+        else { return nil }
         return (machine.model, connection)
     }
 
@@ -419,9 +429,10 @@ final class AidenUnifiedInboxStore {
     /// on without waiting for the next poll. Joins a read already out.
     func refreshMachine(of id: AidenHostObjectID) {
         guard isRunning,
-              let poller = pollers[id.instanceId],
-              let connection = hosts.connection(for: id.instanceId),
-              connection.connectionState == .connected else { return }
+            let poller = pollers[id.instanceId],
+            let connection = hosts.connection(for: id.instanceId),
+            connection.connectionState == .connected
+        else { return }
         _ = fetch(poller, id.instanceId, connection)
     }
 
@@ -436,7 +447,8 @@ final class AidenUnifiedInboxStore {
     func loadMoreChats() async {
         let reads = listedMachines.compactMap { instanceId -> Task<Void, Never>? in
             guard let model = homeModel(for: instanceId), model.nextChatCursor != nil,
-                  let connection = hosts.connection(for: instanceId) else { return nil }
+                let connection = hosts.connection(for: instanceId)
+            else { return nil }
             return Task { await model.loadMoreChats(host: connection) }
         }
         for read in reads { await read.value }
@@ -492,7 +504,8 @@ final class AidenUnifiedInboxStore {
                 installation: connection.installation,
                 machine: machine,
                 chats: machine?.model.chats ?? [],
-                workspaceNames: isBlocked ? [:] : workspaces.isEmpty ? machine?.savedWorkspaceNames ?? [:] : Self.names(of: workspaces),
+                workspaceNames: isBlocked
+                    ? [:] : workspaces.isEmpty ? machine?.savedWorkspaceNames ?? [:] : Self.names(of: workspaces),
                 isConnected: connection.connectionState == .connected,
                 connectionGeneration: connection.connectionGeneration,
                 hasInboxEvents: connection.installation.hasNegotiatedAccess(to: .inboxEvents),
@@ -654,7 +667,8 @@ final class AidenUnifiedInboxStore {
         let more = AidenInboxMoreChats.make(listed)
         if more != moreChats { moreChats = more }
 
-        let newest = shown
+        let newest =
+            shown
             .compactMap { reading in
                 reading.notice.map { AidenInboxMachineNotice(instanceId: reading.connection.instanceId, notice: $0) }
             }
@@ -769,8 +783,9 @@ final class AidenUnifiedInboxStore {
         markDue: Bool = false
     ) {
         guard let poller = pollers[instanceId],
-              poller.runEpoch == runEpoch,
-              poller.hintEpoch == hintEpoch else {
+            poller.runEpoch == runEpoch,
+            poller.hintEpoch == hintEpoch
+        else {
             return
         }
         let changed = poller.isHintStreamLive != live
@@ -790,8 +805,9 @@ final class AidenUnifiedInboxStore {
         hintEpoch: UInt64
     ) {
         guard isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch),
-              let poller = pollers[instanceId],
-              domains.contains(where: { Self.inboxRelevantHintDomains.contains($0) }) else {
+            let poller = pollers[instanceId],
+            domains.contains(where: { Self.inboxRelevantHintDomains.contains($0) })
+        else {
             return
         }
         if domains.contains(.workspaces) {
@@ -817,10 +833,11 @@ final class AidenUnifiedInboxStore {
             var failures = 0
             while !Task.isCancelled {
                 guard let self,
-                      self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch),
-                      let connection = self.hosts.connection(for: instanceId),
-                      connection.connectionState == .connected,
-                      connection.installation.hasNegotiatedAccess(to: .inboxEvents) else {
+                    self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch),
+                    let connection = self.hosts.connection(for: instanceId),
+                    connection.connectionState == .connected,
+                    connection.installation.hasNegotiatedAccess(to: .inboxEvents)
+                else {
                     return
                 }
                 let connectBefore = connection.connectionGeneration
@@ -841,7 +858,9 @@ final class AidenUnifiedInboxStore {
                 var receivedReady = false
                 do {
                     for try await event in stream {
-                        guard self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch) else { return }
+                        guard self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch) else {
+                            return
+                        }
                         switch event {
                         case .ready:
                             receivedReady = true
@@ -866,7 +885,8 @@ final class AidenUnifiedInboxStore {
                 } catch {
                     self.setHintStreamLive(false, for: instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
                     guard !Task.isCancelled,
-                          self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch) else {
+                        self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
+                    else {
                         return
                     }
                     if let clientError = error as? AidenRemoteClientError {
@@ -875,10 +895,12 @@ final class AidenUnifiedInboxStore {
                             return
                         }
                         if case .server(let statusCode, _) = clientError,
-                           statusCode == 403 || statusCode == 404 {
+                            statusCode == 403 || statusCode == 404
+                        {
                             if let poller = self.pollers[instanceId],
-                               poller.runEpoch == runEpoch,
-                               poller.hintEpoch == hintEpoch {
+                                poller.runEpoch == runEpoch,
+                                poller.hintEpoch == hintEpoch
+                            {
                                 poller.hintStreamRefused = true
                                 self.hintLoops.removeValue(forKey: instanceId)
                             }
@@ -891,7 +913,8 @@ final class AidenUnifiedInboxStore {
                 }
                 self.setHintStreamLive(false, for: instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
                 guard !Task.isCancelled,
-                      self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch) else {
+                    self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
+                else {
                     return
                 }
                 failures = receivedReady ? max(failures, 1) : failures + 1
@@ -923,10 +946,12 @@ final class AidenUnifiedInboxStore {
     /// role changing moves the next poll without ever putting it off.
     private func step(_ instanceId: String, epoch: UInt64) async -> Task<Void, Never>? {
         guard isRunning, !Task.isCancelled,
-              let poller = pollers[instanceId], poller.runEpoch == epoch else { return nil }
+            let poller = pollers[instanceId], poller.runEpoch == epoch
+        else { return nil }
         if wait(for: poller, instanceId) <= .zero { await tick(poller, instanceId) }
         guard isRunning, !Task.isCancelled,
-              pollers[instanceId] === poller, poller.runEpoch == epoch else { return nil }
+            pollers[instanceId] === poller, poller.runEpoch == epoch
+        else { return nil }
         let wait = wait(for: poller, instanceId)
         let timing = timing
         let nap = Task { _ = try? await timing.sleep(wait) }
@@ -987,11 +1012,11 @@ final class AidenUnifiedInboxStore {
         let task = Task { [weak self] in
             // A poll that fails has only the saved rows to leave on screen.
             await machine.savedRows?.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let self else { return }
             // The Bots are read alongside the chats, so a slow list holds up neither.
-            async let botsRead = self?.learnBots(of: machine, over: connection)
+            async let botsRead = self.learnBots(of: machine, over: connection)
             var result = await machine.model.pollChats(host: connection, walkingPages: walkingPages, now: startedAt)
-            if case .loaded = result, let self {
+            if case .loaded = result {
                 let forceWorkspaceRefresh: Bool
                 if self.pollers[instanceId] === poller, poller.runEpoch == epoch, poller.workspacesHinted {
                     poller.workspacesHinted = false
@@ -1005,14 +1030,15 @@ final class AidenUnifiedInboxStore {
                     force: forceWorkspaceRefresh
                 )
                 if forceWorkspaceRefresh, !workspaceOutcome.clearedHint,
-                   self.pollers[instanceId] === poller, poller.runEpoch == epoch {
+                    self.pollers[instanceId] === poller, poller.runEpoch == epoch
+                {
                     poller.workspacesHinted = true
                 }
                 result = workspaceOutcome.result
             }
             let bots = await botsRead
-            if case .loaded = result, let bots { result = bots }
-            await self?.finish(
+            if case .loaded = result { result = bots }
+            await self.finish(
                 result,
                 walkingPages: walkingPages,
                 connectBefore: connectBefore,
@@ -1117,7 +1143,8 @@ final class AidenUnifiedInboxStore {
     ) async {
         let instanceId = connection.instanceId
         guard isRunning, !Task.isCancelled,
-              pollers[instanceId] === poller, poller.runEpoch == epoch else { return }
+            pollers[instanceId] === poller, poller.runEpoch == epoch
+        else { return }
         fetches[instanceId] = nil
         switch result {
         case .loaded:
@@ -1133,7 +1160,8 @@ final class AidenUnifiedInboxStore {
             break
         case .failed(let error):
             if await connection.handlePollError(error, sinceConnect: connectBefore),
-               pollers[instanceId] === poller, poller.runEpoch == epoch {
+                pollers[instanceId] === poller, poller.runEpoch == epoch
+            {
                 poller.failures += 1
             }
         }
@@ -1284,9 +1312,9 @@ private struct MachineReading {
     }
 }
 
-private extension AidenInboxMoreChats {
+extension AidenInboxMoreChats {
     /// A machine that isn't connected can't be read, so it has no page to offer.
-    static func make(_ machines: [MachineReading]) -> Self {
+    fileprivate static func make(_ machines: [MachineReading]) -> Self {
         let reachable = machines.filter(\.isConnected)
         if reachable.contains(where: { $0.pagination == .loading }) { return .loading }
         for machine in reachable {

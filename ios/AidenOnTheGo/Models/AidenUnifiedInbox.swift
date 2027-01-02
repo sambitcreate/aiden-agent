@@ -140,7 +140,8 @@ struct AidenUnifiedInbox: Equatable {
 
         for snapshot in snapshots {
             guard !snapshot.isBlocked, !hiddenMachines.contains(snapshot.instanceId) else { continue }
-            guard seenHosts.insert(HostKey(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId)).inserted else { continue }
+            guard seenHosts.insert(HostKey(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId)).inserted
+            else { continue }
             let listed: Bool
             switch filter {
             case .all: listed = true
@@ -180,8 +181,12 @@ struct AidenUnifiedInbox: Equatable {
                     entry(row.summary, placement: row.placement, isPinned: isPinned)
                 }
             }
-            func entry(_ summary: AidenChatSummary, placement: AidenInboxPlacement, isPinned: Bool = false, isDone: Bool = false) -> Entry? {
-                let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: summary.id)
+            func entry(
+                _ summary: AidenChatSummary, placement: AidenInboxPlacement, isPinned: Bool = false,
+                isDone: Bool = false
+            ) -> Entry? {
+                let id = AidenHostObjectID(
+                    instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: summary.id)
                 if isDone {
                     guard seenDone.insert(id).inserted else { return nil }
                 } else {
@@ -214,7 +219,10 @@ struct AidenUnifiedInbox: Equatable {
             // Earlier for All, and that mustn't empty the Done segment.
             done += snapshot.chats.compactMap { summary in
                 guard let doneAt = Self.doneAt(summary, now: now),
-                      !searching || Self.matches(summary, workspaceName: snapshot.workspaceNames[summary.workspaceId], searchText) else { return nil }
+                    !searching
+                        || Self.matches(
+                            summary, workspaceName: snapshot.workspaceNames[summary.workspaceId], searchText)
+                else { return nil }
                 return entry(summary, placement: .hidden(doneAt), isDone: true)
             }
             if snapshot.isOnline {
@@ -230,10 +238,14 @@ struct AidenUnifiedInbox: Equatable {
             // so an offline machine's running Bots are left out.
             func botEntries(_ bots: [AidenBotSummary]) -> [Entry] {
                 bots.compactMap { bot in
-                    if searching, !bot.name.localizedCaseInsensitiveContains(searchText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    if searching,
+                        !bot.name.localizedCaseInsensitiveContains(
+                            searchText.trimmingCharacters(in: .whitespacesAndNewlines))
+                    {
                         return nil
                     }
-                    let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: bot.id)
+                    let id = AidenHostObjectID(
+                        instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: bot.id)
                     guard seenRows.insert(id).inserted else { return nil }
                     return Entry(
                         row: AidenUnifiedInboxRow(
@@ -251,7 +263,9 @@ struct AidenUnifiedInbox: Equatable {
             }
             needsYou += botEntries(botsNeedingYou)
             if snapshot.isOnline {
-                running += botEntries(Self.unique(snapshot.bots.filter { AidenBotAttention.isRunning($0) && !AidenBotAttention.needsYou($0) }))
+                running += botEntries(
+                    Self.unique(
+                        snapshot.bots.filter { AidenBotAttention.isRunning($0) && !AidenBotAttention.needsYou($0) }))
             }
         }
 
@@ -273,7 +287,9 @@ struct AidenUnifiedInbox: Equatable {
         if searching || showAllEarlier {
             inbox.earlier = earlierRows
         } else {
-            let capped = AidenInboxProjection.capEarlier(earlierRows, limit: AidenInbox.earlierLimit) { $0.id == openChat }
+            let capped = AidenInboxProjection.capEarlier(earlierRows, limit: AidenInbox.earlierLimit) {
+                $0.id == openChat
+            }
             inbox.earlier = capped.rows
             inbox.earlierOverflow = capped.overflow
         }
@@ -284,7 +300,8 @@ struct AidenUnifiedInbox: Equatable {
     /// newer has arrived since. Nil for any other chat.
     static func doneAt(_ summary: AidenChatSummary, now: Date) -> Date? {
         guard summary.displayRowState == .idle, let doneAt = summary.inbox.doneAt,
-              AidenInbox.triageHold(AidenInbox.Signals(summary: summary, isOpen: false), now: now).done else { return nil }
+            AidenInbox.triageHold(AidenInbox.Signals(summary: summary, isOpen: false), now: now).done
+        else { return nil }
         return doneAt
     }
 
@@ -418,7 +435,9 @@ struct AidenMachineWorkspaceRow: Identifiable, Equatable {
         AidenNoWorkspace.choices(workspaces)
             .filter { isArchived($0.id) == archived }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            .map { Self(id: AidenHostObjectID(instanceId: instanceId, deviceId: deviceId, objectId: $0.id), workspace: $0) }
+            .map {
+                Self(id: AidenHostObjectID(instanceId: instanceId, deviceId: deviceId, objectId: $0.id), workspace: $0)
+            }
     }
 }
 
@@ -431,6 +450,10 @@ struct AidenMachineBotRow: Identifiable, Equatable {
     static func rows(of snapshot: AidenHostInboxSnapshot) -> [Self] {
         snapshot.bots
             .sorted { $0.updatedAt > $1.updatedAt }
-            .map { Self(id: AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: $0.id), bot: $0) }
+            .map {
+                Self(
+                    id: AidenHostObjectID(
+                        instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: $0.id), bot: $0)
+            }
     }
 }

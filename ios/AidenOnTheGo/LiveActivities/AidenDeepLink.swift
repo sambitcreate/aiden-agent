@@ -63,16 +63,18 @@ enum AidenDeepLink {
 
     static func request(from url: URL) -> AidenNavigationRequest? {
         guard url.scheme?.lowercased() == scheme.lowercased(),
-              url.user == nil, url.password == nil, url.port == nil,
-              url.fragment == nil else { return nil }
+            url.user == nil, url.password == nil, url.port == nil,
+            url.fragment == nil
+        else { return nil }
         if url.host?.lowercased() == "bot" {
             return botChatRequest(from: url)
         }
         guard url.path.isEmpty else { return nil }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard Set(items.map(\.name)).count == items.count,
-              items.allSatisfy({ $0.value != nil }),
-              items.allSatisfy({ $0.name == "instance" || $0.name == "workspace" || $0.name == "chat" }) else {
+            items.allSatisfy({ $0.value != nil }),
+            items.allSatisfy({ $0.name == "instance" || $0.name == "workspace" || $0.name == "chat" })
+        else {
             return nil
         }
         func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
@@ -112,7 +114,8 @@ enum AidenDeepLink {
         guard safeID(botID) else { return nil }
         let items = components.queryItems ?? []
         guard items.count <= 1,
-              items.allSatisfy({ $0.name == "instance" && $0.value.map(safeID) == true }) else {
+            items.allSatisfy({ $0.name == "instance" && $0.value.map(safeID) == true })
+        else {
             return nil
         }
         return AidenNavigationRequest(

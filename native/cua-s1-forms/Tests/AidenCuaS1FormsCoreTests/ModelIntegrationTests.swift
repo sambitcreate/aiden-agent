@@ -24,7 +24,8 @@ final class ModelIntegrationTests: XCTestCase {
     private func goldenRows() throws -> [GoldenRow] {
         // Golden rows: upstream demo.jsonl subset (dataset revision
         // 8273f34778b99ac2e12d9f6e7d57dad99ae20845).
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "demo-golden", withExtension: "jsonl", subdirectory: "Fixtures"))
+        let url = try XCTUnwrap(
+            Bundle.module.url(forResource: "demo-golden", withExtension: "jsonl", subdirectory: "Fixtures"))
         var rows: [GoldenRow] = []
         for line in try String(contentsOf: url).split(separator: "\n") {
             rows.append(try JSONDecoder().decode(GoldenRow.self, from: Data(line.utf8)))
@@ -53,11 +54,11 @@ final class ModelIntegrationTests: XCTestCase {
         _ = path  // path must exist; invalid extension is what we test next.
         let invalid = URL(fileURLWithPath: path).deletingPathExtension()
             .appendingPathExtension("txt")
-        await XCTAssertAsyncThrowsError(try await CuaS1FormsScorer.load(from: invalid))
+        await assertAsyncThrowsError(try await CuaS1FormsScorer.load(from: invalid))
     }
 }
 
-func XCTAssertAsyncThrowsError<T>(
+func assertAsyncThrowsError<T>(
     _ expression: @autoclosure () async throws -> T,
     _ message: String = "",
     file: StaticString = #filePath,

@@ -35,13 +35,15 @@ enum AidenSpendingCopy {
         case .nearing:
             return Notice(
                 title: "\(who) has used \(usd(spending.spentUsd)) of its \(usd(spending.allowedUsd)) limit\(period).",
-                body: isBot ? "\(who) stops when it reaches the limit." : "Replies stop when the chat reaches its limit.",
+                body: isBot
+                    ? "\(who) stops when it reaches the limit." : "Replies stop when the chat reaches its limit.",
                 allowMore: allowMore
             )
         case .reached:
             return Notice(
                 title: "\(who) reached its \(usd(spending.allowedUsd)) spending limit\(period).",
-                body: "It has spent \(usd(spending.spentUsd)). \(allowMore) to keep going, or change the limit on your computer.",
+                body:
+                    "It has spent \(usd(spending.spentUsd)). \(allowMore) to keep going, or change the limit on your computer.",
                 allowMore: allowMore
             )
         }
@@ -91,7 +93,8 @@ final class AidenSpendingNoticeModel {
             let status = try await transport.allowMoreSpending(owner: owner, revision: current.revision)
             if self.owner == owner { spending = status.spending }
         } catch AidenRemoteClientError.server(let statusCode, let body)
-            where statusCode == 409 || body.code == AidenRemoteErrorCode(rawValue: "revision_conflict") {
+            where statusCode == 409 || body.code == AidenRemoteErrorCode(rawValue: "revision_conflict")
+        {
             await refresh(owner: owner, transport: transport)
         } catch {
             errorMessage = error.localizedDescription

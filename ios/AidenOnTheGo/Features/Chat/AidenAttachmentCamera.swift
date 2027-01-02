@@ -60,9 +60,10 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
 
     func start() {
         let token = UUID()
-        publish(status: AidenAttachmentCameraPermissionPolicy.status(
-            for: AVCaptureDevice.authorizationStatus(for: .video)
-        ))
+        publish(
+            status: AidenAttachmentCameraPermissionPolicy.status(
+                for: AVCaptureDevice.authorizationStatus(for: .video)
+            ))
         sessionQueue.async { [weak self] in self?.activeToken = token }
 
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -132,7 +133,8 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
             settings.photoQualityPrioritization = .balanced
 
             if let connection = self.photoOutput.connection(with: .video),
-               connection.isVideoRotationAngleSupported(self.captureRotationAngle) {
+                connection.isVideoRotationAngleSupported(self.captureRotationAngle)
+            {
                 connection.videoRotationAngle = self.captureRotationAngle
             }
             self.captureGenerationsBySettingsID[settings.uniqueID] = captureGeneration
@@ -145,7 +147,8 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
         status = .configuring
         sessionQueue.async { [weak self] in
             guard let self, let token = self.activeToken else { return }
-            let nextPosition: AVCaptureDevice.Position = self.videoInput?.device.position == .front
+            let nextPosition: AVCaptureDevice.Position =
+                self.videoInput?.device.position == .front
                 ? .back
                 : .front
             guard let device = Self.camera(position: nextPosition) else {
@@ -258,7 +261,7 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
                         self.publish(status: .failed("Camera became unavailable."), ifActive: token)
                     }
                 }
-            }
+            },
         ]
     }
 
@@ -322,7 +325,7 @@ extension AidenAttachmentCameraController: AVCapturePhotoCaptureDelegate {
         let settingsID = photo.resolvedSettings.uniqueID
         sessionQueue.async { [weak self] in
             guard let self,
-                  let generation = self.captureGenerationsBySettingsID.removeValue(forKey: settingsID)
+                let generation = self.captureGenerationsBySettingsID.removeValue(forKey: settingsID)
             else { return }
             self.completeCapture(result, generation: generation)
         }

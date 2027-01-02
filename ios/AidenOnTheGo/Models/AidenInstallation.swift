@@ -82,7 +82,8 @@ struct AidenInstallation: Codable, Identifiable, Equatable, Sendable {
             AidenRemotePairing.PairingTrust.self,
             forKey: .pairingTrust
         )
-        credentialScope = try values.decodeIfPresent(String.self, forKey: .credentialScope)
+        credentialScope =
+            try values.decodeIfPresent(String.self, forKey: .credentialScope)
             ?? instanceId
         let hasExplicitDeviceCapabilities = values.contains(.deviceCapabilities)
         if hasExplicitDeviceCapabilities {
@@ -177,7 +178,8 @@ struct AidenInstallation: Codable, Identifiable, Equatable, Sendable {
         in values: KeyedDecodingContainer<CodingKeys>
     ) throws {
         guard !value.isEmpty,
-              value.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength else {
+            value.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: key,
                 in: values,
@@ -192,7 +194,8 @@ struct AidenInstallation: Codable, Identifiable, Equatable, Sendable {
         in values: KeyedDecodingContainer<CodingKeys>
     ) throws {
         guard Set(capabilities).count == capabilities.count,
-              !capabilities.contains(.botWrite) || capabilities.contains(.botRead) else {
+            !capabilities.contains(.botWrite) || capabilities.contains(.botRead)
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: key,
                 in: values,
@@ -338,11 +341,12 @@ final class AidenInstallationStore {
         guard let index = installations.firstIndex(where: { $0.id == server.instanceId }) else { return }
         let known = Set(AidenRemoteCapability.phoneNegotiable)
         guard Set(capabilities).count == capabilities.count,
-              Set(capabilities).isSubset(of: known),
-              let supported = server.serverCapabilities,
-              Set(capabilities).isSubset(of: Set(supported)),
-              Set(capabilities).isSubset(of: Set(server.capabilities)),
-              !capabilities.contains(.botWrite) || capabilities.contains(.botRead) else {
+            Set(capabilities).isSubset(of: known),
+            let supported = server.serverCapabilities,
+            Set(capabilities).isSubset(of: Set(supported)),
+            Set(capabilities).isSubset(of: Set(server.capabilities)),
+            !capabilities.contains(.botWrite) || capabilities.contains(.botRead)
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         let negotiable = AidenRemoteCapability.negotiable
@@ -410,8 +414,9 @@ final class AidenInstallationStore {
 
     private static func loadSnapshot(from keychain: any KeychainStoring) -> Snapshot {
         guard let value = try? keychain.load(.remoteInstallations),
-              let data = value.data(using: .utf8),
-              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) else {
+            let data = value.data(using: .utf8),
+            let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data)
+        else {
             return Snapshot(installations: [], activeInstallationId: nil)
         }
 

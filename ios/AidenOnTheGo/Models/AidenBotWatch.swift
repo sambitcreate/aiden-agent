@@ -5,30 +5,37 @@ enum AidenBotWatchWire {
     static let intervals = [15, 30, 60]
 
     static func text(_ value: String, _ field: String, limit: Int, empty: Bool = false) throws {
-        guard (empty || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty), value.utf16.count <= limit else {
+        guard empty || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value.utf16.count <= limit else {
             throw AidenBotContractError.invalidField(field)
         }
     }
 
-    static func requiredString<Key: CodingKey>(_ values: KeyedDecodingContainer<Key>, forKey key: Key, maxLength: Int) throws -> String {
+    static func requiredString<Key: CodingKey>(_ values: KeyedDecodingContainer<Key>, forKey key: Key, maxLength: Int)
+        throws -> String
+    {
         let value = try values.decode(String.self, forKey: key)
         try text(value, key.stringValue, limit: maxLength)
         return value
     }
 
-    static func optionalString<Key: CodingKey>(_ values: KeyedDecodingContainer<Key>, forKey key: Key, maxLength: Int) throws -> String? {
+    static func optionalString<Key: CodingKey>(_ values: KeyedDecodingContainer<Key>, forKey key: Key, maxLength: Int)
+        throws -> String?
+    {
         guard values.contains(key) else { return nil }
         return try requiredString(values, forKey: key, maxLength: maxLength)
     }
 
     static func uuid(_ value: String) throws {
-        guard value.utf8.count == 36, UUID(uuidString: value) != nil else { throw AidenBotContractError.invalidField("watch identity") }
+        guard value.utf8.count == 36, UUID(uuidString: value) != nil else {
+            throw AidenBotContractError.invalidField("watch identity")
+        }
     }
 
     static func revision(_ value: String, removed: Bool = false) throws {
         let number = removed && value.hasPrefix("deleted:") ? String(value.dropFirst(8)) : value
         guard !number.isEmpty, number.count <= 32, number.first != "0",
-              number.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            number.utf8.allSatisfy({ (48...57).contains($0) })
+        else {
             throw AidenBotContractError.invalidField("revision")
         }
     }
@@ -41,7 +48,8 @@ enum AidenBotWatchWire {
 }
 
 enum AidenBotWatchTemplateID: String, Codable, CaseIterable, Sendable {
-    case mailMessages = "mail_messages", calendarUpcoming = "calendar_upcoming"
+    case mailMessages = "mail_messages"
+    case calendarUpcoming = "calendar_upcoming"
 }
 
 enum AidenBotWatchCondition: Codable, Equatable, Sendable {
@@ -49,15 +57,18 @@ enum AidenBotWatchCondition: Codable, Equatable, Sendable {
     case calendar(lookAheadMinutes: Int, timezone: String)
 
     var kind: String {
-        switch self { case .email: "email"; case .calendar: "calendar" }
+        switch self {
+        case .email: "email"
+        case .calendar: "calendar"
+        }
     }
 
     func validate() throws {
         switch self {
-        case let .email(sender, subject, _):
+        case .email(let sender, let subject, _):
             if let sender { try AidenBotWatchWire.text(sender, "sender", limit: 200) }
             if let subject { try AidenBotWatchWire.text(subject, "subject", limit: 200) }
-        case let .calendar(minutes, timezone):
+        case .calendar(let minutes, let timezone):
             guard (15...1440).contains(minutes), TimeZone(identifier: timezone) != nil else {
                 throw AidenBotContractError.invalidField("calendar condition")
             }
@@ -69,12 +80,14 @@ enum AidenBotWatchCondition: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .kind) {
         case "email":
-            self = .email(sender: try c.decodeIfPresent(String.self, forKey: .sender),
-                          subject: try c.decodeIfPresent(String.self, forKey: .subject),
-                          unreadOnly: try c.decode(Bool.self, forKey: .unreadOnly))
+            self = .email(
+                sender: try c.decodeIfPresent(String.self, forKey: .sender),
+                subject: try c.decodeIfPresent(String.self, forKey: .subject),
+                unreadOnly: try c.decode(Bool.self, forKey: .unreadOnly))
         case "calendar":
-            self = .calendar(lookAheadMinutes: try c.decode(Int.self, forKey: .lookAheadMinutes),
-                             timezone: try c.decode(String.self, forKey: .timezone))
+            self = .calendar(
+                lookAheadMinutes: try c.decode(Int.self, forKey: .lookAheadMinutes),
+                timezone: try c.decode(String.self, forKey: .timezone))
         default: throw AidenBotContractError.invalidField("condition.kind")
         }
         try validate()
@@ -85,11 +98,11 @@ enum AidenBotWatchCondition: Codable, Equatable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(kind, forKey: .kind)
         switch self {
-        case let .email(sender, subject, unread):
+        case .email(let sender, let subject, let unread):
             try c.encodeIfPresent(sender, forKey: .sender)
             try c.encodeIfPresent(subject, forKey: .subject)
             try c.encode(unread, forKey: .unreadOnly)
-        case let .calendar(minutes, timezone):
+        case .calendar(let minutes, let timezone):
             try c.encode(minutes, forKey: .lookAheadMinutes)
             try c.encode(timezone, forKey: .timezone)
         }
@@ -120,11 +133,14 @@ struct AidenBotWatchTemplate: Decodable, Equatable, Identifiable, Sendable {
         try AidenBotWatchWire.text(description, "description", limit: 500)
         if let unavailableReason { try AidenBotWatchWire.text(unavailableReason, "unavailableReason", limit: 500) }
         guard kind == (id == .mailMessages ? "email" : "calendar"), !intervals.isEmpty,
-              intervals.count <= 3, Set(intervals).count == intervals.count,
-              intervals.allSatisfy(AidenBotWatchWire.intervals.contains),
-              available || unavailableReason != nil else { throw AidenBotContractError.invalidField("template") }
+            intervals.count <= 3, Set(intervals).count == intervals.count,
+            intervals.allSatisfy(AidenBotWatchWire.intervals.contains),
+            available || unavailableReason != nil
+        else { throw AidenBotContractError.invalidField("template") }
     }
-    private enum CodingKeys: String, CodingKey { case id, title, description, kind, available, unavailableReason, intervals }
+    private enum CodingKeys: String, CodingKey {
+        case id, title, description, kind, available, unavailableReason, intervals
+    }
 }
 
 struct AidenBotWatchSource: Codable, Equatable, Sendable {
@@ -164,7 +180,9 @@ struct AidenBotWatchSourceChoice: Decodable, Equatable, Identifiable, Sendable {
         guard available || unavailableReason != nil else { throw AidenBotContractError.invalidField("source") }
     }
     var label: String { "\(providerLabel) · \(accountLabel) · \(resourceLabel)" }
-    private enum CodingKeys: String, CodingKey { case id, templateId, providerLabel, accountLabel, resourceLabel, available, unavailableReason }
+    private enum CodingKeys: String, CodingKey {
+        case id, templateId, providerLabel, accountLabel, resourceLabel, available, unavailableReason
+    }
 }
 
 enum AidenBotWatchState: String, Codable, Sendable {
@@ -211,7 +229,8 @@ struct AidenBotWatch: Codable, Equatable, Identifiable, Sendable {
         condition = try c.decode(AidenBotWatchCondition.self, forKey: .condition)
         everyMinutes = try c.decode(Int.self, forKey: .everyMinutes)
         guard AidenBotWatchWire.intervals.contains(everyMinutes),
-              condition.kind == (templateId == .mailMessages ? "email" : "calendar") else {
+            condition.kind == (templateId == .mailMessages ? "email" : "calendar")
+        else {
             throw AidenBotContractError.invalidField("watch configuration")
         }
         source = try c.decode(AidenBotWatchSource.self, forKey: .source)
@@ -241,8 +260,9 @@ struct AidenBotWatchList: Decodable, Equatable, Sendable {
         templates = try c.decode([AidenBotWatchTemplate].self, forKey: .templates)
         watches = try c.decode([AidenBotWatch].self, forKey: .watches)
         guard templates.count <= 2, watches.count <= 16,
-              Set(templates.map(\.id)).count == templates.count,
-              Set(watches.map(\.id)).count == watches.count else { throw AidenBotContractError.invalidField("watches") }
+            Set(templates.map(\.id)).count == templates.count,
+            Set(watches.map(\.id)).count == watches.count
+        else { throw AidenBotContractError.invalidField("watches") }
     }
     private enum CodingKeys: String, CodingKey { case supported, unavailableReason, templates, watches }
 }
@@ -255,7 +275,8 @@ struct AidenBotWatchSources: Decodable, Equatable, Sendable {
         choices = try c.decode([AidenBotWatchSourceChoice].self, forKey: .choices)
         unavailableReasons = try c.decode([String].self, forKey: .unavailableReasons)
         guard choices.count <= 500, Set(choices.map(\.id)).count == choices.count,
-              unavailableReasons.count <= 16 else { throw AidenBotContractError.invalidField("sources") }
+            unavailableReasons.count <= 16
+        else { throw AidenBotContractError.invalidField("sources") }
         for reason in unavailableReasons { try AidenBotWatchWire.text(reason, "unavailableReason", limit: 200) }
     }
     private enum CodingKeys: String, CodingKey { case choices, unavailableReasons }
@@ -276,7 +297,8 @@ struct AidenBotWatchSaveRequest: Codable, Equatable, Sendable {
         try AidenBotWatchWire.text(prompt, "prompt", limit: 32_768)
         try condition.validate()
         guard AidenBotWatchWire.intervals.contains(everyMinutes), !isCreate || sourceChoiceId != nil,
-              isCreate == (expectedRevision == nil) else { throw AidenBotContractError.invalidField("watch save") }
+            isCreate == (expectedRevision == nil)
+        else { throw AidenBotContractError.invalidField("watch save") }
         if let sourceChoiceId { try AidenBotWatchWire.uuid(sourceChoiceId) }
         if let expectedRevision { try AidenBotWatchWire.revision(expectedRevision) }
     }
@@ -294,12 +316,12 @@ enum AidenBotWatchTestRequest: Encodable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .saved(id, revision):
+        case .saved(let id, let revision):
             try AidenBotWatchWire.uuid(id)
             try AidenBotWatchWire.revision(revision)
             try c.encode(id, forKey: .id)
             try c.encode(revision, forKey: .expectedRevision)
-        case let .draft(source, condition):
+        case .draft(let source, let condition):
             try AidenBotWatchWire.uuid(source)
             try c.encode(source, forKey: .sourceChoiceId)
             try c.encode(condition, forKey: .condition)
@@ -324,7 +346,8 @@ struct AidenBotWatchTestResult: Decodable, Equatable, Sendable {
         changeCount = try c.decode(Int.self, forKey: .changeCount)
         preview = try c.decode([String].self, forKey: .preview)
         guard (0...AidenRemoteProtocol.maxSafeInteger).contains(itemCount),
-              (0...AidenRemoteProtocol.maxSafeInteger).contains(changeCount), preview.count <= 8 else {
+            (0...AidenRemoteProtocol.maxSafeInteger).contains(changeCount), preview.count <= 8
+        else {
             throw AidenBotContractError.invalidField("test result")
         }
         for label in preview { try AidenBotWatchWire.text(label, "preview", limit: 500) }

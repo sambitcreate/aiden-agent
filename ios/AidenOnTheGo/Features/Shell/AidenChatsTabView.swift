@@ -56,7 +56,9 @@ struct AidenChatsTabView: View {
             }
             ForEach(entries) { entry in
                 let isSelected = selection?.screen == entry.route
-                Button { open(entry) } label: {
+                Button {
+                    open(entry)
+                } label: {
                     AidenChatListRowView(
                         title: entry.title,
                         isOnline: entry.isOnline,
@@ -81,7 +83,9 @@ struct AidenChatsTabView: View {
         .refreshable {
             if let onRefresh { await onRefresh() } else { await store.refreshAll() }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+        } action: { height in
             if height > 0 { viewportHeight = height }
         }
         .navigationTitle("Chats")
@@ -89,9 +93,10 @@ struct AidenChatsTabView: View {
 
     private var emptyStateTopPadding: CGFloat {
         guard !dynamicTypeSize.isAccessibilitySize,
-              verticalSizeClass != .compact,
-              horizontalSizeClass != .regular,
-              viewportHeight > 0 else {
+            verticalSizeClass != .compact,
+            horizontalSizeClass != .regular,
+            viewportHeight > 0
+        else {
             return AidenSpacing.xl
         }
         return min(max(AidenSpacing.xl, viewportHeight * 0.16), 132)

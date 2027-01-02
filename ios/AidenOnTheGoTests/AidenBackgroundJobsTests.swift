@@ -32,11 +32,19 @@ final class AidenBackgroundJobsTests: XCTestCase {
     func testTheWordsMatchTheMac() {
         let now = start.addingTimeInterval(125)
         XCTAssertEqual(AidenBackgroundJobCopy.status(job("job_00000001"), now: now), "Running for 2m")
-        XCTAssertEqual(AidenBackgroundJobCopy.status(job("job_00000001"), now: start.addingTimeInterval(3_900)), "Running for 1h 5m")
-        XCTAssertEqual(AidenBackgroundJobCopy.status(job("job_00000001", state: .failed, exitCode: 1), now: now), "Failed with code 1")
-        XCTAssertEqual(AidenBackgroundJobCopy.status(job("job_00000001", state: .exited, exitCode: 0), now: now), "Finished")
-        XCTAssertEqual(AidenBackgroundJobCopy.status(job("job_00000001", state: .exited, fromCommand: true), now: now), "Ended")
-        XCTAssertEqual(AidenBackgroundJobCopy.status(job("job_00000001", state: .stopped, endReason: "person"), now: now), "Stopped")
+        XCTAssertEqual(
+            AidenBackgroundJobCopy.status(job("job_00000001"), now: start.addingTimeInterval(3_900)),
+            "Running for 1h 5m")
+        XCTAssertEqual(
+            AidenBackgroundJobCopy.status(job("job_00000001", state: .failed, exitCode: 1), now: now),
+            "Failed with code 1")
+        XCTAssertEqual(
+            AidenBackgroundJobCopy.status(job("job_00000001", state: .exited, exitCode: 0), now: now), "Finished")
+        XCTAssertEqual(
+            AidenBackgroundJobCopy.status(job("job_00000001", state: .exited, fromCommand: true), now: now), "Ended")
+        XCTAssertEqual(
+            AidenBackgroundJobCopy.status(job("job_00000001", state: .stopped, endReason: "person"), now: now),
+            "Stopped")
         XCTAssertEqual(
             AidenBackgroundJobCopy.status(job("job_00000001", state: .stopped, endReason: "output-limit"), now: now),
             "Stopped: too much output"
@@ -62,7 +70,8 @@ final class AidenBackgroundJobsTests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: try XCTUnwrap(section["list"]))
         let list = try AidenRemoteJSONDecoder.decode(AidenBackgroundJobs.self, from: data)
         let now = start
-        let labels = Dictionary(uniqueKeysWithValues: list.jobs.map { ($0.id, AidenBackgroundJobCopy.status($0, now: now)) })
+        let labels = Dictionary(
+            uniqueKeysWithValues: list.jobs.map { ($0.id, AidenBackgroundJobCopy.status($0, now: now)) })
         XCTAssertEqual(labels["job_2c3d4e5f"], "Stopped after the chat went quiet")
         XCTAssertEqual(labels["job_6a7b8c9d"], "Stopped")
 
@@ -71,13 +80,16 @@ final class AidenBackgroundJobsTests: XCTestCase {
         let reencoded = try AidenRemoteJSONDecoder.decode(AidenBackgroundJobs.self, from: encoder.encode(list))
         XCTAssertEqual(reencoded, list)
 
-        let later = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "chat-settled", with: "a-later-reason")
+        let later = String(decoding: data, as: UTF8.self).replacingOccurrences(
+            of: "chat-settled", with: "a-later-reason")
         let fromLaterHost = try AidenRemoteJSONDecoder.decode(AidenBackgroundJobs.self, from: Data(later.utf8))
         XCTAssertEqual(fromLaterHost.jobs.map { AidenBackgroundJobCopy.status($0, now: now) }, ["Stopped", "Stopped"])
     }
 
     func testStopEndsTheJobAndAJobTheMacNoLongerHasRereadsTheList() async {
-        let mac = FakeJobsMac(jobs: [job("job_1a2b3c4d", ports: [5173]), job("job_00000001", state: .failed, exitCode: 1)])
+        let mac = FakeJobsMac(jobs: [
+            job("job_1a2b3c4d", ports: [5173]), job("job_00000001", state: .failed, exitCode: 1),
+        ])
         let model = AidenBackgroundJobsModel()
         await model.refresh(chatId: "chat-1", transport: mac)
         XCTAssertEqual(model.runningCount, 1)
@@ -129,7 +141,9 @@ private actor FakeJobsMac: AidenBackgroundJobTransport {
                 statusCode: 404,
                 body: try AidenRemoteJSONDecoder.decode(
                     AidenRemoteErrorEnvelope.self,
-                    from: Data(#"{"error":{"code":"not_found","message":"This chat has no such background job.","requestId":"request_1","retryable":false}}"#.utf8)
+                    from: Data(
+                        #"{"error":{"code":"not_found","message":"This chat has no such background job.","requestId":"request_1","retryable":false}}"#
+                            .utf8)
                 ).error
             )
         }

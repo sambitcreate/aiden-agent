@@ -7,8 +7,8 @@ import Foundation
 /// screen.
 @MainActor
 final class AidenHostConnectScheduler {
-    static let maxConcurrentConnects = 2
-    static let probeTimeout: TimeInterval = 10
+    nonisolated static let maxConcurrentConnects = 2
+    nonisolated static let probeTimeout: TimeInterval = 10
 
     private let registry: AidenHostRegistry
     private let connectLimit: Int
@@ -76,16 +76,19 @@ final class AidenHostConnectScheduler {
     /// other connect. Nothing happens in the background, or to a machine that
     /// can't connect.
     func connect(instanceId: String) {
-        guard isForeground, let connection = registry.connection(for: instanceId), canConnect(connection) else { return }
+        guard isForeground, let connection = registry.connection(for: instanceId), canConnect(connection) else {
+            return
+        }
         enqueue([connection])
     }
 
     private func pathChanged() {
         guard isForeground else { return }
-        enqueue(registry.ordered.filter { connection in
-            guard case .offline = connection.connectionState else { return false }
-            return canConnect(connection)
-        })
+        enqueue(
+            registry.ordered.filter { connection in
+                guard case .offline = connection.connectionState else { return false }
+                return canConnect(connection)
+            })
     }
 
     /// A Wi-Fi ↔ cellular or VPN interface switch may have orphaned sockets on
@@ -94,14 +97,15 @@ final class AidenHostConnectScheduler {
     /// without flapping UI state.
     private func interfaceSwitched() {
         guard isForeground else { return }
-        enqueue(registry.ordered.filter { connection in
-            switch connection.connectionState {
-            case .offline, .connected:
-                return canConnect(connection)
-            case .connecting, .needsPairing:
-                return false
-            }
-        })
+        enqueue(
+            registry.ordered.filter { connection in
+                switch connection.connectionState {
+                case .offline, .connected:
+                    return canConnect(connection)
+                case .connecting, .needsPairing:
+                    return false
+                }
+            })
     }
 
     private func needsConnect(_ connection: AidenHostConnection) -> Bool {

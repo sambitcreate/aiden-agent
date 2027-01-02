@@ -24,14 +24,17 @@ final class AidenLiveVoiceContractTests: XCTestCase {
         XCTAssertEqual(try fixture("contractRevision") as? Int, 77)
         XCTAssertEqual(try fixture("liveVoice", "capability") as? String, AidenRemoteCapability.liveVoice.rawValue)
 
-        let status = try AidenRemoteJSONDecoder.decode(AidenLiveVoiceStatus.self, from: data(fixture("liveVoice", "status")))
+        let status = try AidenRemoteJSONDecoder.decode(
+            AidenLiveVoiceStatus.self, from: data(fixture("liveVoice", "status")))
         XCTAssertEqual(status, .available(camera: true, maxDurationSeconds: 900))
-        let unavailable = try AidenRemoteJSONDecoder.decode(AidenLiveVoiceStatus.self, from: data(fixture("liveVoice", "statusUnavailable")))
+        let unavailable = try AidenRemoteJSONDecoder.decode(
+            AidenLiveVoiceStatus.self, from: data(fixture("liveVoice", "statusUnavailable")))
         guard case .unavailable(let reason, let message) = unavailable else { return XCTFail("expected unavailable") }
         XCTAssertEqual(reason, .googleOAuthUnsupported)
         XCTAssertTrue(message.contains("Google API key"))
 
-        let session = try AidenRemoteJSONDecoder.decode(AidenLiveVoiceSession.self, from: data(fixture("liveVoice", "start")))
+        let session = try AidenRemoteJSONDecoder.decode(
+            AidenLiveVoiceSession.self, from: data(fixture("liveVoice", "start")))
         XCTAssertEqual(session.sessionId, "live_fixture_session_000001")
         // 40 ms of 16 kHz mono 16-bit audio is 1,280 bytes; a post holds ten.
         XCTAssertEqual(session.chunkBytes, 1_280)
@@ -45,57 +48,78 @@ final class AidenLiveVoiceContractTests: XCTestCase {
         XCTAssertTrue(events.contains(.interrupted))
         XCTAssertTrue(events.contains(.turnComplete))
         XCTAssertTrue(events.contains(.audio(Data(count: 8))), "the fixture's audio is eight bytes of silence")
-        XCTAssertTrue(events.contains(.caption(line: 1, role: .user, text: "What's on my calendar today?", isFinal: true)))
-        XCTAssertTrue(events.contains(.caption(line: 2, role: .model, text: "You have two meetings this afternoon.", isFinal: true)))
+        XCTAssertTrue(
+            events.contains(.caption(line: 1, role: .user, text: "What's on my calendar today?", isFinal: true)))
+        XCTAssertTrue(
+            events.contains(
+                .caption(line: 2, role: .model, text: "You have two meetings this afternoon.", isFinal: true)))
     }
 
     func testAStatusOrSessionOutsideTheContractIsRefused() throws {
-        XCTAssertThrowsError(try decode(AidenLiveVoiceStatus.self, #"{"available":true,"camera":true,"maxDurationSeconds":900,"model":"x"}"#))
-        XCTAssertThrowsError(try decode(AidenLiveVoiceStatus.self, #"{"available":true,"camera":true,"maxDurationSeconds":0}"#))
-        XCTAssertThrowsError(try decode(AidenLiveVoiceStatus.self, #"{"available":false,"reason":"rate_limited","message":"no"}"#))
+        XCTAssertThrowsError(
+            try decode(
+                AidenLiveVoiceStatus.self, #"{"available":true,"camera":true,"maxDurationSeconds":900,"model":"x"}"#))
+        XCTAssertThrowsError(
+            try decode(AidenLiveVoiceStatus.self, #"{"available":true,"camera":true,"maxDurationSeconds":0}"#))
+        XCTAssertThrowsError(
+            try decode(AidenLiveVoiceStatus.self, #"{"available":false,"reason":"rate_limited","message":"no"}"#))
 
         var start = try XCTUnwrap(try fixture("liveVoice", "start") as? [String: Any])
         func refusesStart(_ edit: (inout [String: Any]) -> Void, _ why: String) throws {
             var changed = start
             edit(&changed)
-            XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenLiveVoiceSession.self, from: data(changed)), why)
+            XCTAssertThrowsError(
+                try AidenRemoteJSONDecoder.decode(AidenLiveVoiceSession.self, from: data(changed)), why)
         }
         try refusesStart({ $0["sessionId"] = "chat_000000000000000001" }, "not a Live session id")
         try refusesStart({ $0["voice"] = "any" }, "the phone never picks or learns a voice")
-        try refusesStart({ value in
-            var input = value["input"] as! [String: Any]
-            input["sampleRate"] = 48_000
-            value["input"] = input
-        }, "another input rate")
-        try refusesStart({ value in
-            var input = value["input"] as! [String: Any]
-            input["maxBytesPerPost"] = 12_000
-            value["input"] = input
-        }, "a post limit that splits a chunk")
-        try refusesStart({ value in
-            var output = value["output"] as! [String: Any]
-            output["encoding"] = "opus"
-            value["output"] = output
-        }, "another output encoding")
+        try refusesStart(
+            { value in
+                var input = value["input"] as! [String: Any]
+                input["sampleRate"] = 48_000
+                value["input"] = input
+            }, "another input rate")
+        try refusesStart(
+            { value in
+                var input = value["input"] as! [String: Any]
+                input["maxBytesPerPost"] = 12_000
+                value["input"] = input
+            }, "a post limit that splits a chunk")
+        try refusesStart(
+            { value in
+                var output = value["output"] as! [String: Any]
+                output["encoding"] = "opus"
+                value["output"] = output
+            }, "another output encoding")
         start["camera"] = false
         XCTAssertFalse(try AidenRemoteJSONDecoder.decode(AidenLiveVoiceSession.self, from: data(start)).camera)
     }
 
     func testEventsOutsideTheContractAreRefused() throws {
         XCTAssertThrowsError(try decode(AidenLiveVoiceEvent.self, #"{"type":"audio","data":"not base64!"}"#))
-        XCTAssertThrowsError(try decode(AidenLiveVoiceEvent.self, #"{"type":"caption","line":0,"role":"user","text":"hi","final":true}"#))
-        XCTAssertThrowsError(try decode(AidenLiveVoiceEvent.self, #"{"type":"caption","line":1,"role":"system","text":"hi","final":true}"#))
+        XCTAssertThrowsError(
+            try decode(AidenLiveVoiceEvent.self, #"{"type":"caption","line":0,"role":"user","text":"hi","final":true}"#)
+        )
+        XCTAssertThrowsError(
+            try decode(
+                AidenLiveVoiceEvent.self, #"{"type":"caption","line":1,"role":"system","text":"hi","final":true}"#))
         let long = String(repeating: "a", count: AidenLiveVoiceWire.maxCaptionCharacters + 1)
-        XCTAssertThrowsError(try decode(AidenLiveVoiceEvent.self, #"{"type":"caption","line":1,"role":"user","text":"\#(long)","final":true}"#))
+        XCTAssertThrowsError(
+            try decode(
+                AidenLiveVoiceEvent.self, #"{"type":"caption","line":1,"role":"user","text":"\#(long)","final":true}"#))
         XCTAssertThrowsError(try decode(AidenLiveVoiceEvent.self, #"{"type":"ended","reason":"crashed"}"#))
         XCTAssertThrowsError(try decode(AidenLiveVoiceEvent.self, #"{"type":"ready","extra":1}"#))
         XCTAssertThrowsError(try decode(AidenLiveVoiceEvent.self, #"{"type":"tool_call"}"#))
 
         XCTAssertEqual(
-            try decode(AidenLiveVoiceEvent.self, #"{"type":"ended","reason":"failed","message":"The Live call could not start."}"#),
+            try decode(
+                AidenLiveVoiceEvent.self,
+                #"{"type":"ended","reason":"failed","message":"The Live call could not start."}"#),
             .ended(reason: .failed, message: "The Live call could not start.")
         )
-        XCTAssertEqual(try decode(AidenLiveVoiceEvent.self, #"{"type":"ended","reason":"idle"}"#), .ended(reason: .idle, message: nil))
+        XCTAssertEqual(
+            try decode(AidenLiveVoiceEvent.self, #"{"type":"ended","reason":"idle"}"#),
+            .ended(reason: .idle, message: nil))
     }
 
     func testTheEventStreamParsesNamedFramesAndRefusesAMismatchedName() throws {
@@ -103,7 +127,8 @@ final class AidenLiveVoiceContractTests: XCTestCase {
         XCTAssertNil(try parser.consume(line: ": keep-alive"))
         XCTAssertNil(try parser.consume(line: ""), "a comment alone is no event")
         XCTAssertNil(try parser.consume(line: "event: caption"))
-        XCTAssertNil(try parser.consume(line: #"data: {"type":"caption","line":3,"role":"model","text":"Sure.","final":false}"#))
+        XCTAssertNil(
+            try parser.consume(line: #"data: {"type":"caption","line":3,"role":"model","text":"Sure.","final":false}"#))
         XCTAssertEqual(try parser.consume(line: ""), .caption(line: 3, role: .model, text: "Sure.", isFinal: false))
 
         XCTAssertNil(try parser.consume(line: #"data: {"type":"turn_complete"}"#))

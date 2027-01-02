@@ -6,7 +6,8 @@ import XCTest
 /// at once and comes back if the machine doesn't take it.
 @MainActor
 final class AidenPendingPromptLoaderTests: XCTestCase {
-    private let full = AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: true, canWriteSchedules: true, canRespondToQuestions: true)
+    private let full = AidenPendingPromptAccess(
+        canObserve: true, canRespondToApprovals: true, canWriteSchedules: true, canRespondToQuestions: true)
 
     /// A machine whose run streams and answers the test drives by hand.
     @MainActor
@@ -15,7 +16,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         var supportsPromptSnapshot = false
         private(set) var snapshotRequests: [AidenHostObjectID] = []
         private var queuedSnapshots: [Result<AidenCurrentRunPendingPrompt, Error>] = []
-        private(set) var streams: [AidenHostObjectID: [AsyncThrowingStream<AidenRemoteRunEvent, Error>.Continuation]] = [:]
+        private(set) var streams: [AidenHostObjectID: [AsyncThrowingStream<AidenRemoteRunEvent, Error>.Continuation]] =
+            [:]
         private(set) var terminated: [AidenHostObjectID] = []
         private(set) var approvals: [(AidenHostObjectID, AidenPendingPromptChoice)] = []
         private(set) var replies: [(AidenHostObjectID, AidenPendingQuestionReply)] = []
@@ -59,7 +61,9 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             queuedSnapshots.append(result)
         }
 
-        func recordApproval(_ id: AidenHostObjectID, _ choice: AidenPendingPromptChoice) { approvals.append((id, choice)) }
+        func recordApproval(_ id: AidenHostObjectID, _ choice: AidenPendingPromptChoice) {
+            approvals.append((id, choice))
+        }
         func recordReply(_ id: AidenHostObjectID, _ reply: AidenPendingQuestionReply) { replies.append((id, reply)) }
 
         var source: AidenPendingPromptSource {
@@ -93,7 +97,9 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         AidenHostObjectID(instanceId: "mac-a", deviceId: "phone", objectId: chat)
     }
 
-    private func approvalEvent(_ approvalId: String = "approval-1", runId: String = "run-1") throws -> AidenRemoteRunEvent {
+    private func approvalEvent(_ approvalId: String = "approval-1", runId: String = "run-1") throws
+        -> AidenRemoteRunEvent
+    {
         try AidenPendingPromptTests.event(
             runId: runId,
             type: "approval_required",
@@ -102,25 +108,30 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
     }
 
     private func questionEvent() throws -> AidenRemoteRunEvent {
-        try AidenPendingPromptTests.event(type: "question_required", payload: AidenDemoInboxPrompts.questionPayload(promptId: "prompt-1"))
+        try AidenPendingPromptTests.event(
+            type: "question_required", payload: AidenDemoInboxPrompts.questionPayload(promptId: "prompt-1"))
     }
 
     private func approvalResolvedEvent(_ approvalId: String) throws -> AidenRemoteRunEvent {
-        try AidenPendingPromptTests.event(type: "approval_resolved", payload: ["approvalId": approvalId, "decision": "allow"])
+        try AidenPendingPromptTests.event(
+            type: "approval_resolved", payload: ["approvalId": approvalId, "decision": "allow"])
     }
 
     private func questionResolvedEvent() throws -> AidenRemoteRunEvent {
-        try AidenPendingPromptTests.event(type: "question_resolved", payload: ["promptId": "prompt-1", "outcome": "answered"])
+        try AidenPendingPromptTests.event(
+            type: "question_resolved", payload: ["promptId": "prompt-1", "outcome": "answered"])
     }
 
     private func endedEvent() throws -> AidenRemoteRunEvent {
-        try AidenPendingPromptTests.event(type: "run.ended", payload: ["runId": "run-1", "chatId": "chat-1", "state": "done"])
+        try AidenPendingPromptTests.event(
+            type: "run.ended", payload: ["runId": "run-1", "chatId": "chat-1", "state": "done"])
     }
 
     private func serverError(_ status: Int, code: String, details: String = "") throws -> AidenRemoteClientError {
         let body = try AidenRemoteJSONDecoder.decode(
             AidenRemoteErrorEnvelope.Body.self,
-            from: Data(#"{"code":"\#(code)","message":"Refused.","requestId":"req-1","retryable":false\#(details)}"#.utf8)
+            from: Data(
+                #"{"code":"\#(code)","message":"Refused.","requestId":"req-1","retryable":false\#(details)}"#.utf8)
         )
         return .server(statusCode: status, body: body)
     }
@@ -139,7 +150,9 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         }
     }
 
-    private func loadedApproval(_ loader: AidenPendingPromptLoader, _ row: AidenHostObjectID) throws -> AidenPendingApprovalPrompt {
+    private func loadedApproval(_ loader: AidenPendingPromptLoader, _ row: AidenHostObjectID) throws
+        -> AidenPendingApprovalPrompt
+    {
         guard case .loaded(.approval(let prompt)) = loader.entry(for: row) else {
             throw AidenPendingPromptTests.WrongEvent()
         }
@@ -202,7 +215,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
     func testARunWhoseOnlyPromptWasAlreadyAnsweredKeepsThePlainRow() async throws {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
-        let approval = id("approval"), question = id("question")
+        let approval = id("approval")
+        let question = id("question")
         loader.appear(approval, key: "v1")
         loader.appear(question, key: "v1")
         machine.send(try approvalEvent(), to: approval)
@@ -220,7 +234,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
     func testARunThatEndsOrSaysNothingInTimeFallsBackToThePlainRow() async throws {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source, readTimeout: .milliseconds(80))
-        let ended = id("ended"), quiet = id("quiet")
+        let ended = id("ended")
+        let quiet = id("quiet")
         loader.appear(ended, key: "v1")
         loader.appear(quiet, key: "v1")
         machine.send(try endedEvent(), to: ended)
@@ -293,7 +308,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
     func testRowsThatLeaveTheListTakeTheirCardsWithThem() async throws {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source)
-        let kept = id("kept"), gone = id("gone")
+        let kept = id("kept")
+        let gone = id("gone")
         loader.appear(kept, key: "v1")
         loader.appear(gone, key: "v1")
         loader.retain([kept])
@@ -327,16 +343,20 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(20))
         XCTAssertEqual(machine.approvals.count, 1)
 
-        XCTAssertEqual(loader.answeredIDs, [row], "The row still counted as needing the person while its answer was out")
+        XCTAssertEqual(
+            loader.answeredIDs, [row], "The row still counted as needing the person while its answer was out")
         XCTAssertEqual(loader.answeredVersions, [row: "v1"], "The answer lost the row version it was for")
         machine.settleAnswer()
-        await eventually("the answer to land") { loader.entry(for: row) == .answered("Always allowed in this workspace") }
+        await eventually("the answer to land") {
+            loader.entry(for: row) == .answered("Always allowed in this workspace")
+        }
         XCTAssertNil(loader.failures[row])
         XCTAssertEqual(loader.answeredIDs, [row])
         XCTAssertEqual(machine.refreshed, [row], "The row's machine wasn't read again once the answer landed")
         await eventually("the Live Activity update") { !machine.settlements.isEmpty }
-        XCTAssertEqual(machine.settlements, [.approval(approvalID: "approval-1", decision: .allow)],
-                       "The Live Activity kept asking after the card answered")
+        XCTAssertEqual(
+            machine.settlements, [.approval(approvalID: "approval-1", decision: .allow)],
+            "The Live Activity kept asking after the card answered")
     }
 
     func testAnAnswerCountsForTheVersionItsPromptWasReadForAndANewPromptReplacesIt() async throws {
@@ -401,7 +421,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
 
         loader.answer(row, choice: try XCTUnwrap(try loadedApproval(loader, row).choices.last))
         await eventually("the answer to go out") { machine.answersOut == 1 }
-        machine.settleAnswer(with: try serverError(409, code: "approval_resolved", details: #","details":{"decision":"deny"}"#))
+        machine.settleAnswer(
+            with: try serverError(409, code: "approval_resolved", details: #","details":{"decision":"deny"}"#))
 
         await eventually("the loser notice") {
             if case .answered = loader.entry(for: row) { return true }
@@ -410,8 +431,9 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         XCTAssertNotEqual(loader.entry(for: row), .answered("Allowed once"), "It claimed this phone's answer won")
         XCTAssertNil(loader.failures[row])
         await eventually("the Live Activity update") { !machine.settlements.isEmpty }
-        XCTAssertEqual(machine.settlements, [.approval(approvalID: "approval-1", decision: .deny)],
-                       "The Live Activity didn't show the winning answer")
+        XCTAssertEqual(
+            machine.settlements, [.approval(approvalID: "approval-1", decision: .deny)],
+            "The Live Activity didn't show the winning answer")
     }
 
     func testAQuickReplySendsThatOptionAndShowsItAsTheAnswer() async throws {
@@ -442,7 +464,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source)
         let row = id("chat-1")
-        let forged = AidenPendingPromptChoice(label: "Always", decision: .allow, scope: .always, answered: "x", detail: nil)
+        let forged = AidenPendingPromptChoice(
+            label: "Always", decision: .allow, scope: .always, answered: "x", detail: nil)
         loader.answer(row, choice: forged)
         XCTAssertNil(loader.entry(for: row), "An answer before the prompt was read")
 
@@ -579,18 +602,22 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
 
         let approvalRow = id("chat-approval")
         let questionRow = id("chat-question")
-        machine.queueSnapshot(.success(try decodeSnapshot(
-            chatId: "chat-approval",
-            runId: "run-73",
-            state: "needs_approval",
-            approvals: [AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-73")]
-        )))
-        machine.queueSnapshot(.success(try decodeSnapshot(
-            chatId: "chat-question",
-            runId: "run-74",
-            state: "needs_input",
-            questions: [AidenDemoInboxPrompts.questionPayload(promptId: "prompt-74")]
-        )))
+        machine.queueSnapshot(
+            .success(
+                try decodeSnapshot(
+                    chatId: "chat-approval",
+                    runId: "run-73",
+                    state: "needs_approval",
+                    approvals: [AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-73")]
+                )))
+        machine.queueSnapshot(
+            .success(
+                try decodeSnapshot(
+                    chatId: "chat-question",
+                    runId: "run-74",
+                    state: "needs_input",
+                    questions: [AidenDemoInboxPrompts.questionPayload(promptId: "prompt-74")]
+                )))
 
         loader.appear(approvalRow, key: "v1")
         loader.appear(questionRow, key: "v1")
@@ -620,13 +647,15 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         machine.supportsPromptSnapshot = true
         let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .seconds(10))
         let row = id("chat-idle")
-        machine.queueSnapshot(.success(try decodeSnapshot(
-            chatId: "chat-idle",
-            runId: nil,
-            state: nil,
-            approvals: [],
-            questions: []
-        )))
+        machine.queueSnapshot(
+            .success(
+                try decodeSnapshot(
+                    chatId: "chat-idle",
+                    runId: nil,
+                    state: nil,
+                    approvals: [],
+                    questions: []
+                )))
 
         loader.appear(row, key: "v1")
         await eventually("idle snapshot settles") { loader.entry(for: row) == .unavailable }
@@ -635,19 +664,23 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
 
         // Answer a loaded card, then receive an idle snapshot for v2: card stays answered.
         let answeredRow = id("chat-answered")
-        machine.queueSnapshot(.success(try decodeSnapshot(
-            chatId: "chat-answered",
-            runId: "run-1",
-            state: "needs_approval",
-            approvals: [AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-1")]
-        )))
-        machine.queueSnapshot(.success(try decodeSnapshot(
-            chatId: "chat-answered",
-            runId: nil,
-            state: nil,
-            approvals: [],
-            questions: []
-        )))
+        machine.queueSnapshot(
+            .success(
+                try decodeSnapshot(
+                    chatId: "chat-answered",
+                    runId: "run-1",
+                    state: "needs_approval",
+                    approvals: [AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-1")]
+                )))
+        machine.queueSnapshot(
+            .success(
+                try decodeSnapshot(
+                    chatId: "chat-answered",
+                    runId: nil,
+                    state: nil,
+                    approvals: [],
+                    questions: []
+                )))
         loader.appear(answeredRow, key: "v1")
         await eventually("approval loaded") { loader.entry(for: answeredRow)?.prompt != nil }
         loader.answer(answeredRow, choice: try XCTUnwrap(try loadedApproval(loader, answeredRow).choices.last))

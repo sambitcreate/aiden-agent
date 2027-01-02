@@ -26,7 +26,8 @@ final class AidenBotProfileUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertTrue(app.buttons["Resume"].firstMatch.exists, "The Mac's answer undid the pause")
         app.buttons["Resume"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 2), "Resume did not turn back into Pause")
+        XCTAssertTrue(
+            app.buttons["Pause"].firstMatch.waitForExistence(timeout: 2), "Resume did not turn back into Pause")
 
         // A routine switches where it is, and stays switched.
         let routine = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "Weekly review")).firstMatch
@@ -50,7 +51,8 @@ final class AidenBotProfileUITests: XCTestCase {
         let chat = app.buttons["Chat"].firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 5), "The profile did not come back")
         chat.tap()
-        XCTAssertTrue(wait(for: "exists == false", on: app.buttons["Chat"].firstMatch, timeout: 3), "Chat left the profile open")
+        XCTAssertTrue(
+            wait(for: "exists == false", on: app.buttons["Chat"].firstMatch, timeout: 3), "Chat left the profile open")
         app.terminate()
     }
 
@@ -117,7 +119,8 @@ final class AidenBotProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Memory"].firstMatch.waitForExistence(timeout: 10))
         // Revision 71: the list said when Scout was last active, and the
         // profile pushed from its chat still says so.
-        let active = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Runs on Studio Mac · active ")).firstMatch
+        let active = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Runs on Studio Mac · active "))
+            .firstMatch
         XCTAssertTrue(active.waitForExistence(timeout: 10), "The header doesn't say when Scout was last active")
         shoot("profile-\(appearance.rawValue)")
         app.swipeUp()
@@ -134,7 +137,8 @@ final class AidenBotProfileUITests: XCTestCase {
     }
 
     private func openScoutsProfile(_ appearance: AidenStateMatrix.Appearance) -> XCUIApplication {
-        let app = AidenStateMatrix.launch(scenario: .full, appearance: appearance, extraArguments: ["-AidenDemoBotPause"])
+        let app = AidenStateMatrix.launch(
+            scenario: .full, appearance: appearance, extraArguments: ["-AidenDemoBotPause"])
         AidenStateMatrix.openArea("Bots", in: app)
         let bot = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Scout")).firstMatch
         XCTAssertTrue(bot.waitForExistence(timeout: 15), "No Bot on the Bots tab")

@@ -20,7 +20,7 @@ func aidenBotSelectionsSemanticallyEqual(
     switch (left, right) {
     case (nil, nil):
         return true
-    case let (left?, right?):
+    case (let left?, let right?):
         return left.providerId == right.providerId
             && left.modelId == right.modelId
             && left.shellEnabled == right.shellEnabled
@@ -56,9 +56,10 @@ struct AidenBotCreateContractFixture: Codable, Equatable, Sendable {
         request = try values.decode(AidenBotCreateRequest.self, forKey: .request)
         response = try values.decode(AidenBotDetail.self, forKey: .response)
         guard response.name == request.name,
-              response.purpose == request.purpose,
-              response.instructions == request.instructions,
-              response.avatar.semantic == request.avatar else {
+            response.purpose == request.purpose,
+            response.instructions == request.instructions,
+            response.avatar.semantic == request.avatar
+        else {
             throw AidenBotContractError.invalidCombination("bot create fixture")
         }
         switch request.access {
@@ -66,9 +67,10 @@ struct AidenBotCreateContractFixture: Codable, Equatable, Sendable {
             guard response.access.accessMode == .full else {
                 throw AidenBotContractError.invalidCombination("bot create access fixture")
             }
-        case let .custom(_, selection, _):
+        case .custom(_, let selection, _):
             guard response.access.accessMode == .custom,
-                  aidenBotSelectionsSemanticallyEqual(response.access.custom, selection) else {
+                aidenBotSelectionsSemanticallyEqual(response.access.custom, selection)
+            else {
                 throw AidenBotContractError.invalidCombination("bot create access fixture")
             }
         }
@@ -84,9 +86,10 @@ struct AidenBotIdentityContractFixture: Codable, Equatable, Sendable {
         request = try values.decode(AidenBotIdentityPatch.self, forKey: .request)
         response = try values.decode(AidenBotDetail.self, forKey: .response)
         guard request.name.map({ $0 == response.name }) ?? true,
-              request.purpose.map({ $0 == response.purpose }) ?? true,
-              request.instructions.map({ $0 == response.instructions }) ?? true,
-              request.avatar.map({ $0 == response.avatar.semantic }) ?? true else {
+            request.purpose.map({ $0 == response.purpose }) ?? true,
+            request.instructions.map({ $0 == response.instructions }) ?? true,
+            request.avatar.map({ $0 == response.avatar.semantic }) ?? true
+        else {
             throw AidenBotContractError.invalidCombination("bot identity fixture")
         }
     }
@@ -101,7 +104,8 @@ struct AidenBotChatCreateContractFixture: Codable, Equatable, Sendable {
         request = try values.decode(AidenBotChatCreateRequest.self, forKey: .request)
         response = try values.decode(AidenBotChatCreateResponse.self, forKey: .response)
         guard request.providerId.map({ $0 == response.chat.providerId }) ?? true,
-              request.modelId.map({ $0 == response.chat.modelId }) ?? true else {
+            request.modelId.map({ $0 == response.chat.modelId }) ?? true
+        else {
             throw AidenBotContractError.invalidCombination("bot chat create fixture")
         }
     }
@@ -120,9 +124,10 @@ struct AidenBotPolicyUpdateContractFixture: Codable, Equatable, Sendable {
             guard response.accessMode == .full else {
                 throw AidenBotContractError.invalidCombination("bot policy fixture")
             }
-        case let .custom(_, selection, _):
+        case .custom(_, let selection, _):
             guard response.accessMode == .custom,
-                  aidenBotSelectionsSemanticallyEqual(response.custom, selection) else {
+                aidenBotSelectionsSemanticallyEqual(response.custom, selection)
+            else {
                 throw AidenBotContractError.invalidCombination("bot policy fixture")
             }
         }
@@ -136,8 +141,11 @@ struct AidenBotAvatarUploadContractFixture: Codable, Equatable, Sendable {
 
 /// A request body paired with the host's response, decoded with the same
 /// strict parsers production uses.
-struct AidenBotRequestResponseFixture<Request: Codable & Equatable & Sendable, Response: Codable & Equatable & Sendable>:
-    Codable, Equatable, Sendable {
+struct AidenBotRequestResponseFixture<
+    Request: Codable & Equatable & Sendable, Response: Codable & Equatable & Sendable
+>:
+    Codable, Equatable, Sendable
+{
     let request: Request
     let response: Response
 
@@ -150,15 +158,21 @@ struct AidenBotRequestResponseFixture<Request: Codable & Equatable & Sendable, R
 }
 
 typealias AidenBotSessionSendFixture = AidenBotRequestResponseFixture<AidenBotMessageRequest, AidenBotMessageReceipt>
-typealias AidenBotSessionActionFixture = AidenBotRequestResponseFixture<AidenBotSessionActionRequest, AidenBotSessionStateView>
-typealias AidenBotQuestionAnswerFixture = AidenBotRequestResponseFixture<AidenQuestionRespondRequest, AidenBotQuestionAnswerReceipt>
+typealias AidenBotSessionActionFixture = AidenBotRequestResponseFixture<
+    AidenBotSessionActionRequest, AidenBotSessionStateView
+>
+typealias AidenBotQuestionAnswerFixture = AidenBotRequestResponseFixture<
+    AidenQuestionRespondRequest, AidenBotQuestionAnswerReceipt
+>
 typealias AidenBotRoutineCreateFixture = AidenBotRequestResponseFixture<AidenBotRoutineCreateRequest, AidenBotRoutine>
 typealias AidenBotRoutineUpdateFixture = AidenBotRequestResponseFixture<AidenBotRoutineUpdateRequest, AidenBotRoutine>
 typealias AidenBotConnectionRequestFixture = AidenBotRequestResponseFixture<
     AidenBotConnectionRequest,
     AidenBotConnectionRequestReceipt
 >
-typealias AidenBotPresetCreateFixture = AidenBotRequestResponseFixture<AidenBotPresetCreateRequest, AidenBotPresetCreateResult>
+typealias AidenBotPresetCreateFixture = AidenBotRequestResponseFixture<
+    AidenBotPresetCreateRequest, AidenBotPresetCreateResult
+>
 typealias AidenBotRoutineProposalRespondFixture = AidenBotRequestResponseFixture<
     AidenBotRoutineProposalRespondRequest,
     AidenBotRoutineProposalRespondResult
@@ -228,9 +242,10 @@ struct AidenBotLegacyNonNegotiatingFixture: Decodable, Equatable {
         server = try values.decode(AidenServer.self, forKey: .server)
         let legacyCapabilities = Set(pairingExchange.capabilities)
         guard legacyCapabilities == Set(server.capabilities),
-              server.serverCapabilities == nil,
-              !legacyCapabilities.contains(.botRead),
-              !legacyCapabilities.contains(.botWrite) else {
+            server.serverCapabilities == nil,
+            !legacyCapabilities.contains(.botRead),
+            !legacyCapabilities.contains(.botWrite)
+        else {
             throw AidenBotContractError.invalidCombination("legacy Bot negotiation fixture")
         }
     }
@@ -523,7 +538,6 @@ struct AidenRemoteContractFixture: Decodable {
     let phoneRunEvents: [AidenRemoteRunEvent]
     let streamRecovery: AidenStreamRecoveryContractFixture?
 
-    // swiftlint:disable:next function_body_length
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         contractRevision = try values.decode(Int.self, forKey: .contractRevision)
@@ -560,14 +574,16 @@ struct AidenRemoteContractFixture: Decodable {
         botSessionSend = try values.decode(AidenBotSessionSendFixture.self, forKey: .botSessionSend)
         botSessionResume = try values.decode(AidenBotSessionActionFixture.self, forKey: .botSessionResume)
         botSessionDismiss = try values.decode(AidenBotSessionActionFixture.self, forKey: .botSessionDismiss)
-        botSessionQuestionAnswer = try values.decode(AidenBotQuestionAnswerFixture.self, forKey: .botSessionQuestionAnswer)
+        botSessionQuestionAnswer = try values.decode(
+            AidenBotQuestionAnswerFixture.self, forKey: .botSessionQuestionAnswer)
         botRoutines = try values.decode(AidenBotRoutineList.self, forKey: .botRoutines)
         botRoutineCreate = try values.decode(AidenBotRoutineCreateFixture.self, forKey: .botRoutineCreate)
         botRoutineUpdate = try values.decode(AidenBotRoutineUpdateFixture.self, forKey: .botRoutineUpdate)
         botConnectionRequest = try values.decode(AidenBotConnectionRequestFixture.self, forKey: .botConnectionRequest)
         botPresets = try values.decode(AidenBotPresetList.self, forKey: .botPresets)
         botPresetCreate = try values.decode(AidenBotPresetCreateFixture.self, forKey: .botPresetCreate)
-        legacyNonNegotiating = try values.decode(AidenBotLegacyNonNegotiatingFixture.self, forKey: .legacyNonNegotiating)
+        legacyNonNegotiating = try values.decode(
+            AidenBotLegacyNonNegotiatingFixture.self, forKey: .legacyNonNegotiating)
         botMemory = try values.decode(AidenBotMemory.self, forKey: .botMemory)
         botMemoryEdit = try values.decode(AidenBotMemoryEditFixture.self, forKey: .botMemoryEdit)
         botRoutineProposalRespond = try values.decode(
@@ -590,10 +606,11 @@ struct AidenRemoteContractFixture: Decodable {
             DeviceCapabilitiesUpdateFixture.self,
             forKey: .deviceCapabilitiesUpdate
         )
-        chatProgressEvents = try values.decodeIfPresent(
-            [AidenRemoteStreamEvent].self,
-            forKey: .chatProgressEvents
-        ) ?? []
+        chatProgressEvents =
+            try values.decodeIfPresent(
+                [AidenRemoteStreamEvent].self,
+                forKey: .chatProgressEvents
+            ) ?? []
         streamStatus = try values.decode(AidenStreamStatus.self, forKey: .streamStatus)
         streamApproval = try values.decode(AidenStreamApprovalSnapshot.self, forKey: .streamApproval)
         streamInput = try values.decodeIfPresent(StreamInputFixture.self, forKey: .streamInput)
@@ -621,18 +638,19 @@ struct AidenRemoteContractFixture: Decodable {
         let pageTimestamps = try values.decode(ConversationPageTimestampProjection.self, forKey: .botConversations)
 
         let botID = botDetail.id
-        let sameRevisionSummaryMatchesDetail = botSummary.revision != botDetail.revision || (
-            botSummary.name == botDetail.name
+        let sameRevisionSummaryMatchesDetail =
+            botSummary.revision != botDetail.revision
+            || (botSummary.name == botDetail.name
                 && botSummary.purpose == botDetail.purpose
                 && botSummary.avatar == botDetail.avatar
                 && botSummary.health == botDetail.health
-                && summaryTimestamps.hasSameLifecycleTimestamps(as: detailTimestamps)
-        )
+                && summaryTimestamps.hasSameLifecycleTimestamps(as: detailTimestamps))
         let listContainsSummaryTimestamps = listTimestamps.bots.contains {
             $0.id == summaryTimestamps.id && $0.revision == summaryTimestamps.revision
                 && $0.hasSameLifecycleTimestamps(as: summaryTimestamps)
         }
-        let samePolicyMatches = botPolicy.botId != botDetail.access.botId
+        let samePolicyMatches =
+            botPolicy.botId != botDetail.access.botId
             || botPolicy.revision != botDetail.access.revision
             || aidenBotAccessViewsSemanticallyEqual(botPolicy, botDetail.access)
         let grantedCapabilities = Set(server.capabilities)
@@ -645,58 +663,60 @@ struct AidenRemoteContractFixture: Decodable {
         let modelAvailable: (String?, String?) -> Bool = { providerId, modelId in
             switch (providerId, modelId) {
             case (nil, nil): true
-            case let (providerId?, modelId?):
+            case (let providerId?, let modelId?):
                 catalog.containsAvailable(providerId: providerId, modelId: modelId)
             default: false
             }
         }
         guard protocolVersion == AidenRemoteProtocol.version,
-              server.protocolVersion == AidenRemoteProtocol.version,
-              server.supportsChatSummaries,
-              !chatSummaries.summaries.isEmpty,
-              server.instanceId == pairingBootstrap.instanceId,
-              pairingExchange.capabilities == server.capabilities,
-              legacyNonNegotiating.pairingExchange.instanceId == pairingBootstrap.instanceId,
-              legacyNonNegotiating.server.instanceId == pairingBootstrap.instanceId,
-              Set(capabilities).isSuperset(of: [.botRead, .botWrite]),
-              grantedCapabilities.isSuperset(of: [.botRead, .botWrite]),
-              supportedCapabilities.isSuperset(of: [.botRead, .botWrite]),
-              grantedCapabilities.isSubset(of: supportedCapabilities),
-              botList.bots.contains(botSummary),
-              listContainsSummaryTimestamps,
-              botSummary.id == botID,
-              sameRevisionSummaryMatchesDetail,
-              botAvatar == botDetail.avatar,
-              botCreate.response.id == botID,
-              botIdentity.response.id == botID,
-              botConversation.botId == botID,
-              botConversations.conversations.contains(botConversation),
-              pageTimestamps.conversations.contains(conversationTimestamps),
-              botConversationQuery.botId.map({ $0 == botID }) ?? true,
-              botChatCreate.response.chat.botId == botID,
-              chat.botId == botID,
-              modelAvailable(chat.providerId, chat.modelId),
-              botPolicy.botId == botID,
-              samePolicyMatches,
-              botPolicyUpdate.response.botId == botID,
-              botCreate.request.access.map({ $0.catalogRevision == botCapabilityCatalog.revision }) ?? true,
-              botPolicyUpdate.request.catalogRevision == botCapabilityCatalog.revision,
-              responseSelections.compactMap({ $0 }).allSatisfy(botCapabilityCatalog.contains),
-              botPolicyUpdate.request.customSelection.map(botCapabilityCatalog.containsAvailable) ?? true,
-              modelAvailable(botChatCreate.request.providerId, botChatCreate.request.modelId),
-              modelAvailable(botChatCreate.response.chat.providerId, botChatCreate.response.chat.modelId),
-              botAvatarUpload.response == botAvatarMetadata,
-              botAvatarMetadata == botDetail.avatar.asset,
-              botSession.botId == botID,
-              botSessionCards.botId == botID,
-              botHandoffs.map({ $0.session.botId == botID && $0.pausedDetail.id == botID }) ?? true,
-              botIssues.map({ $0.session.botId == botID && $0.summary.id == botID && $0.summary.issueCount != nil }) ?? true,
-              botMemory.botId == botID,
-              botMemoryEdit.response.view.botId == botID,
-              botRoutineNotifications.notifications.allSatisfy({ $0.botId == botID }),
-              botRoutines.routines.allSatisfy({ $0.botId == botID }),
-              botPresetCreate.response.bot.name
-                == botPresets.presets.first(where: { $0.id == botPresetCreate.request.presetId })?.name else {
+            server.protocolVersion == AidenRemoteProtocol.version,
+            server.supportsChatSummaries,
+            !chatSummaries.summaries.isEmpty,
+            server.instanceId == pairingBootstrap.instanceId,
+            pairingExchange.capabilities == server.capabilities,
+            legacyNonNegotiating.pairingExchange.instanceId == pairingBootstrap.instanceId,
+            legacyNonNegotiating.server.instanceId == pairingBootstrap.instanceId,
+            Set(capabilities).isSuperset(of: [.botRead, .botWrite]),
+            grantedCapabilities.isSuperset(of: [.botRead, .botWrite]),
+            supportedCapabilities.isSuperset(of: [.botRead, .botWrite]),
+            grantedCapabilities.isSubset(of: supportedCapabilities),
+            botList.bots.contains(botSummary),
+            listContainsSummaryTimestamps,
+            botSummary.id == botID,
+            sameRevisionSummaryMatchesDetail,
+            botAvatar == botDetail.avatar,
+            botCreate.response.id == botID,
+            botIdentity.response.id == botID,
+            botConversation.botId == botID,
+            botConversations.conversations.contains(botConversation),
+            pageTimestamps.conversations.contains(conversationTimestamps),
+            botConversationQuery.botId.map({ $0 == botID }) ?? true,
+            botChatCreate.response.chat.botId == botID,
+            chat.botId == botID,
+            modelAvailable(chat.providerId, chat.modelId),
+            botPolicy.botId == botID,
+            samePolicyMatches,
+            botPolicyUpdate.response.botId == botID,
+            botCreate.request.access.map({ $0.catalogRevision == botCapabilityCatalog.revision }) ?? true,
+            botPolicyUpdate.request.catalogRevision == botCapabilityCatalog.revision,
+            responseSelections.compactMap({ $0 }).allSatisfy(botCapabilityCatalog.contains),
+            botPolicyUpdate.request.customSelection.map(botCapabilityCatalog.containsAvailable) ?? true,
+            modelAvailable(botChatCreate.request.providerId, botChatCreate.request.modelId),
+            modelAvailable(botChatCreate.response.chat.providerId, botChatCreate.response.chat.modelId),
+            botAvatarUpload.response == botAvatarMetadata,
+            botAvatarMetadata == botDetail.avatar.asset,
+            botSession.botId == botID,
+            botSessionCards.botId == botID,
+            botHandoffs.map({ $0.session.botId == botID && $0.pausedDetail.id == botID }) ?? true,
+            botIssues.map({ $0.session.botId == botID && $0.summary.id == botID && $0.summary.issueCount != nil })
+                ?? true,
+            botMemory.botId == botID,
+            botMemoryEdit.response.view.botId == botID,
+            botRoutineNotifications.notifications.allSatisfy({ $0.botId == botID }),
+            botRoutines.routines.allSatisfy({ $0.botId == botID }),
+            botPresetCreate.response.bot.name
+                == botPresets.presets.first(where: { $0.id == botPresetCreate.request.presetId })?.name
+        else {
             throw AidenBotContractError.invalidCombination("shared Bot fixture")
         }
     }
@@ -709,7 +729,8 @@ struct AidenRemoteContractFixture: Decodable {
         case botChatCreate, botCapabilityCatalog, botPolicy, botPolicyUpdate
         case botAvatarUpload, botAvatarMetadata
         case botSession, botSessionNeedsModel, botSessionEvents, botSessionSend
-        case botSessionResume, botSessionDismiss, botSessionQuestionAnswer, botRoutines, botRoutineCreate, botRoutineUpdate
+        case botSessionResume, botSessionDismiss, botSessionQuestionAnswer, botRoutines, botRoutineCreate,
+            botRoutineUpdate
         case botConnectionRequest, botPresets, botPresetCreate
         case legacyNonNegotiating
         case botMemory, botMemoryEdit, botRoutineProposalRespond, botRoutineSuggestions

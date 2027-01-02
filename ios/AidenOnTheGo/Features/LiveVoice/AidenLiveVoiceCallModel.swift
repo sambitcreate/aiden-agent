@@ -162,10 +162,11 @@ final class AidenLiveVoiceCallModel {
         guard offersCamera, let session, !jpeg.isEmpty, jpeg.count <= AidenLiveVoiceWire.maxFrameBytes else { return }
         let transport = transport
         let sessionId = session.sessionId
-        tasks.append(Task {
-            // A still that doesn't arrive is only missed; the call carries on.
-            try? await transport.sendLiveVoiceFrame(sessionId: sessionId, jpeg: jpeg)
-        })
+        tasks.append(
+            Task {
+                // A still that doesn't arrive is only missed; the call carries on.
+                try? await transport.sendLiveVoiceFrame(sessionId: sessionId, jpeg: jpeg)
+            })
     }
 
     private func open(_ id: Int) async {
@@ -198,13 +199,14 @@ final class AidenLiveVoiceCallModel {
         self.session = session
         offersCamera = session.camera
         tasks.append(Task { [weak self] in await self?.listen(signals, id) })
-        tasks.append(Task { [weak self, keepAliveInterval] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: keepAliveInterval)
-                guard let self, id == self.callID, !Task.isCancelled else { return }
-                self.keepAlive()
-            }
-        })
+        tasks.append(
+            Task { [weak self, keepAliveInterval] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: keepAliveInterval)
+                    guard let self, id == self.callID, !Task.isCancelled else { return }
+                    self.keepAlive()
+                }
+            })
         await readEvents(session, id)
     }
 
@@ -232,14 +234,14 @@ final class AidenLiveVoiceCallModel {
             let level = audio.play(pcm)
             phase = .speaking
             record(level)
-        case let .caption(line, role, text, isFinal):
+        case .caption(let line, let role, let text, let isFinal):
             upsertCaption(Caption(id: line, role: role, text: text, isFinal: isFinal))
         case .interrupted:
             audio.flushPlayback()
             phase = .listening
         case .turnComplete:
             phase = .listening
-        case let .ended(reason, message):
+        case .ended(let reason, let message):
             finish(message: message ?? Self.message(for: reason), hangUp: false)
         }
     }
@@ -248,7 +250,7 @@ final class AidenLiveVoiceCallModel {
         for await signal in signals {
             guard id == callID else { return }
             switch signal {
-            case let .input(pcm, level):
+            case .input(let pcm, let level):
                 if isMuted || isPausedBySystem {
                     // Held audio goes as silence: the words stay on the phone,
                     // and the computer still hears that the call is there.

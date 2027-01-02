@@ -156,7 +156,8 @@ final class AidenHostConnection {
     private let probeClientFactory: AidenRemoteCoordinator.ClientFactory
     private var cachedClient: CachedClient?
     private var cachedProbeClient: CachedClient?
-    @ObservationIgnored private var sharedConditionalCache: (key: ActiveClientKey, cache: AidenConditionalResponseCache)?
+    @ObservationIgnored private var sharedConditionalCache:
+        (key: ActiveClientKey, cache: AidenConditionalResponseCache)?
     @ObservationIgnored private var connectInFlightTask: ConnectInFlightTask?
     /// Waits out a connect's `timeout`. A test replaces it to say when the
     /// deadline passes, rather than racing a real one.
@@ -367,12 +368,13 @@ final class AidenHostConnection {
         memoryEnabled: Bool?
     ) -> Int {
         nextWorkspaceEditVersion &+= 1
-        workspaceEdits[workspaceId, default: []].append(AidenWorkspaceEdit(
-            version: nextWorkspaceEditVersion,
-            name: name,
-            permission: permission,
-            memoryEnabled: memoryEnabled
-        ))
+        workspaceEdits[workspaceId, default: []].append(
+            AidenWorkspaceEdit(
+                version: nextWorkspaceEditVersion,
+                name: name,
+                permission: permission,
+                memoryEnabled: memoryEnabled
+            ))
         showWorkspaces()
         return nextWorkspaceEditVersion
     }
@@ -394,8 +396,9 @@ final class AidenHostConnection {
             supersededWorkspaceRevisions[workspaceId, default: []].insert(revision)
         }
         if let confirmed,
-           let current = confirmedWorkspaces.first(where: { $0.id == workspaceId }),
-           Self.answer(confirmed, replaces: current, superseded: supersededWorkspaceRevisions[workspaceId] ?? []) {
+            let current = confirmedWorkspaces.first(where: { $0.id == workspaceId }),
+            Self.answer(confirmed, replaces: current, superseded: supersededWorkspaceRevisions[workspaceId] ?? [])
+        {
             confirmedWorkspaces = Self.replacing(confirmed, in: confirmedWorkspaces)
         }
         let remaining = (workspaceEdits[workspaceId] ?? []).filter { !versions.contains($0.version) }
@@ -445,9 +448,10 @@ final class AidenHostConnection {
         let current = Dictionary(confirmedWorkspaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return workspaces.map { workspace in
             guard let replaced = supersededWorkspaceRevisions[workspace.id],
-                  replaced.contains(workspace.revision),
-                  let kept = current[workspace.id],
-                  !replaced.contains(kept.revision) else { return workspace }
+                replaced.contains(workspace.revision),
+                let kept = current[workspace.id],
+                !replaced.contains(kept.revision)
+            else { return workspace }
             return kept
         }
     }
@@ -478,7 +482,8 @@ final class AidenHostConnection {
         on confirmed: [AidenWorkspace]
     ) -> [AidenWorkspace] {
         guard !edits.isEmpty else { return confirmed }
-        return confirmed
+        return
+            confirmed
             .map { workspace in
                 (edits[workspace.id] ?? []).reduce(into: workspace) { shown, edit in
                     if let name = edit.name { shown.name = name }
@@ -516,7 +521,9 @@ final class AidenHostConnection {
         if server.supportsMobileSimulators { requested.append(.simulatorsMobile) }
         if server.supportsBotCards { requested.append(.botCards) }
         if server.offersBotActivity { requested.append(.botActivity) }
-        if server.features.contains("chat-ui-panels-enabled-v1") { requested.append(contentsOf: [.appControlsRead, .appControlsRespond]) }
+        if server.features.contains("chat-ui-panels-enabled-v1") {
+            requested.append(contentsOf: [.appControlsRead, .appControlsRespond])
+        }
         guard !requested.isEmpty, let installation = savedInstallation else { return true }
         let missing = requested.filter {
             !installation.deviceCapabilities.contains($0)
@@ -596,16 +603,23 @@ final class AidenHostConnection {
         // out without the machine having removed it. A list cleared while the
         // machine connects keeps nothing, so a removal that fails can't show
         // that workspace alone on it; the hidden mark stays until it settles.
-        let waitingRemoval = workspaces.isEmpty ? [] : confirmedWorkspaces.filter {
-            hiddenWorkspaceIds.contains($0.id) && !listed.contains($0.id)
-        }
+        let waitingRemoval =
+            workspaces.isEmpty
+            ? []
+            : confirmedWorkspaces.filter {
+                hiddenWorkspaceIds.contains($0.id) && !listed.contains($0.id)
+            }
         let adopted = workspaces.map { workspace in
             guard workspaceEdits[workspace.id] != nil, shown[workspace.id] == workspace,
-                  let original = confirmed[workspace.id] else { return workspace }
+                let original = confirmed[workspace.id]
+            else { return workspace }
             return original
         }
-        confirmedWorkspaces = waitingRemoval.isEmpty ? adopted : (adopted + waitingRemoval)
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        confirmedWorkspaces =
+            waitingRemoval.isEmpty
+            ? adopted
+            : (adopted + waitingRemoval)
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         self.workspaces = self.shown(confirmedWorkspaces)
     }
 
@@ -674,7 +688,8 @@ final class AidenHostConnection {
         await seedSavedWorkspaces(attempt: attempt)
         do {
             let credential = try nonEmptyCredential()
-            let client = route == .probe
+            let client =
+                route == .probe
                 ? try probeClient(credential: credential)
                 : try client(credential: credential)
             try await load(using: client, attempt: attempt, over: route)
@@ -719,11 +734,13 @@ final class AidenHostConnection {
             } else {
                 isServerError = false
             }
-            guard lifecycle.recordNonRevocationFailure(
-                isServerError: isServerError,
-                fromConnectAttempt: fromConnectAttempt,
-                issue: AidenConnectionIssue.classify(error)
-            ) else { return }
+            guard
+                lifecycle.recordNonRevocationFailure(
+                    isServerError: isServerError,
+                    fromConnectAttempt: fromConnectAttempt,
+                    issue: AidenConnectionIssue.classify(error)
+                )
+            else { return }
         }
         if route == .interactive {
             delegate?.hostConnection(self, didFailWith: error)
@@ -780,17 +797,21 @@ final class AidenHostConnection {
         self.server = server
         applyWorkspaceSnapshot(workspaces)
         await refreshDeviceIdentity(using: client, currentName: server.deviceName)
-        guard await negotiateProgressCapabilitiesIfNeeded(server: server, client: client, attempt: attempt, over: route) else { return }
-        guard await negotiateAdvertisedCapabilitiesIfNeeded(client: client, attempt: attempt, over: route) else { return }
+        guard await negotiateProgressCapabilitiesIfNeeded(server: server, client: client, attempt: attempt, over: route)
+        else { return }
+        guard await negotiateAdvertisedCapabilitiesIfNeeded(client: client, attempt: attempt, over: route) else {
+            return
+        }
     }
 
     /// Shows the last saved workspace list while the connection comes up, so
     /// Home doesn't sit empty until the machine answers.
     private func seedSavedWorkspaces(attempt: Int) async {
         guard workspaces.isEmpty,
-              let saved = await delegate?.hostConnectionSavedWorkspaces(self),
-              isCurrent(attempt: attempt),
-              workspaces.isEmpty else { return }
+            let saved = await delegate?.hostConnectionSavedWorkspaces(self),
+            isCurrent(attempt: attempt),
+            workspaces.isEmpty
+        else { return }
         // Not a live snapshot, so the workspace revision stays put and archive
         // pruning waits for the Mac's own answer.
         confirmedWorkspaces = saved
@@ -869,9 +890,10 @@ final class AidenHostConnection {
         over route: ConnectRoute = .interactive
     ) async -> Bool {
         guard isCurrent(attempt: attempt),
-              let server = self.server, server.instanceId == instanceId,
-              let serverCaps = server.serverCapabilities, !serverCaps.isEmpty,
-              let installation = savedInstallation else {
+            let server = self.server, server.instanceId == instanceId,
+            let serverCaps = server.serverCapabilities, !serverCaps.isEmpty,
+            let installation = savedInstallation
+        else {
             return true
         }
         var eligibleGroups: [(group: [AidenRemoteCapability], missing: [AidenRemoteCapability])] = []
@@ -892,7 +914,8 @@ final class AidenHostConnection {
         }
         guard !batchedMissing.isEmpty else { return true }
         if eligibleGroups.count == 1 {
-            return await negotiateCapabilityAloneIfNeeded(eligibleGroups[0].group, client: client, attempt: attempt, over: route)
+            return await negotiateCapabilityAloneIfNeeded(
+                eligibleGroups[0].group, client: client, attempt: attempt, over: route)
         }
         let chunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(batchedMissing)
         for chunk in chunks {
@@ -924,7 +947,8 @@ final class AidenHostConnection {
                 // advertised groups: fall back per group (the old sequential shape).
                 if chunkGroups.count == 1, Set(chunkGroups[0]) == chunkSet { continue }
                 for group in chunkGroups {
-                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
+                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route)
+                    else {
                         return false
                     }
                 }
@@ -933,7 +957,8 @@ final class AidenHostConnection {
                 // Transport failure or timeout: isolate the failure per group.
                 if chunkGroups.count == 1, Set(chunkGroups[0]) == chunkSet { continue }
                 for group in chunkGroups {
-                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
+                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route)
+                    else {
                         return false
                     }
                 }
@@ -967,9 +992,10 @@ final class AidenHostConnection {
         over route: ConnectRoute
     ) async -> Bool {
         guard isCurrent(attempt: attempt),
-              let server = self.server, server.instanceId == instanceId,
-              let first = capabilities.first, server.serverCapabilities?.contains(first) == true,
-              let installation = savedInstallation else {
+            let server = self.server, server.instanceId == instanceId,
+            let first = capabilities.first, server.serverCapabilities?.contains(first) == true,
+            let installation = savedInstallation
+        else {
             return true
         }
         let missing = capabilities.filter {
@@ -1018,8 +1044,9 @@ final class AidenHostConnection {
 
     private func handleRevocationDuringNegotiation(_ error: Error, attempt: Int, over route: ConnectRoute) async {
         guard isCurrent(attempt: attempt),
-              let clientError = error as? AidenRemoteClientError,
-              clientError.isCredentialRevoked else { return }
+            let clientError = error as? AidenRemoteClientError,
+            clientError.isCredentialRevoked
+        else { return }
         await record(error, over: route, fromConnectAttempt: true)
     }
 

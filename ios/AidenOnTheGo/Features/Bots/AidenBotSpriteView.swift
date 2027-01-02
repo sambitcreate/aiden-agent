@@ -169,7 +169,10 @@ struct AidenBotSpriteSteps: Equatable {
         var loop = max(0, (from / period).rounded(.down))
         var index = edges.firstIndex { loop * period + $0 >= from } ?? edges.count
         return AnyIterator {
-            if index == edges.count { loop += 1; index = 0 }
+            if index == edges.count {
+                loop += 1
+                index = 0
+            }
             defer { index += 1 }
             return loop * period + edges[index]
         }
@@ -200,7 +203,10 @@ struct AidenBotSpriteSchedule: TimelineSchedule {
         let times = steps.times(from: startDate.timeIntervalSince(start))
         var first: Date? = startDate
         return AnyIterator {
-            if let date = first { first = nil; return date }
+            if let date = first {
+                first = nil
+                return date
+            }
             guard !isPaused else { return nil }
             return times.next().map { start.addingTimeInterval($0 + 0.001) }
         }
@@ -253,7 +259,8 @@ private struct AidenBotSpritePainter {
 
     /// A view-box rect, moved with the rig and snapped to whole device pixels.
     private func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect {
-        let left = snap(x + pose.rigX), top = snap(y + pose.rigY)
+        let left = snap(x + pose.rigX)
+        let top = snap(y + pose.rigY)
         return CGRect(x: left, y: top, width: snap(x + w + pose.rigX) - left, height: snap(y + h + pose.rigY) - top)
     }
 
@@ -304,7 +311,8 @@ private struct AidenBotSpritePainter {
         let boxes = eyeBoxes
         let centreX = (boxes[0].x + boxes[1].x + boxes[1].w) / 2
         let centreY = boxes[0].y + boxes[0].h / 2
-        var eyes = Path(), glints = Path()
+        var eyes = Path()
+        var glints = Path()
         for box in boxes {
             // Scale the pair about its centre, close the lid about it, then look.
             let s = pose.eyeScale
@@ -338,13 +346,15 @@ private struct AidenBotSpritePainter {
                 ]
             } else {
                 // `>` on the left, `<` on the right.
-                let near = box.x + sw / 2, far = box.x + box.w - sw / 2
+                let near = box.x + sw / 2
+                let far = box.x + box.w - sw / 2
                 let (x0, x1) = index == 0 ? (near, far) : (far, near)
                 points = [(x0, box.y + sw / 2), (x1, box.y + box.h / 2), (x0, box.y + box.h - sw / 2)]
             }
-            strokes.addLines(points.map {
-                CGPoint(x: ($0.0 + pose.rigX) * unit, y: ($0.1 + pose.rigY) * unit)
-            })
+            strokes.addLines(
+                points.map {
+                    CGPoint(x: ($0.0 + pose.rigX) * unit, y: ($0.1 + pose.rigY) * unit)
+                })
         }
         let outline = strokes.strokedPath(StrokeStyle(lineWidth: sw * unit, lineCap: .square, lineJoin: .miter))
         fill(outline, tone.deep, in: &context)
@@ -374,7 +384,8 @@ extension AidenBotAvatarSignal {
     /// A Bot chat's signal: the running turn, its activity, and its cards.
     @MainActor
     init(model: AidenBotSessionModel) {
-        let waiting = model.approval != nil || model.question != nil
+        let waiting =
+            model.approval != nil || model.question != nil
             || model.handoff != nil || model.accessRequest != nil
             || (model.plansSupported && model.plan?.status == .pending)
         let failed: Bool = if case .failedTurn = model.entries.last { true } else { false }

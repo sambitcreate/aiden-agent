@@ -17,8 +17,9 @@ extension AidenAppShellTests {
 
         let config = UIImage.SymbolConfiguration(pointSize: 24, weight: .regular, scale: .medium)
         for name in names {
-            guard let image = UIImage(named: name, in: Bundle(for: AidenAppShellParts.self), with: config)
-                ?? UIImage(named: name, in: .main, with: config)
+            guard
+                let image = UIImage(named: name, in: Bundle(for: AidenAppShellParts.self), with: config)
+                    ?? UIImage(named: name, in: .main, with: config)
             else {
                 XCTFail("Missing custom SF Symbol asset: \(name)")
                 continue
@@ -31,15 +32,17 @@ extension AidenAppShellTests {
             let pixelHeight = max(1, Int(ceil(image.size.height * 2)))
             var alphaBytes = [UInt8](repeating: 0, count: pixelWidth * pixelHeight)
             let rendered = alphaBytes.withUnsafeMutableBytes { raw -> Bool in
-                guard let ctx = CGContext(
-                    data: raw.baseAddress,
-                    width: pixelWidth,
-                    height: pixelHeight,
-                    bitsPerComponent: 8,
-                    bytesPerRow: pixelWidth,
-                    space: CGColorSpaceCreateDeviceGray(),
-                    bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
-                ) else { return false }
+                guard
+                    let ctx = CGContext(
+                        data: raw.baseAddress,
+                        width: pixelWidth,
+                        height: pixelHeight,
+                        bitsPerComponent: 8,
+                        bytesPerRow: pixelWidth,
+                        space: CGColorSpaceCreateDeviceGray(),
+                        bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+                    )
+                else { return false }
                 UIGraphicsPushContext(ctx)
                 image.draw(in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
                 UIGraphicsPopContext()
@@ -227,13 +230,15 @@ extension AidenAppShellTests {
         let bot = try decoder.decode(
             AidenChat.self,
             from: Data(
-                #"{"id":"chat-bot","workspaceId":"managed-home","botId":"bot-1","title":"Bot","messages":[],"createdAt":"2026-08-23T12:00:00Z","updatedAt":"2026-08-23T12:00:01Z","revision":"rev-2"}"#.utf8
+                #"{"id":"chat-bot","workspaceId":"managed-home","botId":"bot-1","title":"Bot","messages":[],"createdAt":"2026-08-23T12:00:00Z","updatedAt":"2026-08-23T12:00:01Z","revision":"rev-2"}"#
+                    .utf8
             )
         )
         let workspace = try decoder.decode(
             AidenChat.self,
             from: Data(
-                #"{"id":"chat-workspace","workspaceId":"workspace-1","title":"Workspace","messages":[],"createdAt":"2026-08-23T12:00:00Z","updatedAt":"2026-08-23T12:00:01Z","revision":"rev-1"}"#.utf8
+                #"{"id":"chat-workspace","workspaceId":"workspace-1","title":"Workspace","messages":[],"createdAt":"2026-08-23T12:00:00Z","updatedAt":"2026-08-23T12:00:01Z","revision":"rev-1"}"#
+                    .utf8
             )
         )
 

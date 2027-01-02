@@ -31,7 +31,8 @@ final class AidenInboxPromptsUITests: XCTestCase {
 
     /// One of the Inbox's own segments. The Chats filter above it has an All too.
     private func segment(_ prefix: String, in app: XCUIApplication) -> XCUIElement {
-        element("aiden.inbox-segments", in: app).buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        element("aiden.inbox-segments", in: app).buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix))
+            .firstMatch
     }
 
     func testAnApprovalAndAQuestionAreAnsweredFromTheInbox() {
@@ -78,13 +79,17 @@ final class AidenInboxPromptsUITests: XCTestCase {
         AidenStateMatrix.capture("inbox-needs-you", in: self)
 
         segment("Done", in: app).tap()
-        XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForNonExistence(timeout: 5), "Done lists a chat that waits on the person")
-        let done = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Compare two caching strategies")).firstMatch
+        XCTAssertTrue(
+            element("aiden.inbox-prompt.command", in: app).waitForNonExistence(timeout: 5),
+            "Done lists a chat that waits on the person")
+        let done = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Compare two caching strategies"))
+            .firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 5), "Done doesn't list the chat marked Done")
         AidenStateMatrix.capture("inbox-done", in: self)
 
         segment("All", in: app).tap()
-        XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForExistence(timeout: 5), "All lost the approval")
+        XCTAssertTrue(
+            element("aiden.inbox-prompt.command", in: app).waitForExistence(timeout: 5), "All lost the approval")
     }
 
     /// The cards pass the system accessibility audit in both appearances, with
@@ -100,7 +105,8 @@ final class AidenInboxPromptsUITests: XCTestCase {
             allowOnce.tap()
             XCTAssertTrue(element("aiden.inbox-prompt.answered", in: app).waitForExistence(timeout: 5))
             issues += try cardIssues(in: app)
-            XCTAssertTrue(issues.isEmpty, "Prompt cards fail the audit in \(appearance):\n" + issues.joined(separator: "\n"))
+            XCTAssertTrue(
+                issues.isEmpty, "Prompt cards fail the audit in \(appearance):\n" + issues.joined(separator: "\n"))
             app.terminate()
         }
     }
@@ -118,7 +124,8 @@ final class AidenInboxPromptsUITests: XCTestCase {
             guard let element = issue.element else { return true }
             let frame = element.frame
             guard cards.contains(where: { $0.intersects(frame) }) else { return true }
-            issues.append("\(issue.compactDescription) on \(element.elementType.rawValue) '\(element.label)' at \(frame)")
+            issues.append(
+                "\(issue.compactDescription) on \(element.elementType.rawValue) '\(element.label)' at \(frame)")
             return true
         }
         return issues
@@ -129,7 +136,9 @@ final class AidenInboxPromptsUITests: XCTestCase {
         let allowOnce = element("aiden.inbox-prompt.choice.allow:once", in: app)
         XCTAssertTrue(allowOnce.waitForExistence(timeout: 15), "No approval card")
         allowOnce.tap()
-        XCTAssertTrue(element("aiden.inbox-prompt.answered", in: app).waitForExistence(timeout: 2), "The answer didn't show at once")
+        XCTAssertTrue(
+            element("aiden.inbox-prompt.answered", in: app).waitForExistence(timeout: 2),
+            "The answer didn't show at once")
 
         let failure = element("aiden.inbox-prompt.failure", in: app)
         XCTAssertTrue(failure.waitForExistence(timeout: 10), "The refused answer said nothing")

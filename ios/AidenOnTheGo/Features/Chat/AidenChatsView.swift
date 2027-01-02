@@ -43,13 +43,14 @@ struct AidenWorkspaceChatsView: View {
         self.onChatUpdated = onChatUpdated
         self.onChatRemoved = onChatRemoved
         self.onOpenChat = onOpenChat
-        _model = State(initialValue: AidenWorkspaceChatsModel(
-            coordinator: coordinator,
-            owner: owner,
-            workspaceId: workspace.id,
-            onChatUpdated: onChatUpdated,
-            onChatRemoved: onChatRemoved
-        ))
+        _model = State(
+            initialValue: AidenWorkspaceChatsModel(
+                coordinator: coordinator,
+                owner: owner,
+                workspaceId: workspace.id,
+                onChatUpdated: onChatUpdated,
+                onChatRemoved: onChatRemoved
+            ))
         _access = State(initialValue: AidenWorkspaceAccessModel(saved: workspace.permission))
     }
 
@@ -105,10 +106,13 @@ struct AidenWorkspaceChatsView: View {
                 .accessibilityLabel("New chat")
             }
         }
-        .alert("Rename Chat", isPresented: Binding(
-            get: { renameChat != nil },
-            set: { if !$0 { renameChat = nil } }
-        )) {
+        .alert(
+            "Rename Chat",
+            isPresented: Binding(
+                get: { renameChat != nil },
+                set: { if !$0 { renameChat = nil } }
+            )
+        ) {
             TextField("Chat title", text: $renameTitle)
             Button("Cancel", role: .cancel) { renameChat = nil }
             Button("Save") {
@@ -117,10 +121,13 @@ struct AidenWorkspaceChatsView: View {
                 Task { await model.rename(chat, to: renameTitle) }
             }
         }
-        .confirmationDialog("Delete this chat?", isPresented: Binding(
-            get: { deleteChat != nil },
-            set: { if !$0 { deleteChat = nil } }
-        ), titleVisibility: .visible) {
+        .confirmationDialog(
+            "Delete this chat?",
+            isPresented: Binding(
+                get: { deleteChat != nil },
+                set: { if !$0 { deleteChat = nil } }
+            ), titleVisibility: .visible
+        ) {
             Button("Delete Chat", role: .destructive) {
                 guard let chat = deleteChat else { return }
                 deleteChat = nil
@@ -130,10 +137,13 @@ struct AidenWorkspaceChatsView: View {
         } message: {
             Text("This permanently removes the chat from Aiden Agent.")
         }
-        .alert("Aiden On The Go", isPresented: Binding(
-            get: { model.presentedError != nil },
-            set: { if !$0 { model.presentedError = nil } }
-        )) {
+        .alert(
+            "Aiden On The Go",
+            isPresented: Binding(
+                get: { model.presentedError != nil },
+                set: { if !$0 { model.presentedError = nil } }
+            )
+        ) {
             Button("OK", role: .cancel) { model.presentedError = nil }
         } message: {
             Text(model.presentedError ?? "The operation could not be completed.")
@@ -152,13 +162,19 @@ struct AidenWorkspaceChatsView: View {
 
     private var tiles: [AidenBotActionTile] {
         [
-            AidenBotActionTile(id: "files", symbol: "folder", title: "Files",
-                               isEnabled: AidenWorkspaceTool.files.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .files },
-            AidenBotActionTile(id: "git", symbol: "arrow.triangle.branch", title: "Git",
-                               badge: workspace.git?.uncommitted.flatMap { $0 > 0 ? "\($0)" : nil },
-                               isEnabled: AidenWorkspaceTool.git.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .git },
-            AidenBotActionTile(id: "artifacts", symbol: "square.on.square", title: "Artifacts",
-                               isEnabled: AidenWorkspaceTool.artifacts.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .artifacts },
+            AidenBotActionTile(
+                id: "files", symbol: "folder", title: "Files",
+                isEnabled: AidenWorkspaceTool.files.isAvailable(hasFolder: workspace.hasFolder)
+            ) { openTool = .files },
+            AidenBotActionTile(
+                id: "git", symbol: "arrow.triangle.branch", title: "Git",
+                badge: workspace.git?.uncommitted.flatMap { $0 > 0 ? "\($0)" : nil },
+                isEnabled: AidenWorkspaceTool.git.isAvailable(hasFolder: workspace.hasFolder)
+            ) { openTool = .git },
+            AidenBotActionTile(
+                id: "artifacts", symbol: "square.on.square", title: "Artifacts",
+                isEnabled: AidenWorkspaceTool.artifacts.isAvailable(hasFolder: workspace.hasFolder)
+            ) { openTool = .artifacts },
         ]
     }
 
@@ -185,8 +201,16 @@ struct AidenWorkspaceChatsView: View {
                     onOpenChat(chatID(chat.id))
                 }
                 .contextMenu {
-                    Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
-                    Button(role: .destructive) { deleteChat = chat } label: { Label("Delete", systemImage: "trash") }
+                    Button {
+                        beginRename(chat)
+                    } label: {
+                        Label("Rename", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        deleteChat = chat
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
                 }
             }
         }
@@ -251,7 +275,9 @@ private struct AidenWorkspaceChatRow: View {
     var body: some View {
         let isFork = chat.forkedFrom != nil
         // A forked chat keeps the fork glyph the old list's title carried.
-        AidenSettingsRow(icon: isFork ? "arrow.triangle.branch" : "bubble.left", title: "\(chat.displayTitle)", action: action) {
+        AidenSettingsRow(
+            icon: isFork ? "arrow.triangle.branch" : "bubble.left", title: "\(chat.displayTitle)", action: action
+        ) {
             switch AidenWorkspaceChatRowStates.mark(for: state) {
             case .working:
                 AidenListRowMark(mark: .working)

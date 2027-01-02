@@ -15,14 +15,16 @@ final class AidenModelPickerTests: XCTestCase {
 
     private var providers: [AidenProvider] {
         [
-            AidenProvider(id: "acme", label: "Acme", models: [model("small", "Rocket Small"), model("large", "Rocket Large")]),
+            AidenProvider(
+                id: "acme", label: "Acme", models: [model("small", "Rocket Small"), model("large", "Rocket Large")]),
             AidenProvider(id: "globex", label: "Globex", models: [model("tiny", "Comet Small")]),
         ]
     }
 
     private func found(_ query: String) -> [String: [String]] {
-        Dictionary(uniqueKeysWithValues: AidenModelPickerSection.sections(providers, query: query)
-            .map { ($0.id, $0.models.map(\.id)) })
+        Dictionary(
+            uniqueKeysWithValues: AidenModelPickerSection.sections(providers, query: query)
+                .map { ($0.id, $0.models.map(\.id)) })
     }
 
     func testSearchMatchesAModelsNameAndLeavesOutProvidersWithNone() {
@@ -47,18 +49,21 @@ final class AidenModelPickerTests: XCTestCase {
     /// the app. Opening the list costs a screenful of rows, however long it is.
     func testALongCatalogBuildsOnlyTheRowsOnScreen() throws {
         let long = (0..<50).map { provider in
-            AidenProvider(id: "p\(provider)", label: "Provider \(provider)", models: (0..<12).map {
-                model("p\(provider)-m\($0)", "Model \(provider).\($0)")
-            })
+            AidenProvider(
+                id: "p\(provider)", label: "Provider \(provider)",
+                models: (0..<12).map {
+                    model("p\(provider)-m\($0)", "Model \(provider).\($0)")
+                })
         }
         let scene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first, "no window scene"
         )
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        window.rootViewController = UIHostingController(rootView: AidenModelPickerList(
-            providers: long, selectedProviderId: "p0", selectedModelId: "p0-m0", selectedLevel: "low"
-        ) { _, _, _ in })
+        window.rootViewController = UIHostingController(
+            rootView: AidenModelPickerList(
+                providers: long, selectedProviderId: "p0", selectedModelId: "p0-m0", selectedLevel: "low"
+            ) { _, _, _ in })
         window.isHidden = false
         defer { window.isHidden = true }
 

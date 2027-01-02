@@ -28,25 +28,29 @@ final class AidenChatTitleBarTests: XCTestCase {
             AidenChatTitleStatus("aiden-agent · Studio Mac")
         )
         XCTAssertEqual(
-            AidenChatTitleStatus.bot(state: .idle, statusWord: nil, waitsForYou: false, purpose: "Finds the signal", machine: "Studio Mac"),
+            AidenChatTitleStatus.bot(
+                state: .idle, statusWord: nil, waitsForYou: false, purpose: "Finds the signal", machine: "Studio Mac"),
             AidenChatTitleStatus("Studio Mac · Finds the signal")
         )
         // A working Bot says what it is doing, not where.
         XCTAssertEqual(
-            AidenChatTitleStatus.bot(state: .running, statusWord: "Reading", waitsForYou: false, purpose: nil, machine: "Studio Mac"),
+            AidenChatTitleStatus.bot(
+                state: .running, statusWord: "Reading", waitsForYou: false, purpose: nil, machine: "Studio Mac"),
             AidenChatTitleStatus("Reading", tone: .accent, isActive: true)
         )
     }
 
     func testAChatWithNoWorkspaceAndNothingHappeningHasNoStatusLine() {
-        XCTAssertNil(AidenChatTitleStatus.workspace(
-            isStreaming: false, streamState: nil, runningToolName: nil, hasLiveText: false, workspaceName: " "
-        ))
+        XCTAssertNil(
+            AidenChatTitleStatus.workspace(
+                isStreaming: false, streamState: nil, runningToolName: nil, hasLiveText: false, workspaceName: " "
+            ))
     }
 
     func testABusyAgentSaysWhatItIsDoingWithTypingDotsAndNoSecondEllipsis() {
         func status(_ state: AidenStreamState, tool: String? = nil, text: Bool = false) -> AidenChatTitleStatus? {
-            .workspace(isStreaming: true, streamState: state, runningToolName: tool, hasLiveText: text, workspaceName: "w")
+            .workspace(
+                isStreaming: true, streamState: state, runningToolName: tool, hasLiveText: text, workspaceName: "w")
         }
         XCTAssertEqual(status(.running), AidenChatTitleStatus("Thinking", tone: .accent, isActive: true))
         XCTAssertEqual(status(.running, text: true), AidenChatTitleStatus("Responding", tone: .accent, isActive: true))
@@ -75,7 +79,8 @@ final class AidenChatTitleBarTests: XCTestCase {
 
     func testVoiceOverHearsAFinishedOrFailedTurnTheHiddenAvatarPlays() {
         // The header avatar is hidden from VoiceOver; the capsule speaks its ending.
-        let idle = AidenChatTitleStatus.bot(state: .idle, statusWord: nil, waitsForYou: false, purpose: "Finds the signal")
+        let idle = AidenChatTitleStatus.bot(
+            state: .idle, statusWord: nil, waitsForYou: false, purpose: "Finds the signal")
         let working = AidenBotAvatarSignal(working: true, phase: "thinking")
 
         var finished = AidenBotAvatarStateSettler(signal: working, at: 0)
@@ -98,14 +103,17 @@ final class AidenChatTitleBarTests: XCTestCase {
     }
 
     func testAWorkingAvatarLeavesTheSpokenStatusToTheStatusLine() {
-        let writing = AidenChatTitleStatus.bot(state: .running, statusWord: "Searching the web", waitsForYou: false, purpose: "x")
-        XCTAssertEqual(AidenChatTitleCapsule.accessibilityValue(status: writing, settledAvatar: .tool), "Searching the web")
+        let writing = AidenChatTitleStatus.bot(
+            state: .running, statusWord: "Searching the web", waitsForYou: false, purpose: "x")
+        XCTAssertEqual(
+            AidenChatTitleCapsule.accessibilityValue(status: writing, settledAvatar: .tool), "Searching the web")
         XCTAssertEqual(AidenChatTitleCapsule.accessibilityValue(status: nil, settledAvatar: nil), "")
     }
 
     func testAWorkingBotSaysWhatItIsDoing() {
         XCTAssertEqual(
-            AidenChatTitleStatus.bot(state: .running, statusWord: "Searching the web", waitsForYou: false, purpose: "x"),
+            AidenChatTitleStatus.bot(
+                state: .running, statusWord: "Searching the web", waitsForYou: false, purpose: "x"),
             AidenChatTitleStatus("Searching the web", tone: .accent, isActive: true)
         )
         // The status line hides while the reply's words stream; the title says Writing.

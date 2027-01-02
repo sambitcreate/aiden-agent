@@ -50,7 +50,9 @@ struct AidenSkeletonRow: View {
             }
             withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
         }
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: showsIcon ? AidenSettingsTokens.iconColumnWidth : nil))
+        .aidenSeparatorInset(
+            AidenSettingsTokens.separatorInset(iconColumn: showsIcon ? AidenSettingsTokens.iconColumnWidth : nil)
+        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading")
     }

@@ -34,15 +34,18 @@ enum AidenHomeFeedRefresh {
         await withTaskGroup(of: (String, AidenBotRoutineFeedReader.Outcome).self) { group in
             for connection in coordinator.hosts.ordered
             where !connection.isRevoked && connection.connectionState == .connected
-                && !hiddenMachines.contains(connection.instanceId) {
+                && !hiddenMachines.contains(connection.instanceId)
+            {
                 let instanceId = connection.instanceId
                 let deviceId = connection.installation.deviceId
-                guard AidenBotHostFeature.isAdvertised(
-                          AidenBotHostFeature.proactive,
-                          by: coordinator.knownServerFeatures(of: instanceId)
-                      ),
-                      let context = try? coordinator.ownerContext(for: instanceId),
-                      let client = try? coordinator.remoteClient(for: context) else {
+                guard
+                    AidenBotHostFeature.isAdvertised(
+                        AidenBotHostFeature.proactive,
+                        by: coordinator.knownServerFeatures(of: instanceId)
+                    ),
+                    let context = try? coordinator.ownerContext(for: instanceId),
+                    let client = try? coordinator.remoteClient(for: context)
+                else {
                     outcomes[instanceId] = .skipped
                     continue
                 }
@@ -132,12 +135,16 @@ enum AidenHomeBots {
         snapshots.values
             .filter { !$0.isBlocked && !hiddenMachines.contains($0.instanceId) }
             .sorted { $0.instanceId < $1.instanceId }
-            .flatMap { snapshot in snapshot.bots.map { AidenHomeDigest.BotEntry(instanceId: snapshot.instanceId, bot: $0) } }
+            .flatMap { snapshot in
+                snapshot.bots.map { AidenHomeDigest.BotEntry(instanceId: snapshot.instanceId, bot: $0) }
+            }
     }
 
-    static func route(_ entry: AidenHomeDigest.BotEntry, snapshots: [String: AidenHostInboxSnapshot]) -> AidenAppRoute? {
+    static func route(_ entry: AidenHomeDigest.BotEntry, snapshots: [String: AidenHostInboxSnapshot]) -> AidenAppRoute?
+    {
         guard let snapshot = snapshots[entry.instanceId] else { return nil }
-        return .bot(AidenHostObjectID(instanceId: entry.instanceId, deviceId: snapshot.deviceId, objectId: entry.bot.id))
+        return .bot(
+            AidenHostObjectID(instanceId: entry.instanceId, deviceId: snapshot.deviceId, objectId: entry.bot.id))
     }
 
     /// Every paired machine as Home's Bots see it.
@@ -190,7 +197,8 @@ struct AidenHomeHeader: View {
     var body: some View {
         let hidden = store.hiddenMachines
         let bots = AidenHomeBots.entries(snapshots: store.snapshots, hiddenMachines: hidden)
-        let machines = AidenHomeBots.machines(coordinator: coordinator, snapshots: store.snapshots, hiddenMachines: hidden)
+        let machines = AidenHomeBots.machines(
+            coordinator: coordinator, snapshots: store.snapshots, hiddenMachines: hidden)
         let state = AidenHomeBotsState.make(hasBots: !bots.isEmpty, machines: machines)
         let shown = Set(bots.map(\.instanceId))
         let reader = feedModel.reader
@@ -452,7 +460,8 @@ private struct AidenHomeDigestRow: View {
                 working: row.status == .working
             )
             VStack(alignment: .leading, spacing: 2) {
-                let nameLayout = dynamicTypeSize.isAccessibilitySize
+                let nameLayout =
+                    dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
                     : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
                 nameLayout {
@@ -528,11 +537,11 @@ final class AidenHomeComposerModel {
     /// Where the app keeps Home's choices. A demo run keeps its own, so its
     /// picks never reach the person's real ones or the next run.
     static var appDefaults: UserDefaults {
-#if DEBUG
-        if AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) != nil {
-            return AidenDemoHosts.isolatedDefaults()
-        }
-#endif
+        #if DEBUG
+            if AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) != nil {
+                return AidenDemoHosts.isolatedDefaults()
+            }
+        #endif
         return .standard
     }
 
@@ -637,7 +646,8 @@ final class AidenHomeComposerModel {
         storeSession = session
         let editsBefore = edits
         guard let saved = await store.load(session: session), !saved.isEmpty,
-              edits == editsBefore, session == storeSession, self.session.text.isEmpty else { return }
+            edits == editsBefore, session == storeSession, self.session.text.isEmpty
+        else { return }
         write(saved)
     }
 
@@ -756,7 +766,8 @@ final class AidenHomeComposerModel {
             }
         case .needsChoice:
             giveBack(prompt)
-            notice = String(localized: "That computer can’t start a chat on its own yet. Use New chat to choose a workspace.")
+            notice = String(
+                localized: "That computer can’t start a chat on its own yet. Use New chat to choose a workspace.")
         case .failed(let reason):
             giveBack(prompt)
             notice = reason ?? String(localized: "The chat didn’t start. Your words are back in the field.")
@@ -922,19 +933,23 @@ struct AidenHomeComposerSlot: View {
             }
         }
         .onChange(of: picker.machines(includingHidden: false).map(\.id)) { model.aim(picker) }
-        .sheet(isPresented: $showsEnvironment, onDismiss: {
-            let shouldRestore = restoreFocusAfterEnvironment
-            restoreFocusAfterEnvironment = false
-            guard shouldRestore, tabPresence.isShowing, isOnScreen, !isDrawerOpen else { return }
-            model.session.raiseKeyboard()
-        }) {
-            AidenHomeEnvironmentSheet(
-                flow: flow,
-                model: model,
-                picker: picker,
-                worktreesByWorkspace: $worktreesByWorkspace
-            )
-        }
+        .sheet(
+            isPresented: $showsEnvironment,
+            onDismiss: {
+                let shouldRestore = restoreFocusAfterEnvironment
+                restoreFocusAfterEnvironment = false
+                guard shouldRestore, tabPresence.isShowing, isOnScreen, !isDrawerOpen else { return }
+                model.session.raiseKeyboard()
+            },
+            content: {
+                AidenHomeEnvironmentSheet(
+                    flow: flow,
+                    model: model,
+                    picker: picker,
+                    worktreesByWorkspace: $worktreesByWorkspace
+                )
+            }
+        )
     }
 
     private var suppressesTabBar: Bool {
@@ -973,8 +988,9 @@ struct AidenHomeComposerSlot: View {
 
     private func worktreeLoadKey(_ picker: AidenNewWorkPicker, chipsVisible: Bool) -> String? {
         guard chipsVisible,
-              let instanceId = picker.target?.instanceId,
-              let folder = model.sendFolder(on: instanceId, using: flow) else { return nil }
+            let instanceId = picker.target?.instanceId,
+            let folder = model.sendFolder(on: instanceId, using: flow)
+        else { return nil }
         let offersNew = flow.homeOffersNewWorktree(in: folder.id, on: instanceId)
         guard AidenHomeWorktreeOptions.isGitWorkspace(folder, offersNewWorktree: offersNew) else { return nil }
         return worktreeCacheKey(instanceId: instanceId, workspaceId: folder.id)
@@ -982,8 +998,9 @@ struct AidenHomeComposerSlot: View {
 
     private func loadGitWorktreesIfNeeded(for picker: AidenNewWorkPicker, chipsVisible: Bool) async {
         guard chipsVisible,
-              let instanceId = picker.target?.instanceId,
-              let folder = model.sendFolder(on: instanceId, using: flow) else { return }
+            let instanceId = picker.target?.instanceId,
+            let folder = model.sendFolder(on: instanceId, using: flow)
+        else { return }
         let cacheKey = worktreeCacheKey(instanceId: instanceId, workspaceId: folder.id)
         guard worktreesByWorkspace[cacheKey] == nil else { return }
         let offersNew = flow.homeOffersNewWorktree(in: folder.id, on: instanceId)
@@ -1069,7 +1086,8 @@ struct AidenHomeComposerSlot: View {
         worktreeOptions: AidenHomeWorktreeOptions?
     ) -> some View {
         let place = worktreeOptions?.workspacePillTitle ?? folder?.name ?? AidenHomeEnvironmentCopy.justChat
-        let title = picker.showsPicker
+        let title =
+            picker.showsPicker
             ? picker.pickedMachine.map { "\($0.label.name) · \(place)" } ?? place
             : place
         return Button {
@@ -1088,9 +1106,12 @@ struct AidenHomeComposerSlot: View {
         .contentShape(Rectangle())
         .accessibilityLabel(Text(AidenHomeEnvironmentCopy.title))
         .accessibilityValue(Text(title))
-        .accessibilityHint(Text(picker.showsPicker
-            ? "Chooses the computer and folder this chat starts in."
-            : "Chooses the folder this chat starts in."))
+        .accessibilityHint(
+            Text(
+                picker.showsPicker
+                    ? "Chooses the computer and folder this chat starts in."
+                    : "Chooses the folder this chat starts in.")
+        )
         .accessibilityIdentifier("home.composer.environment")
     }
 
@@ -1113,7 +1134,8 @@ struct AidenHomeComposerSlot: View {
                     Button {
                         model.choose(folder: worktree.id, on: instanceId)
                     } label: {
-                        let label = worktree.branch.isEmpty
+                        let label =
+                            worktree.branch.isEmpty
                             ? worktree.name
                             : "\(worktree.name) · \(worktree.branch)"
                         if !options.startsInNewWorktree && options.selectedId == worktree.id {
@@ -1204,7 +1226,10 @@ struct AidenHomeWorktreeOptions: Equatable {
                 )
             }
             if let repo = selected.repositoryName,
-               let sibling = folders.first(where: { !$0.isManagedWorktree && ($0.repositoryName == repo || $0.name == repo) }) {
+                let sibling = folders.first(where: {
+                    !$0.isManagedWorktree && ($0.repositoryName == repo || $0.name == repo)
+                })
+            {
                 return AidenGitWorktree(
                     id: sibling.id,
                     name: sibling.name,
@@ -1231,7 +1256,8 @@ struct AidenHomeWorktreeOptions: Equatable {
                     )
                 }
                 guard let repoKey,
-                      folder.repositoryName == repoKey else { return nil }
+                    folder.repositoryName == repoKey
+                else { return nil }
                 return AidenGitWorktree(
                     id: folder.id,
                     name: folder.name,
@@ -1405,16 +1431,18 @@ struct AidenHomeEnvironmentSheet: View {
                         placeRow(
                             title: folder.name,
                             detail: detail(for: folder),
-                            systemImage: folder.isManagedWorktree ? "arrow.triangle.branch" : folder.hasFolder ? "folder" : "tray",
+                            systemImage: folder.isManagedWorktree
+                                ? "arrow.triangle.branch" : folder.hasFolder ? "folder" : "tray",
                             isChosen: chosen?.id == folder.id,
                             identifier: "home.environment.folder.\(folder.id)"
                         ) { choose(folder.id) }
                     }
                 }
                 if let worktreeOptions,
-                   searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   (worktreeOptions.primary != nil && !worktreeOptions.existingWorktrees.isEmpty)
-                       || worktreeOptions.canCreateNewWorktree {
+                    searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    (worktreeOptions.primary != nil && !worktreeOptions.existingWorktrees.isEmpty)
+                        || worktreeOptions.canCreateNewWorktree
+                {
                     Section {
                         if let primary = worktreeOptions.primary, !worktreeOptions.existingWorktrees.isEmpty {
                             placeRow(
@@ -1435,15 +1463,18 @@ struct AidenHomeEnvironmentSheet: View {
                             }
                         }
                         if worktreeOptions.canCreateNewWorktree {
-                            Toggle(AidenNewWorktreeCopy.toggle, isOn: Binding(
-                                get: { model.startsInNewWorktree },
-                                set: { isOn in
-                                    if isOn, let primaryId = worktreeOptions.primary?.id, let instanceId {
-                                        model.choose(folder: primaryId, on: instanceId)
+                            Toggle(
+                                AidenNewWorktreeCopy.toggle,
+                                isOn: Binding(
+                                    get: { model.startsInNewWorktree },
+                                    set: { isOn in
+                                        if isOn, let primaryId = worktreeOptions.primary?.id, let instanceId {
+                                            model.choose(folder: primaryId, on: instanceId)
+                                        }
+                                        model.startsInNewWorktree = isOn
                                     }
-                                    model.startsInNewWorktree = isOn
-                                }
-                            ))
+                                )
+                            )
                             .tint(palette.accent)
                             .accessibilityIdentifier("home.environment.worktree")
                         }
@@ -1476,12 +1507,13 @@ struct AidenHomeEnvironmentSheet: View {
                 guard let instanceId, let chosen else { return }
                 let cacheKey = "\(instanceId):\(chosen.id)"
                 guard worktreesByWorkspace[cacheKey] == nil,
-                      AidenHomeWorktreeOptions.isGitWorkspace(
+                    AidenHomeWorktreeOptions.isGitWorkspace(
                         chosen,
                         offersNewWorktree: flow.homeOffersNewWorktree(in: chosen.id, on: instanceId)
-                      ),
-                      let list = await flow.homeGitWorktrees(for: chosen.id, on: instanceId),
-                      !Task.isCancelled else { return }
+                    ),
+                    let list = await flow.homeGitWorktrees(for: chosen.id, on: instanceId),
+                    !Task.isCancelled
+                else { return }
                 worktreesByWorkspace[cacheKey] = list
                 for item in list {
                     worktreesByWorkspace["\(instanceId):\(item.id)"] = list
@@ -1499,16 +1531,18 @@ struct AidenHomeEnvironmentSheet: View {
 
     private func detail(for folder: AidenWorkspace) -> String? {
         switch (folder.repositoryName, folder.branchName) {
-        case let (repository?, branch?) where repository != folder.name: "\(repository) · \(branch)"
-        case let (_, branch?): branch
-        case let (repository?, nil) where repository != folder.name: repository
+        case (let repository?, let branch?) where repository != folder.name: "\(repository) · \(branch)"
+        case (_, let branch?): branch
+        case (let repository?, nil) where repository != folder.name: repository
         default: nil
         }
     }
 
     private func machineRow(_ machine: AidenNewWorkMachine) -> some View {
         let isPicked = picker.target?.instanceId == machine.id
-        return Button { picker.pick(machine.id) } label: {
+        return Button {
+            picker.pick(machine.id)
+        } label: {
             HStack(spacing: AidenSpacing.m) {
                 AidenMachineChip(label: machine.label)
                     .accessibilityHidden(true)
@@ -1578,4 +1612,3 @@ struct AidenHomeEnvironmentSheet: View {
         .accessibilityIdentifier(identifier)
     }
 }
-

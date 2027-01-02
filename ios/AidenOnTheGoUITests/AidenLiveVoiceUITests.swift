@@ -10,14 +10,17 @@ final class AidenLiveVoiceUITests: XCTestCase {
     }
 
     func testALiveCallOpensFromHomeShowsCaptionsMutesAndEnds() {
-        let app = AidenStateMatrix.launch(scenario: .full, startingTab: "chats", extraArguments: ["-AidenDemoLiveVoice"])
+        let app = AidenStateMatrix.launch(
+            scenario: .full, startingTab: "chats", extraArguments: ["-AidenDemoLiveVoice"])
         let live = app.buttons["home.live"].firstMatch
         XCTAssertTrue(live.waitForExistence(timeout: 15), "Home has no Live button while the Mac offers calls")
         live.tap()
 
-        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Want me to raise it to 30?")).firstMatch
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Want me to raise it to 30?"))
+            .firstMatch
         XCTAssertTrue(answer.waitForExistence(timeout: 10), "The reply's caption never showed")
-        XCTAssertTrue(app.staticTexts["Why are phones timing out?"].firstMatch.exists, "The question's caption is missing")
+        XCTAssertTrue(
+            app.staticTexts["Why are phones timing out?"].firstMatch.exists, "The question's caption is missing")
         XCTAssertTrue(app.descendants(matching: .any)["live.machine"].firstMatch.label.contains("Studio Mac"))
         let status = app.descendants(matching: .any)["live.status"].firstMatch
         XCTAssertTrue(waitForLabel(of: status, containing: "Listening"), "The call read \(status.label)")
@@ -60,14 +63,17 @@ final class AidenLiveVoiceUITests: XCTestCase {
     }
 
     func testTypingInHomesComposerTurnsLiveBackIntoSend() {
-        let app = AidenStateMatrix.launch(scenario: .full, startingTab: "chats", extraArguments: ["-AidenDemoLiveVoice"])
+        let app = AidenStateMatrix.launch(
+            scenario: .full, startingTab: "chats", extraArguments: ["-AidenDemoLiveVoice"])
         let live = app.buttons["home.live"].firstMatch
         XCTAssertTrue(live.waitForExistence(timeout: 15), "Home has no Live button")
-        let field = app.descendants(matching: .any).matching(NSPredicate(
-            format: "elementType == %d OR elementType == %d",
-            XCUIElement.ElementType.textField.rawValue,
-            XCUIElement.ElementType.textView.rawValue
-        )).firstMatch
+        let field = app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "elementType == %d OR elementType == %d",
+                XCUIElement.ElementType.textField.rawValue,
+                XCUIElement.ElementType.textView.rawValue
+            )
+        ).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5), "Home's composer has no field")
         field.tap()
         field.typeText("Hi")
@@ -107,7 +113,8 @@ final class AidenLiveVoiceUITests: XCTestCase {
     }
 
     private func waitForLabel(of element: XCUIElement, containing text: String) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", text), object: element)
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", text), object: element)
         return XCTWaiter.wait(for: [expectation], timeout: 5) == .completed
     }
 

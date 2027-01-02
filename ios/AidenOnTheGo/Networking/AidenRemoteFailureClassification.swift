@@ -121,12 +121,13 @@ enum AidenRemoteFailureClassification {
             return false
         case .invalidResponse, .unexpectedStatus:
             return true
-        case let .server(statusCode, body):
+        case .server(let statusCode, let body):
             switch policy {
-            case let .beforeEffectRefusal(treatsReplayedInternalErrorConflictAsSettled):
+            case .beforeEffectRefusal(let treatsReplayedInternalErrorConflictAsSettled):
                 if treatsReplayedInternalErrorConflictAsSettled,
-                   statusCode == 409,
-                   body.code.rawValue == "internal_error" {
+                    statusCode == 409,
+                    body.code.rawValue == "internal_error"
+                {
                     return false
                 }
                 guard beforeEffectCodes.contains(body.code.rawValue) else {

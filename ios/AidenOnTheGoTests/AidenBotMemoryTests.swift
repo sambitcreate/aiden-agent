@@ -109,7 +109,8 @@ final class AidenBotMemoryTests: XCTestCase {
         return .server(statusCode: status, body: body)
     }
 
-    private func loadedModel(_ transport: FakeBotMemoryTransport, _ memory: AidenBotMemory) async -> AidenBotMemoryModel {
+    private func loadedModel(_ transport: FakeBotMemoryTransport, _ memory: AidenBotMemory) async -> AidenBotMemoryModel
+    {
         transport.queueRead(.success(memory))
         let model = AidenBotMemoryModel(botID: botID, botName: "Scout", transport: transport)
         await model.load()
@@ -145,7 +146,8 @@ final class AidenBotMemoryTests: XCTestCase {
         let model = await loadedModel(transport, try fixtureMemory())
         transport.queueEdit(.success(try editedMemory()))
 
-        let failure = await model.save(target: .user, entryId: "0f1e2d3c4b5a6978", text: "  Prefers short, friendly answers.\n")
+        let failure = await model.save(
+            target: .user, entryId: "0f1e2d3c4b5a6978", text: "  Prefers short, friendly answers.\n")
 
         XCTAssertNil(failure)
         XCTAssertEqual(
@@ -302,7 +304,8 @@ final class AidenBotMemoryTests: XCTestCase {
         transport.queueEdit(.success(try editedMemory()))
         let saving = Task { await model.save(target: .user, entryId: "0f1e2d3c4b5a6978", text: "Prefers tea.") }
         try await waitUntil({ transport.heldEdits == 1 }, what: "the edit")
-        XCTAssertEqual(model.memory?.user.entries.first?.text, "Prefers tea.", "the new text shows before the Mac answers")
+        XCTAssertEqual(
+            model.memory?.user.entries.first?.text, "Prefers tea.", "the new text shows before the Mac answers")
         transport.releaseEdits()
         let failure = await saving.value
         XCTAssertNil(failure)
@@ -339,10 +342,12 @@ final class AidenBotMemoryTests: XCTestCase {
         transport.releaseEdits()
         await first.value
         await second.value
-        XCTAssertEqual(transport.edits.map(\.edit), [
-            .remove(target: .memory, entryId: "a1b2c3d4e5f60718"),
-            .remove(target: .user, entryId: "0f1e2d3c4b5a6978"),
-        ])
+        XCTAssertEqual(
+            transport.edits.map(\.edit),
+            [
+                .remove(target: .memory, entryId: "a1b2c3d4e5f60718"),
+                .remove(target: .user, entryId: "0f1e2d3c4b5a6978"),
+            ])
         XCTAssertNil(model.errorMessage, "no edit is turned away for arriving during another")
         XCTAssertEqual(model.memory?.entryCount, 0)
     }
@@ -393,7 +398,6 @@ private final class FakeNotificationCenter: AidenRunAlertCenter {
     }
 }
 
-@MainActor
 private final class SuspendingPeerNotificationCenter: AidenRunAlertCenter {
     var holdNextAdd = false
     private(set) var heldAdd: CheckedContinuation<Void, Never>?
@@ -401,10 +405,16 @@ private final class SuspendingPeerNotificationCenter: AidenRunAlertCenter {
     func currentAuthorizationStatus() async -> UNAuthorizationStatus { .authorized }
     func requestAlertAuthorization() async -> Bool { true }
     func add(_ request: UNNotificationRequest) async throws {
-        if holdNextAdd { holdNextAdd = false; await withCheckedContinuation { heldAdd = $0 } }
+        if holdNextAdd {
+            holdNextAdd = false
+            await withCheckedContinuation { heldAdd = $0 }
+        }
         posted.append(request)
     }
-    func releaseAdd() { heldAdd?.resume(); heldAdd = nil }
+    func releaseAdd() {
+        heldAdd?.resume()
+        heldAdd = nil
+    }
 }
 
 private final class FakeNotificationFeed: AidenBotRoutineNotificationTransport, @unchecked Sendable {
@@ -414,21 +424,24 @@ private final class FakeNotificationFeed: AidenBotRoutineNotificationTransport, 
     var beforeReturn: (() -> Void)?
 
     func queue(_ feed: AidenBotRoutineNotificationFeed) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         _feeds.append(feed)
     }
 
     var cursors: [String?] {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         return _cursors
     }
 
     func botRoutineNotifications(since: String?) async throws -> AidenBotRoutineNotificationFeed {
-        lock.lock(); defer { lock.unlock() }
-        _cursors.append(since)
-        guard !_feeds.isEmpty else { throw URLError(.notConnectedToInternet) }
-        beforeReturn?()
-        return _feeds.removeFirst()
+        try lock.withLock {
+            _cursors.append(since)
+            guard !_feeds.isEmpty else { throw URLError(.notConnectedToInternet) }
+            beforeReturn?()
+            return _feeds.removeFirst()
+        }
     }
 }
 
@@ -449,7 +462,9 @@ final class AidenBotRoutineNotifierTests: XCTestCase {
         super.tearDown()
     }
 
-    private func feed(_ items: [(id: String, finishedAt: String)], now: String) throws -> AidenBotRoutineNotificationFeed {
+    private func feed(_ items: [(id: String, finishedAt: String)], now: String) throws
+        -> AidenBotRoutineNotificationFeed
+    {
         let notifications: [[String: Any]] = items.map { item in
             [
                 "id": item.id, "botId": "bot_fixture_01", "botName": "Scout",
@@ -465,158 +480,262 @@ final class AidenBotRoutineNotifierTests: XCTestCase {
     }
 
     private func peerFeed(now: String) throws -> AidenBotRoutineNotificationFeed {
-        try AidenRemoteJSONDecoder.decode(AidenBotRoutineNotificationFeed.self, from: JSONSerialization.data(withJSONObject: ["notifications": [[
-            "id": "peer_root_final_one", "kind": "peer", "botId": "bot_fixture_01", "botName": "Planner", "routineName": "Review complete",
-            "finishedAt": "2026-11-03T12:00:00.000Z", "preview": "The final review includes the peer’s findings."
-        ]], "now": now]))
+        try AidenRemoteJSONDecoder.decode(
+            AidenBotRoutineNotificationFeed.self,
+            from: JSONSerialization.data(withJSONObject: [
+                "notifications": [
+                    [
+                        "id": "peer_root_final_one", "kind": "peer", "botId": "bot_fixture_01", "botName": "Planner",
+                        "routineName": "Review complete",
+                        "finishedAt": "2026-11-03T12:00:00.000Z",
+                        "preview": "The final review includes the peer’s findings.",
+                    ]
+                ], "now": now,
+            ]))
     }
-    private var allAudienceGrants: Set<AidenRemoteCapability> { [.botRead, .chatRead, .botPeers, .botMessaging, .botIssues, .botAccessRequests] }
+    private var allAudienceGrants: Set<AidenRemoteCapability> {
+        [.botRead, .chatRead, .botPeers, .botMessaging, .botIssues, .botAccessRequests]
+    }
 
-    private func installation(held: Set<AidenRemoteCapability>, offered: Set<AidenRemoteCapability>? = nil, legacy: Bool = false) throws -> AidenInstallation {
+    private func installation(
+        held: Set<AidenRemoteCapability>, offered: Set<AidenRemoteCapability>? = nil, legacy: Bool = false
+    ) throws -> AidenInstallation {
         var object: [String: Any] = [
             "instanceId": instance, "deviceId": "phone", "name": "Host", "endpoint": "https://host.test/api/aiden/v1",
             "serverSpkiSha256": "sha256/" + String(repeating: "A", count: 43),
-            "deviceCapabilities": held.map(\.rawValue), "serverCapabilities": legacy ? NSNull() : (offered ?? allAudienceGrants).map(\.rawValue), "createdAt": "2026-11-03T10:00:00.000Z",
+            "deviceCapabilities": held.map(\.rawValue),
+            "serverCapabilities": legacy ? NSNull() : (offered ?? allAudienceGrants).map(\.rawValue),
+            "createdAt": "2026-11-03T10:00:00.000Z",
         ]
         if legacy { object.removeValue(forKey: "serverCapabilities") }
-        return try AidenRemoteJSONDecoder.decode(AidenInstallation.self, from: JSONSerialization.data(withJSONObject: object))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenInstallation.self, from: JSONSerialization.data(withJSONObject: object))
     }
-    private func host(held: Set<AidenRemoteCapability>, offered: Set<AidenRemoteCapability>? = nil, legacy: Bool = false) -> AidenServer {
-        AidenServer(protocolVersion: 1, instanceId: instance, name: "Host", appVersion: "test", capabilities: Array(held), serverCapabilities: legacy ? nil : Array(offered ?? allAudienceGrants), connectionMode: .lan, minimumClientVersion: nil, serverTime: Date())
+    private func host(
+        held: Set<AidenRemoteCapability>, offered: Set<AidenRemoteCapability>? = nil, legacy: Bool = false
+    ) -> AidenServer {
+        AidenServer(
+            protocolVersion: 1, instanceId: instance, name: "Host", appVersion: "test", capabilities: Array(held),
+            serverCapabilities: legacy ? nil : Array(offered ?? allAudienceGrants), connectionMode: .lan,
+            minimumClientVersion: nil, serverTime: Date())
     }
-    private func audience(_ held: Set<AidenRemoteCapability>, offered: Set<AidenRemoteCapability>? = nil, hostHeld: Set<AidenRemoteCapability>? = nil) throws -> Set<AidenRemoteCapability> {
-        AidenBotRoutineNotifier.audienceGrants(installation: try installation(held: held, offered: offered), server: host(held: hostHeld ?? held, offered: offered))
+    private func audience(
+        _ held: Set<AidenRemoteCapability>, offered: Set<AidenRemoteCapability>? = nil,
+        hostHeld: Set<AidenRemoteCapability>? = nil
+    ) throws -> Set<AidenRemoteCapability> {
+        AidenBotRoutineNotifier.audienceGrants(
+            installation: try installation(held: held, offered: offered),
+            server: host(held: hostHeld ?? held, offered: offered))
     }
 
     private func projectedFeed(kind: String, title: String = "Needs you") throws -> AidenBotRoutineNotificationFeed {
-        try AidenRemoteJSONDecoder.decode(AidenBotRoutineNotificationFeed.self, from: JSONSerialization.data(withJSONObject: ["notifications": [[
-            "id": "projected-final", "kind": kind, "botId": "bot_fixture_01", "botName": "Planner", "routineName": title,
-            "finishedAt": "2026-11-03T12:00:00.000Z", "preview": "A bounded host preview."
-        ]], "now": "2026-11-03T12:01:00.000Z"]))
+        try AidenRemoteJSONDecoder.decode(
+            AidenBotRoutineNotificationFeed.self,
+            from: JSONSerialization.data(withJSONObject: [
+                "notifications": [
+                    [
+                        "id": "projected-final", "kind": kind, "botId": "bot_fixture_01", "botName": "Planner",
+                        "routineName": title,
+                        "finishedAt": "2026-11-03T12:00:00.000Z", "preview": "A bounded host preview.",
+                    ]
+                ], "now": "2026-11-03T12:01:00.000Z",
+            ]))
     }
 
     func testMessageAndIssueProjectionLossBeforePostKeepsCursorAndReceipts() async throws {
-        for (kind, capability) in [("message", AidenRemoteCapability.botMessaging), ("issue", .botIssues), ("issue", .botAccessRequests)] {
+        for (kind, capability) in [
+            ("message", AidenRemoteCapability.botMessaging), ("issue", .botIssues), ("issue", .botAccessRequests),
+        ] {
             for boundary in ["fetch", "permission"] {
                 defaults.removePersistentDomain(forName: suiteName)
                 let start = "2026-11-03T11:00:00.000Z"
                 defaults.set(start, forKey: AidenBotRoutineNotifier.cursorKey(instance))
                 defaults.set(["prior-receipt"], forKey: AidenBotRoutineNotifier.deliveredKey(instance))
-                let center = FakeNotificationCenter(); let transport = FakeNotificationFeed()
+                let center = FakeNotificationCenter()
+                let transport = FakeNotificationFeed()
                 let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
                 var installed = try installation(held: allAudienceGrants)
                 let server = host(held: allAudienceGrants)
                 let reduced = try installation(held: allAudienceGrants.subtracting([capability]))
-                if boundary == "fetch" { transport.beforeReturn = { installed = reduced } }
-                else { center.status = .notDetermined; center.beforeAuthorization = { installed = reduced } }
+                if boundary == "fetch" {
+                    transport.beforeReturn = { installed = reduced }
+                } else {
+                    center.status = .notDetermined
+                    center.beforeAuthorization = { installed = reduced }
+                }
                 transport.queue(try projectedFeed(kind: kind))
-                await notifier.deliverFromHost(instanceId: instance, transport: transport, installation: { installed }, server: { server })
+                await notifier.deliverFromHost(
+                    instanceId: instance, transport: transport, installation: { installed }, server: { server })
                 XCTAssertTrue(center.posted.isEmpty, "\(kind) / \(capability) / \(boundary)")
                 XCTAssertEqual(defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instance)), start)
-                XCTAssertEqual(defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)), ["prior-receipt"])
+                XCTAssertEqual(
+                    defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)), ["prior-receipt"])
             }
         }
     }
 
     func testMessageAndIssueGrantLossDuringSystemPostRetainsOriginalProgressUntilFreshFetch() async throws {
-        for (kind, capability) in [("message", AidenRemoteCapability.botMessaging), ("issue", .botIssues), ("issue", .botAccessRequests)] {
+        for (kind, capability) in [
+            ("message", AidenRemoteCapability.botMessaging), ("issue", .botIssues), ("issue", .botAccessRequests),
+        ] {
             defaults.removePersistentDomain(forName: suiteName)
             let start = "2026-11-03T11:00:00.000Z"
             defaults.set(start, forKey: AidenBotRoutineNotifier.cursorKey(instance))
             defaults.set(["prior-receipt"], forKey: AidenBotRoutineNotifier.deliveredKey(instance))
-            let center = SuspendingPeerNotificationCenter(); let transport = FakeNotificationFeed()
+            let center = SuspendingPeerNotificationCenter()
+            let transport = FakeNotificationFeed()
             let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
             var installed = try installation(held: allAudienceGrants)
             let server = host(held: allAudienceGrants)
-            transport.queue(try projectedFeed(kind: kind)); center.holdNextAdd = true
-            let posting = Task { await notifier.deliverFromHost(instanceId: instance, transport: transport, installation: { installed }, server: { server }) }
+            transport.queue(try projectedFeed(kind: kind))
+            center.holdNextAdd = true
+            let posting = Task {
+                await notifier.deliverFromHost(
+                    instanceId: instance, transport: transport, installation: { installed }, server: { server })
+            }
             while center.heldAdd == nil { await Task.yield() }
             installed = try installation(held: allAudienceGrants.subtracting([capability]))
-            center.releaseAdd(); await posting.value
+            center.releaseAdd()
+            await posting.value
             XCTAssertEqual(center.posted.count, 1)
             XCTAssertEqual(defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instance)), start)
-            XCTAssertEqual(defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)), ["prior-receipt"])
+            XCTAssertEqual(
+                defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)), ["prior-receipt"])
             installed = try installation(held: allAudienceGrants)
             transport.queue(try projectedFeed(kind: kind))
-            await notifier.deliverFromHost(instanceId: instance, transport: transport, installation: { installed }, server: { server })
-            XCTAssertEqual(defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)), ["prior-receipt", "projected-final"])
+            await notifier.deliverFromHost(
+                instanceId: instance, transport: transport, installation: { installed }, server: { server })
+            XCTAssertEqual(
+                defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)),
+                ["prior-receipt", "projected-final"])
         }
     }
 
     func testAudienceRequiresAcceptedAndCurrentHostGrantsRatherThanOffersAlone() async throws {
         let offered = allAudienceGrants
-        XCTAssertFalse(try audience(offered.subtracting([.botMessaging]), offered: offered, hostHeld: offered).contains(.botMessaging))
-        XCTAssertFalse(try audience(offered, offered: offered, hostHeld: offered.subtracting([.botIssues])).contains(.botIssues))
+        XCTAssertFalse(
+            try audience(offered.subtracting([.botMessaging]), offered: offered, hostHeld: offered).contains(
+                .botMessaging))
+        XCTAssertFalse(
+            try audience(offered, offered: offered, hostHeld: offered.subtracting([.botIssues])).contains(.botIssues))
     }
 
     func testProductionAudienceRejectsOfferedOnlyMessagesAndMissingOptInsButKeepsLegacyRoutineFeed() async throws {
-        let center = FakeNotificationCenter(); let transport = FakeNotificationFeed()
+        let center = FakeNotificationCenter()
+        let transport = FakeNotificationFeed()
         let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
         let start = "2026-11-03T11:00:00.000Z"
         defaults.set(start, forKey: AidenBotRoutineNotifier.cursorKey(instance))
         var installed = try installation(held: allAudienceGrants.subtracting([.botMessaging]))
         var server = host(held: allAudienceGrants)
         transport.queue(try projectedFeed(kind: "message"))
-        await notifier.deliverFromHost(instanceId: instance, transport: transport, installation: { installed }, server: { server })
+        await notifier.deliverFromHost(
+            instanceId: instance, transport: transport, installation: { installed }, server: { server })
         XCTAssertTrue(center.posted.isEmpty)
         installed = try installation(held: allAudienceGrants)
         server = host(held: allAudienceGrants, legacy: true)
         transport.queue(try projectedFeed(kind: "message"))
-        await notifier.deliverFromHost(instanceId: instance, transport: transport, installation: { installed }, server: { server })
+        await notifier.deliverFromHost(
+            instanceId: instance, transport: transport, installation: { installed }, server: { server })
         XCTAssertTrue(center.posted.isEmpty, "Missing optional support never infers a messaging opt-in")
         installed = try installation(held: allAudienceGrants, legacy: true)
         server = host(held: allAudienceGrants)
         transport.queue(try projectedFeed(kind: "message"))
-        await notifier.deliverFromHost(instanceId: instance, transport: transport, installation: { installed }, server: { server })
+        await notifier.deliverFromHost(
+            instanceId: instance, transport: transport, installation: { installed }, server: { server })
         XCTAssertTrue(center.posted.isEmpty, "Missing accepted support inventory never infers a messaging opt-in")
         installed = try installation(held: [.botRead, .chatRead])
         server = host(held: [.botRead, .chatRead], legacy: true)
         transport.queue(try feed([("legacy-routine", "2026-11-03T12:00:00.000Z")], now: "2026-11-03T12:01:00.000Z"))
-        await notifier.deliverFromHost(instanceId: instance, transport: transport, installation: { installed }, server: { server })
+        await notifier.deliverFromHost(
+            instanceId: instance, transport: transport, installation: { installed }, server: { server })
         XCTAssertEqual(center.posted.map(\.identifier), ["aiden.bot-routine.\(instance).legacy-routine"])
     }
 
     func testPeerFinalNotificationRequiresCurrentCapabilityDeduplicatesAndOpensInitiatorChat() async throws {
-        let center = FakeNotificationCenter(); let transport = FakeNotificationFeed(); let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
+        let center = FakeNotificationCenter()
+        let transport = FakeNotificationFeed()
+        let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
         transport.queue(try feed([], now: "2026-11-03T11:00:00.000Z"))
         for _ in 0..<3 { transport.queue(try peerFeed(now: "2026-11-03T12:01:00.000Z")) }
-        await notifier.deliver(instanceId: instance, transport: transport, currentGrants: { [.botRead, .chatRead, .botPeers] })
+        await notifier.deliver(
+            instanceId: instance, transport: transport, currentGrants: { [.botRead, .chatRead, .botPeers] })
         await notifier.deliver(instanceId: instance, transport: transport, currentGrants: { [.botRead, .chatRead] })
-        XCTAssertTrue(center.posted.isEmpty); XCTAssertEqual(defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instance)), "2026-11-03T11:00:00.000Z", "A late grant loss cannot consume a final update")
-        await notifier.deliver(instanceId: instance, transport: transport, currentGrants: { [.botRead, .chatRead, .botPeers] })
-        await notifier.deliver(instanceId: instance, transport: transport, currentGrants: { [.botRead, .chatRead, .botPeers] })
-        XCTAssertEqual(center.posted.count, 1); XCTAssertEqual(center.posted.first?.identifier, "aiden.bot-routine.\(instance).peer_root_final_one")
-        let content = try XCTUnwrap(center.posted.first?.content); XCTAssertEqual(content.threadIdentifier, "aiden.bot-peer.\(instance).bot_fixture_01")
-        XCTAssertEqual(AidenRunAlertNotifier.deepLink(from: content.userInfo), AidenDeepLink.botChatURL(instanceId: instance, botId: "bot_fixture_01"))
+        XCTAssertTrue(center.posted.isEmpty)
+        XCTAssertEqual(
+            defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instance)), "2026-11-03T11:00:00.000Z",
+            "A late grant loss cannot consume a final update")
+        await notifier.deliver(
+            instanceId: instance, transport: transport, currentGrants: { [.botRead, .chatRead, .botPeers] })
+        await notifier.deliver(
+            instanceId: instance, transport: transport, currentGrants: { [.botRead, .chatRead, .botPeers] })
+        XCTAssertEqual(center.posted.count, 1)
+        XCTAssertEqual(center.posted.first?.identifier, "aiden.bot-routine.\(instance).peer_root_final_one")
+        let content = try XCTUnwrap(center.posted.first?.content)
+        XCTAssertEqual(content.threadIdentifier, "aiden.bot-peer.\(instance).bot_fixture_01")
+        XCTAssertEqual(
+            AidenRunAlertNotifier.deepLink(from: content.userInfo),
+            AidenDeepLink.botChatURL(instanceId: instance, botId: "bot_fixture_01"))
     }
     func testPeerGrantLossDuringAwaitedNotificationPostDoesNotConsumeCursorOrDeliveredID() async throws {
-        let center = SuspendingPeerNotificationCenter(); let transport = FakeNotificationFeed()
-        let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center); var allowsPeers = true
+        let center = SuspendingPeerNotificationCenter()
+        let transport = FakeNotificationFeed()
+        let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
+        var allowsPeers = true
         transport.queue(try feed([], now: "2026-11-03T11:00:00.000Z"))
-        await notifier.deliver(instanceId: instance, transport: transport, currentGrants: { allowsPeers ? [.botRead, .chatRead, .botPeers] : [.botRead, .chatRead] })
-        transport.queue(try peerFeed(now: "2026-11-03T12:01:00.000Z")); center.holdNextAdd = true
-        let posting = Task { await notifier.deliver(instanceId: instance, transport: transport, currentGrants: { allowsPeers ? [.botRead, .chatRead, .botPeers] : [.botRead, .chatRead] }) }
+        await notifier.deliver(
+            instanceId: instance, transport: transport,
+            currentGrants: { allowsPeers ? [.botRead, .chatRead, .botPeers] : [.botRead, .chatRead] })
+        transport.queue(try peerFeed(now: "2026-11-03T12:01:00.000Z"))
+        center.holdNextAdd = true
+        let posting = Task {
+            await notifier.deliver(
+                instanceId: instance, transport: transport,
+                currentGrants: { allowsPeers ? [.botRead, .chatRead, .botPeers] : [.botRead, .chatRead] })
+        }
         while center.heldAdd == nil { await Task.yield() }
-        allowsPeers = false; center.releaseAdd(); await posting.value
-        XCTAssertEqual(center.posted.count, 1, "The system may already have accepted the banner; no removal API is assumed")
+        allowsPeers = false
+        center.releaseAdd()
+        await posting.value
+        XCTAssertEqual(
+            center.posted.count, 1, "The system may already have accepted the banner; no removal API is assumed")
         XCTAssertEqual(defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instance)), "2026-11-03T11:00:00.000Z")
-        XCTAssertFalse((defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)) ?? []).contains("peer_root_final_one"))
-        allowsPeers = true; transport.queue(try peerFeed(now: "2026-11-03T12:01:00.000Z"))
-        await notifier.deliver(instanceId: instance, transport: transport, currentGrants: { allowsPeers ? [.botRead, .chatRead, .botPeers] : [.botRead, .chatRead] })
-        XCTAssertEqual(center.posted.map(\.identifier), ["aiden.bot-routine.\(instance).peer_root_final_one", "aiden.bot-routine.\(instance).peer_root_final_one"])
-        XCTAssertEqual(defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)), ["peer_root_final_one"])
+        XCTAssertFalse(
+            (defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)) ?? []).contains(
+                "peer_root_final_one"))
+        allowsPeers = true
+        transport.queue(try peerFeed(now: "2026-11-03T12:01:00.000Z"))
+        await notifier.deliver(
+            instanceId: instance, transport: transport,
+            currentGrants: { allowsPeers ? [.botRead, .chatRead, .botPeers] : [.botRead, .chatRead] })
+        XCTAssertEqual(
+            center.posted.map(\.identifier),
+            ["aiden.bot-routine.\(instance).peer_root_final_one", "aiden.bot-routine.\(instance).peer_root_final_one"])
+        XCTAssertEqual(
+            defaults.stringArray(forKey: AidenBotRoutineNotifier.deliveredKey(instance)), ["peer_root_final_one"])
     }
     func testPairingPurgeDuringAwaitedNotificationPostCannotRecreateOldCursorOrReceipts() async throws {
-        let center = SuspendingPeerNotificationCenter(); let transport = FakeNotificationFeed()
-        let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center); var current = true
+        let center = SuspendingPeerNotificationCenter()
+        let transport = FakeNotificationFeed()
+        let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
+        var current = true
         transport.queue(try feed([], now: "2026-11-03T11:00:00.000Z"))
-        await notifier.deliver(instanceId: instance, transport: transport, isCurrent: { current }, currentGrants: { [.botRead, .chatRead, .botPeers] })
-        transport.queue(try peerFeed(now: "2026-11-03T12:01:00.000Z")); center.holdNextAdd = true
-        let posting = Task { await notifier.deliver(instanceId: instance, transport: transport, isCurrent: { current }, currentGrants: { [.botRead, .chatRead, .botPeers] }) }
+        await notifier.deliver(
+            instanceId: instance, transport: transport, isCurrent: { current },
+            currentGrants: { [.botRead, .chatRead, .botPeers] })
+        transport.queue(try peerFeed(now: "2026-11-03T12:01:00.000Z"))
+        center.holdNextAdd = true
+        let posting = Task {
+            await notifier.deliver(
+                instanceId: instance, transport: transport, isCurrent: { current },
+                currentGrants: { [.botRead, .chatRead, .botPeers] })
+        }
         while center.heldAdd == nil { await Task.yield() }
         current = false
-        defaults.removeObject(forKey: AidenBotRoutineNotifier.cursorKey(instance)); defaults.removeObject(forKey: AidenBotRoutineNotifier.deliveredKey(instance))
-        center.releaseAdd(); await posting.value
+        defaults.removeObject(forKey: AidenBotRoutineNotifier.cursorKey(instance))
+        defaults.removeObject(forKey: AidenBotRoutineNotifier.deliveredKey(instance))
+        center.releaseAdd()
+        await posting.value
         XCTAssertEqual(center.posted.count, 1)
         XCTAssertNil(defaults.object(forKey: AidenBotRoutineNotifier.cursorKey(instance)))
         XCTAssertNil(defaults.object(forKey: AidenBotRoutineNotifier.deliveredKey(instance)))
@@ -624,14 +743,28 @@ final class AidenBotRoutineNotifierTests: XCTestCase {
 
     func testPeerNotificationRejectsRoutineAuthorityFieldsAndStalePairingNeverPosts() async throws {
         let parsed = try peerFeed(now: "2026-11-03T12:01:00.000Z")
-        var item = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(parsed.notifications[0])) as? [String: Any]); item["routineId"] = "routine_other"
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenBotRoutineNotification.self, from: JSONSerialization.data(withJSONObject: item)))
-        item.removeValue(forKey: "routineId"); item["status"] = "succeeded"
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenBotRoutineNotification.self, from: JSONSerialization.data(withJSONObject: item)))
-        let center = FakeNotificationCenter(); let transport = FakeNotificationFeed(); let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
-        transport.queue(try feed([], now: "2026-11-03T11:00:00.000Z")); await notifier.deliver(instanceId: instance, transport: transport)
-        transport.queue(parsed); await notifier.deliver(instanceId: instance, transport: transport, isCurrent: { false }, currentGrants: { [.botRead, .chatRead, .botPeers] })
-        XCTAssertTrue(center.posted.isEmpty); XCTAssertEqual(defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instance)), "2026-11-03T11:00:00.000Z")
+        var item = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(parsed.notifications[0])) as? [String: Any])
+        item["routineId"] = "routine_other"
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decode(
+                AidenBotRoutineNotification.self, from: JSONSerialization.data(withJSONObject: item)))
+        item.removeValue(forKey: "routineId")
+        item["status"] = "succeeded"
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decode(
+                AidenBotRoutineNotification.self, from: JSONSerialization.data(withJSONObject: item)))
+        let center = FakeNotificationCenter()
+        let transport = FakeNotificationFeed()
+        let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
+        transport.queue(try feed([], now: "2026-11-03T11:00:00.000Z"))
+        await notifier.deliver(instanceId: instance, transport: transport)
+        transport.queue(parsed)
+        await notifier.deliver(
+            instanceId: instance, transport: transport, isCurrent: { false },
+            currentGrants: { [.botRead, .chatRead, .botPeers] })
+        XCTAssertTrue(center.posted.isEmpty)
+        XCTAssertEqual(defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instance)), "2026-11-03T11:00:00.000Z")
     }
 
     func testFirstPollBaselinesThenPostsEachNewRunOnceAndOpensTheBotChat() async throws {
@@ -663,9 +796,11 @@ final class AidenBotRoutineNotifierTests: XCTestCase {
         let transport = FakeNotificationFeed()
         let notifier = AidenBotRoutineNotifier(defaults: defaults, center: center)
         transport.queue(try feed([], now: "2026-08-19T15:00:00.000Z"))
-        transport.queue(try feed([
-            ("run_a", "2026-08-19T15:10:00.000Z"), ("run_b", "2026-08-19T15:20:00.000Z"),
-        ], now: "2026-08-19T16:00:00.000Z"))
+        transport.queue(
+            try feed(
+                [
+                    ("run_a", "2026-08-19T15:10:00.000Z"), ("run_b", "2026-08-19T15:20:00.000Z"),
+                ], now: "2026-08-19T16:00:00.000Z"))
         transport.queue(try feed([("run_b", "2026-08-19T15:20:00.000Z")], now: "2026-08-19T16:10:00.000Z"))
 
         await notifier.deliver(instanceId: instance, transport: transport)
@@ -674,7 +809,8 @@ final class AidenBotRoutineNotifierTests: XCTestCase {
         XCTAssertTrue(center.posted.isEmpty)
         await notifier.deliver(instanceId: instance, transport: transport)
 
-        XCTAssertEqual(transport.cursors.last, "2026-08-19T15:00:00.000Z", "the cursor did not move past the failed run")
+        XCTAssertEqual(
+            transport.cursors.last, "2026-08-19T15:00:00.000Z", "the cursor did not move past the failed run")
         XCTAssertEqual(center.posted.map(\.identifier), ["aiden.bot-routine.\(instance).run_b"])
     }
 
@@ -749,7 +885,8 @@ final class AidenBotRoutineNotifierTests: XCTestCase {
                 responder.requests(instanceId: instanceId).contains("GET /bots/routine-notifications"),
                 "\(instanceId) was never asked"
             )
-            XCTAssertEqual(defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instanceId)), "2026-08-19T15:00:00.000Z")
+            XCTAssertEqual(
+                defaults.string(forKey: AidenBotRoutineNotifier.cursorKey(instanceId)), "2026-08-19T15:00:00.000Z")
         }
         XCTAssertFalse(responder.requests(instanceId: "build").contains("GET /bots/routine-notifications"))
     }

@@ -70,7 +70,9 @@ struct AidenAgentSliderSheet: View {
                     content(state)
                         .padding(.horizontal, 20)
                         .padding(.bottom, 20)
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        .onGeometryChange(for: CGSize.self) {
+                            $0.size
+                        } action: { size in
                             // A new width (rotation, a Duo fold, a size-class
                             // change) or text size measures afresh, so the
                             // sheet can shrink. Otherwise it only grows, so
@@ -141,7 +143,8 @@ struct AidenAgentSliderSheet: View {
                 onStep: { model.stepAgentSlider($0) }
             )
 
-            let actions = dynamicTypeSize.isAccessibilitySize
+            let actions =
+                dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                 : AnyLayout(HStackLayout(spacing: 10))
             actions {
@@ -290,8 +293,14 @@ struct AidenAgentSliderTrack: View {
         }
         .focusable()
         .focused($isFocused)
-        .onKeyPress(.leftArrow) { onStep(-1); return .handled }
-        .onKeyPress(.rightArrow) { onStep(1); return .handled }
+        .onKeyPress(.leftArrow) {
+            onStep(-1)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            onStep(1)
+            return .handled
+        }
         .accessibilityElement()
         .accessibilityLabel("Agent Slider")
         .accessibilityValue(valueText)
@@ -366,7 +375,9 @@ struct AidenAgentSliderDrag: Equatable, Sendable {
 
     /// The runnable stop nearest `location` on a track `width` wide whose
     /// stops are spread evenly between `inset` from each end.
-    static func nearestAvailableStop(_ isAvailable: [Bool], to location: CGFloat, width: CGFloat, inset: CGFloat) -> Int? {
+    static func nearestAvailableStop(_ isAvailable: [Bool], to location: CGFloat, width: CGFloat, inset: CGFloat)
+        -> Int?
+    {
         let span = max(width - inset * 2, 0)
         let gaps = CGFloat(max(isAvailable.count - 1, 1))
         func x(_ index: Int) -> CGFloat { inset + span * CGFloat(index) / gaps }

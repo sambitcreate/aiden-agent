@@ -8,7 +8,8 @@ enum AidenNewWorktreeCopy {
     static let toggle = "New worktree"
     static let settingUp = "Setting up worktree…"
     static let hint = "Your first message starts this chat in its own worktree on your computer."
-    static let noLongerOffered = "New worktree isn’t available for this chat any more, so your message wasn’t sent. Send it again to use the chat’s own folder."
+    static let noLongerOffered =
+        "New worktree isn’t available for this chat any more, so your message wasn’t sent. Send it again to use the chat’s own folder."
 }
 
 /// Which key the next New worktree request carries.
@@ -39,7 +40,8 @@ enum AidenNewWorktreeAvailability {
         hasCommits: Bool?
     ) -> Bool {
         guard !chat.isBotChat, chat.messages.isEmpty,
-              let workspace, workspace.id == chat.workspaceId else { return false }
+            let workspace, workspace.id == chat.workspaceId
+        else { return false }
         return isOffered(in: workspace, server: server, hasCommits: hasCommits)
     }
 
@@ -48,11 +50,12 @@ enum AidenNewWorktreeAvailability {
     /// worktree, on a Mac that offers it to this phone.
     static func isOffered(in workspace: AidenWorkspace, server: AidenServer?, hasCommits: Bool? = nil) -> Bool {
         guard workspace.hasFolder, !workspace.isManagedWorktree, workspace.permission != .none,
-              let server,
-              server.serverCapabilities?.contains(.chatNewWorktree) == true,
-              server.capabilities.contains(.chatNewWorktree),
-              server.capabilities.contains(.gitWrite),
-              server.capabilities.contains(.chatWrite) else { return false }
+            let server,
+            server.serverCapabilities?.contains(.chatNewWorktree) == true,
+            server.capabilities.contains(.chatNewWorktree),
+            server.capabilities.contains(.gitWrite),
+            server.capabilities.contains(.chatWrite)
+        else { return false }
         return hasCommits != false
     }
 
@@ -70,7 +73,9 @@ struct AidenNewWorktreeChip: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        Button { isOn.toggle() } label: {
+        Button {
+            isOn.toggle()
+        } label: {
             AidenProgressChipLabel(
                 systemImage: isOn ? "checkmark.circle.fill" : "arrow.triangle.branch",
                 title: AidenNewWorktreeCopy.toggle,

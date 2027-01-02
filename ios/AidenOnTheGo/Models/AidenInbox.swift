@@ -64,7 +64,9 @@ struct AidenChatInboxSignals: Codable, Equatable, Sendable {
         let paired = bucket != nil && sortAt != nil
         self.bucket = paired ? bucket : nil
         self.sortAt = paired ? sortAt : nil
-        self.lastAssistantMessageId = lastAssistantMessageId.flatMap { AidenChatSummary.isValidIdentifier($0) ? $0 : nil }
+        self.lastAssistantMessageId = lastAssistantMessageId.flatMap {
+            AidenChatSummary.isValidIdentifier($0) ? $0 : nil
+        }
         self.lastAssistantAt = lastAssistantAt
         self.attentionSince = attentionSince
         self.runStartedAt = runStartedAt
@@ -80,7 +82,8 @@ struct AidenChatInboxSignals: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         func date(_ key: CodingKeys) -> Date? { (try? values.decodeIfPresent(Date.self, forKey: key)) ?? nil }
         self.init(
-            bucket: ((try? values.decodeIfPresent(String.self, forKey: .bucket)) ?? nil).flatMap(AidenInboxBucket.init(rawValue:)),
+            bucket: ((try? values.decodeIfPresent(String.self, forKey: .bucket)) ?? nil).flatMap(
+                AidenInboxBucket.init(rawValue:)),
             sortAt: date(.sortAt),
             lastAssistantMessageId: try? values.decode(String.self, forKey: .lastAssistantMessageId),
             lastAssistantAt: date(.lastAssistantAt),
@@ -101,7 +104,8 @@ struct AidenChatInboxSignals: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case bucket, sortAt, lastAssistantMessageId, lastAssistantAt, attentionSince, runStartedAt, pinnedAt, doneAt, snoozedUntil, triageRevision
+        case bucket, sortAt, lastAssistantMessageId, lastAssistantAt, attentionSince, runStartedAt, pinnedAt, doneAt,
+            snoozedUntil, triageRevision
     }
 }
 
@@ -122,7 +126,8 @@ extension AidenChatInboxSignals {
     func admitting(_ chat: AidenChat) -> Self {
         var signals = self
         guard let newest = chat.messages.last(where: \.isInboxReply),
-              newest.createdAt > (lastAssistantAt ?? .distantPast) else { return signals }
+            newest.createdAt > (lastAssistantAt ?? .distantPast)
+        else { return signals }
         signals.lastAssistantMessageId = newest.id
         signals.lastAssistantAt = newest.createdAt
         signals.invalidateHostPlacement()
@@ -335,7 +340,9 @@ enum AidenInbox {
             return AidenInboxRowOffer(markRead: markRead, done: false, snooze: false, alsoMarkRead: false)
         }
         let hold = triageHold(Signals(summary: summary, isOpen: isOpen), now: now)
-        return AidenInboxRowOffer(markRead: markRead, done: !hold.done, snooze: !hold.snoozed, undone: hold.done, wake: hold.snoozed, alsoMarkRead: alsoMarkRead)
+        return AidenInboxRowOffer(
+            markRead: markRead, done: !hold.done, snooze: !hold.snoozed, undone: hold.done, wake: hold.snoozed,
+            alsoMarkRead: alsoMarkRead)
     }
 
     /// Done or Snooze on unseen failed output also reads it, so the row
@@ -350,7 +357,10 @@ enum AidenInbox {
         var inverse = AidenChatTriageChange()
         let hold = triageHold(Signals(summary: before, isOpen: false), now: now)
         if change.pinned != nil { inverse.pinned = before.inbox.pinnedAt != nil }
-        if change.done != nil { inverse.done = hold.done; inverse.restoreDoneAt = hold.done ? before.inbox.doneAt : nil }
+        if change.done != nil {
+            inverse.done = hold.done
+            inverse.restoreDoneAt = hold.done ? before.inbox.doneAt : nil
+        }
         if change.snooze != nil {
             if hold.snoozed, let until = before.inbox.snoozedUntil {
                 inverse.snooze = .until(until)
@@ -376,7 +386,8 @@ enum AidenInbox {
         var row = current
         func restore<Value: Equatable>(_ field: WritableKeyPath<AidenChatSummary, Value>) {
             guard optimistic[keyPath: field] != before[keyPath: field],
-                  current[keyPath: field] == optimistic[keyPath: field] else { return }
+                current[keyPath: field] == optimistic[keyPath: field]
+            else { return }
             row[keyPath: field] = before[keyPath: field]
         }
         restore(\.inbox.pinnedAt)
@@ -454,8 +465,11 @@ struct AidenInboxProjection: Equatable {
         for chat in chats {
             guard let workspaceName = workspaceNames[chat.workspaceId] else { continue }
             if searching,
-               !chat.title.localizedCaseInsensitiveContains(query),
-               !workspaceName.localizedCaseInsensitiveContains(query) { continue }
+                !chat.title.localizedCaseInsensitiveContains(query),
+                !workspaceName.localizedCaseInsensitiveContains(query)
+            {
+                continue
+            }
             let isOpen = chat.id == openChatID
             var placement = AidenInbox.placement(for: chat, isOpen: isOpen, now: now, recentWindow: recentWindow)
             if searching, placement.section == nil {
@@ -628,11 +642,12 @@ extension AidenChatTriageChange {
             var style = Date.FormatStyle(date: .omitted, time: .shortened)
             style.timeZone = calendar.timeZone
             let time = date.formatted(style)
-            let days = calendar.dateComponents(
-                [.day],
-                from: calendar.startOfDay(for: now),
-                to: calendar.startOfDay(for: date)
-            ).day ?? 0
+            let days =
+                calendar.dateComponents(
+                    [.day],
+                    from: calendar.startOfDay(for: now),
+                    to: calendar.startOfDay(for: date)
+                ).day ?? 0
             let day: String
             switch days {
             case ...0: day = String(localized: "today")

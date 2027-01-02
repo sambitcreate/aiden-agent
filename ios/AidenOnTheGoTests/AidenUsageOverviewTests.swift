@@ -6,14 +6,17 @@ import XCTest
 @MainActor
 final class AidenUsageOverviewTests: XCTestCase {
     private func tokens(_ total: Int) -> AidenUsageTokens {
-        AidenUsageTokens(input: total, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: nil, reasoning: 0, total: total)
+        AidenUsageTokens(
+            input: total, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: nil, reasoning: 0, total: total)
     }
 
     private func model(
-        _ label: String, provider: String = "provider_demo", providerLabel: String = "Demo", local: Bool = false, runs: Int
+        _ label: String, provider: String = "provider_demo", providerLabel: String = "Demo", local: Bool = false,
+        runs: Int
     ) -> AidenUsageModel {
         AidenUsageModel(
-            providerId: provider, providerLabel: providerLabel, modelId: label.lowercased(), modelLabel: label, local: local,
+            providerId: provider, providerLabel: providerLabel, modelId: label.lowercased(), modelLabel: label,
+            local: local,
             requests: runs, reportedTokenRequests: runs, unmeteredRequests: 0, tokens: tokens(0), hostedCostUsd: 0
         )
     }
@@ -33,13 +36,17 @@ final class AidenUsageOverviewTests: XCTestCase {
                 longestStreak: 0, tokens: tokens(total)
             ),
             days: days.sorted { $0.key < $1.key }.map {
-                AidenUsageDay(date: $0.key, requests: 1, reportedTokenRequests: 1, unmeteredRequests: 0, tokens: tokens($0.value), hostedCostUsd: 0)
+                AidenUsageDay(
+                    date: $0.key, requests: 1, reportedTokenRequests: 1, unmeteredRequests: 0, tokens: tokens($0.value),
+                    hostedCostUsd: 0)
             },
             models: models
         )
     }
 
-    private func reading(_ id: String, _ phase: AidenUsageHostReading.Phase, _ summary: AidenUsageSummary?) -> AidenUsageHostReading {
+    private func reading(_ id: String, _ phase: AidenUsageHostReading.Phase, _ summary: AidenUsageSummary?)
+        -> AidenUsageHostReading
+    {
         AidenUsageHostReading(
             label: AidenMachineLabel(instanceId: id, name: id.capitalized, kind: .macbook, finish: .blue),
             phase: phase,
@@ -59,7 +66,9 @@ final class AidenUsageOverviewTests: XCTestCase {
             models: [model("Large", runs: 28), model("Small", runs: 41), model("Tiny", runs: 2)]
         )
 
-        let overview = AidenUsageOverview.make([reading("studio", .answered, studio), reading("laptop", .answered, laptop)])
+        let overview = AidenUsageOverview.make([
+            reading("studio", .answered, studio), reading("laptop", .answered, laptop),
+        ])
 
         XCTAssertEqual(overview.totalTokens, 1_700)
         XCTAssertEqual(overview.totalRequests, 176)
@@ -74,7 +83,9 @@ final class AidenUsageOverviewTests: XCTestCase {
         let fresh = summary(end: "2026-08-19", days: ["2026-08-19": 10])
         let saved = summary(end: "2026-08-01", days: ["2026-08-01": 7, "2026-07-01": 3])
 
-        let overview = AidenUsageOverview.make([reading("studio", .answered, fresh), reading("laptop", .offline, saved)])
+        let overview = AidenUsageOverview.make([
+            reading("studio", .answered, fresh), reading("laptop", .offline, saved),
+        ])
 
         XCTAssertEqual(overview.days.first?.date, "2026-07-21")
         XCTAssertEqual(overview.days.last?.date, "2026-08-19")
@@ -87,7 +98,9 @@ final class AidenUsageOverviewTests: XCTestCase {
         let fresh = summary(end: "2026-08-19", days: ["2026-08-19": 10], models: [model("Large", runs: 3)])
         let stale = summary(end: "2026-06-30", days: ["2026-06-30": 500], models: [model("Old", runs: 90)])
 
-        let overview = AidenUsageOverview.make([reading("studio", .answered, fresh), reading("laptop", .offline, stale)])
+        let overview = AidenUsageOverview.make([
+            reading("studio", .answered, fresh), reading("laptop", .offline, stale),
+        ])
 
         XCTAssertEqual(overview.totalTokens, 10)
         XCTAssertEqual(overview.totalRequests, 3)
@@ -95,24 +108,30 @@ final class AidenUsageOverviewTests: XCTestCase {
     }
 
     func testTwoModelsWithOneNameSayWhereEachRan() {
-        let studio = summary(end: "2026-08-19", days: [:], models: [
-            model("Large", provider: "provider_a", providerLabel: "Cloud A", runs: 9),
-            model("Large", provider: "provider_local", providerLabel: "Runner", local: true, runs: 4),
-            model("Small", runs: 2),
-        ])
+        let studio = summary(
+            end: "2026-08-19", days: [:],
+            models: [
+                model("Large", provider: "provider_a", providerLabel: "Cloud A", runs: 9),
+                model("Large", provider: "provider_local", providerLabel: "Runner", local: true, runs: 4),
+                model("Small", runs: 2),
+            ])
 
         let rows = AidenUsageOverview.make([reading("studio", .answered, studio)]).models
 
         XCTAssertEqual(rows.map(\.label), ["Large", "Large", "Small"])
-        XCTAssertEqual(rows.map(\.detail), ["Cloud A", "Runner · Local", nil], "Only a shared name needs a second line")
+        XCTAssertEqual(
+            rows.map(\.detail), ["Cloud A", "Runner · Local", nil], "Only a shared name needs a second line")
     }
 
     func testVoiceOverSpeaksTheBusiestDayAsADate() {
         let locale = Locale(identifier: "en_US")
         XCTAssertEqual(AidenUsagePresentation.spokenDay("2026-11-26", locale: locale), "November 26")
-        XCTAssertEqual(AidenUsagePresentation.spokenDay("2026-08-01", locale: locale), "August 1", "No time zone moves it a day")
+        XCTAssertEqual(
+            AidenUsagePresentation.spokenDay("2026-08-01", locale: locale), "August 1", "No time zone moves it a day")
 
-        let overview = AidenUsageOverview.make([reading("studio", .answered, summary(end: "2026-08-19", days: ["2026-08-19": 4]))])
+        let overview = AidenUsageOverview.make([
+            reading("studio", .answered, summary(end: "2026-08-19", days: ["2026-08-19": 4]))
+        ])
         XCTAssertFalse(overview.heatmapSummary.contains("2026-08-19"), overview.heatmapSummary)
     }
 

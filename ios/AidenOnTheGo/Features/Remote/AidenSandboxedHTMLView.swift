@@ -138,9 +138,9 @@ struct AidenLinkOfferGate: Equatable, Sendable {
 enum AidenPreviewNetworkBlock {
     static let identifier = "aiden-preview-no-network"
     static let rulesJSON = """
-    [{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},\
-    {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}}]
-    """
+        [{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},\
+        {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}}]
+        """
 
     enum CompileError: Error {
         case unavailable
@@ -151,14 +151,17 @@ enum AidenPreviewNetworkBlock {
     /// Compiled once per launch; a failed compile is retried on the next call.
     @MainActor
     static func ruleList() async throws -> WKContentRuleList {
-        let task = compiled ?? Task { @MainActor in
-            guard let store = WKContentRuleListStore.default(),
-                  let list = try await store.compileContentRuleList(
-                      forIdentifier: identifier,
-                      encodedContentRuleList: rulesJSON
-                  ) else { throw CompileError.unavailable }
-            return list
-        }
+        let task =
+            compiled
+            ?? Task { @MainActor in
+                guard let store = WKContentRuleListStore.default(),
+                    let list = try await store.compileContentRuleList(
+                        forIdentifier: identifier,
+                        encodedContentRuleList: rulesJSON
+                    )
+                else { throw CompileError.unavailable }
+                return list
+            }
         compiled = task
         do {
             return try await task.value
@@ -218,19 +221,21 @@ struct AidenSandboxedHTMLView: UIViewRepresentable {
         configuration.allowsPictureInPictureMediaPlayback = false
         configuration.dataDetectorTypes = []
         let contentController = WKUserContentController()
-        contentController.addUserScript(WKUserScript(
-            source: Self.documentStartScript(themeCSS: themeCSS),
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true,
-            in: .defaultClient
-        ))
-        if allowsScripts {
-            contentController.addUserScript(WKUserScript(
-                source: Self.removeWebRTCScript,
+        contentController.addUserScript(
+            WKUserScript(
+                source: Self.documentStartScript(themeCSS: themeCSS),
                 injectionTime: .atDocumentStart,
-                forMainFrameOnly: false,
-                in: .page
+                forMainFrameOnly: true,
+                in: .defaultClient
             ))
+        if allowsScripts {
+            contentController.addUserScript(
+                WKUserScript(
+                    source: Self.removeWebRTCScript,
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: false,
+                    in: .page
+                ))
         }
         configuration.userContentController = contentController
 
@@ -255,33 +260,33 @@ struct AidenSandboxedHTMLView: UIViewRepresentable {
     static func documentStartScript(themeCSS: String?) -> String {
         let css = themeCSS.flatMap { try? String(data: JSONEncoder().encode($0), encoding: .utf8) } ?? "null"
         return """
-        (() => {
-          const css = \(css);
-          if (css !== null && document.documentElement) {
-            const style = document.createElement('style');
-            style.id = 'aiden-preview-theme';
-            style.textContent = css;
-            document.documentElement.insertBefore(style, document.documentElement.firstChild);
-          }
-          document.addEventListener('DOMContentLoaded', () => {
-            if (document.querySelector('meta[name="viewport" i]')) return;
-            const meta = document.createElement('meta');
-            meta.name = 'viewport';
-            meta.content = 'width=device-width, initial-scale=1';
-            (document.head || document.documentElement).appendChild(meta);
-          }, { once: true });
-        })();
-        """
+            (() => {
+              const css = \(css);
+              if (css !== null && document.documentElement) {
+                const style = document.createElement('style');
+                style.id = 'aiden-preview-theme';
+                style.textContent = css;
+                document.documentElement.insertBefore(style, document.documentElement.firstChild);
+              }
+              document.addEventListener('DOMContentLoaded', () => {
+                if (document.querySelector('meta[name="viewport" i]')) return;
+                const meta = document.createElement('meta');
+                meta.name = 'viewport';
+                meta.content = 'width=device-width, initial-scale=1';
+                (document.head || document.documentElement).appendChild(meta);
+              }, { once: true });
+            })();
+            """
     }
 
     /// Content rule lists do not cover WebRTC (or WebTransport, where a
     /// release exposes it), so the page world loses them in every frame
     /// before the page's own scripts run.
     static let removeWebRTCScript = """
-    for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'WebTransport']) {
-      try { delete window[name]; } catch (_) {}
-    }
-    """
+        for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'WebTransport']) {
+          try { delete window[name]; } catch (_) {}
+        }
+        """
 }
 
 @MainActor
@@ -337,21 +342,21 @@ final class AidenSandboxedHTMLCoordinator: NSObject, WKNavigationDelegate, WKUID
     func touchEnded(at point: CGPoint) { offerGate.touchEnded(at: point, time: Date()) }
     func touchCancelled() { offerGate.touchCancelled() }
 
-#if DEBUG
-    /// Set by the Debug preview fixture: the simulator passes the Mac's
-    /// keyboard through as a `GCKeyboard`, which would let scripted clicks in
-    /// through the touchless path and hide what a UI test means to check.
-    static var touchlessActivationOverride: Bool?
-#endif
+    #if DEBUG
+        /// Set by the Debug preview fixture: the simulator passes the Mac's
+        /// keyboard through as a `GCKeyboard`, which would let scripted clicks in
+        /// through the touchless path and hide what a UI test means to check.
+        static var touchlessActivationOverride: Bool?
+    #endif
 
     /// A hardware keyboard, VoiceOver or Switch Control can activate a link
     /// without a touch. Voice Control has no public signal, so a Voice
     /// Control activation is only admitted when one of these is also present.
     /// Replaceable so tests do not depend on the simulator's keyboard.
     var touchlessActivationPossible: @MainActor () -> Bool = {
-#if DEBUG
-        if let override = AidenSandboxedHTMLCoordinator.touchlessActivationOverride { return override }
-#endif
+        #if DEBUG
+            if let override = AidenSandboxedHTMLCoordinator.touchlessActivationOverride { return override }
+        #endif
         return UIAccessibility.isVoiceOverRunning
             || UIAccessibility.isSwitchControlRunning
             || GCKeyboard.coalesced != nil
@@ -393,10 +398,10 @@ final class AidenSandboxedHTMLCoordinator: NSObject, WKNavigationDelegate, WKUID
             return .allow
         case .cancel:
             return .cancel
-        case let .offerLink(url):
+        case .offerLink(let url):
             offer(url)
             return .cancel
-        case let .anchor(name):
+        case .anchor(let name):
             scroll(to: name, in: webView)
             return .cancel
         }
@@ -453,7 +458,7 @@ final class AidenSandboxedHTMLCoordinator: NSObject, WKNavigationDelegate, WKUID
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if case let .offerLink(url) = AidenPreviewNavigation.decision(
+        if case .offerLink(let url) = AidenPreviewNavigation.decision(
             url: navigationAction.request.url,
             isMainFrame: nil,
             isLinkTap: navigationAction.navigationType == .linkActivated,

@@ -24,7 +24,8 @@ enum AidenDiagnosticCode: String, CaseIterable {
 }
 
 enum AidenDiagnostics {
-    nonisolated(unsafe) static var testSink: ((AidenDiagnosticArea, AidenDiagnosticEvent, AidenDiagnosticOutcome, AidenDiagnosticCode) -> Void)?
+    nonisolated(unsafe) static var testSink:
+        ((AidenDiagnosticArea, AidenDiagnosticEvent, AidenDiagnosticOutcome, AidenDiagnosticCode) -> Void)?
 
     static func record(
         _ area: AidenDiagnosticArea,
@@ -39,11 +40,17 @@ enum AidenDiagnostics {
         )
         switch outcome {
         case .failed:
-            logger.error("event=\(event.rawValue, privacy: .public) outcome=\(outcome.rawValue, privacy: .public) code=\(code.rawValue, privacy: .public)")
+            logger.error(
+                "event=\(event.rawValue, privacy: .public) outcome=\(outcome.rawValue, privacy: .public) code=\(code.rawValue, privacy: .public)"
+            )
         case .degraded:
-            logger.warning("event=\(event.rawValue, privacy: .public) outcome=\(outcome.rawValue, privacy: .public) code=\(code.rawValue, privacy: .public)")
+            logger.warning(
+                "event=\(event.rawValue, privacy: .public) outcome=\(outcome.rawValue, privacy: .public) code=\(code.rawValue, privacy: .public)"
+            )
         case .started, .completed, .cancelled:
-            logger.info("event=\(event.rawValue, privacy: .public) outcome=\(outcome.rawValue, privacy: .public) code=\(code.rawValue, privacy: .public)")
+            logger.info(
+                "event=\(event.rawValue, privacy: .public) outcome=\(outcome.rawValue, privacy: .public) code=\(code.rawValue, privacy: .public)"
+            )
         }
     }
 }
@@ -102,20 +109,20 @@ struct AidenOnTheGoApp: App {
         let haptics = AidenHapticCenter()
         _haptics = State(initialValue: haptics)
         let coordinator: AidenRemoteCoordinator
-#if DEBUG
-        // `-AidenDemoScenario <name>` runs the real shell against fake machines.
-        if let scenario = AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) {
-            coordinator = AidenDemoHosts.coordinator(
-                scenario,
-                responder: AidenDemoResponder(),
-                haptics: haptics
-            )
-        } else {
+        #if DEBUG
+            // `-AidenDemoScenario <name>` runs the real shell against fake machines.
+            if let scenario = AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) {
+                coordinator = AidenDemoHosts.coordinator(
+                    scenario,
+                    responder: AidenDemoResponder(),
+                    haptics: haptics
+                )
+            } else {
+                coordinator = AidenRemoteCoordinator(haptics: haptics)
+            }
+        #else
             coordinator = AidenRemoteCoordinator(haptics: haptics)
-        }
-#else
-        coordinator = AidenRemoteCoordinator(haptics: haptics)
-#endif
+        #endif
         _remoteCoordinator = State(initialValue: coordinator)
         _inboxStore = State(initialValue: AidenUnifiedInboxStore(coordinator: coordinator))
         // A tap can launch the app, so this can't wait for `ContentView`.
@@ -152,23 +159,23 @@ struct AidenOnTheGoApp: App {
         WindowGroup {
             Group {
                 AidenAppearanceRoot(appearance: appearance) {
-#if DEBUG
-                    if AidenInboxFixtureView.isRequested {
-                        AidenInboxFixtureView()
-                    } else if AidenComponentGalleryView.isRequested {
-                        AidenComponentGalleryView()
-                    } else if AidenPreviewFixtureView.isRequested {
-                        AidenPreviewFixtureView()
-                    } else if AidenSVGFixtureView.isRequested {
-                        AidenSVGFixtureView()
-                    } else if AidenWorkspaceHTMLFixtureView.isRequested {
-                        AidenWorkspaceHTMLFixtureView(coordinator: remoteCoordinator)
-                    } else {
+                    #if DEBUG
+                        if AidenInboxFixtureView.isRequested {
+                            AidenInboxFixtureView()
+                        } else if AidenComponentGalleryView.isRequested {
+                            AidenComponentGalleryView()
+                        } else if AidenPreviewFixtureView.isRequested {
+                            AidenPreviewFixtureView()
+                        } else if AidenSVGFixtureView.isRequested {
+                            AidenSVGFixtureView()
+                        } else if AidenWorkspaceHTMLFixtureView.isRequested {
+                            AidenWorkspaceHTMLFixtureView(coordinator: remoteCoordinator)
+                        } else {
+                            ContentView(coordinator: remoteCoordinator, inboxStore: inboxStore)
+                        }
+                    #else
                         ContentView(coordinator: remoteCoordinator, inboxStore: inboxStore)
-                    }
-#else
-                    ContentView(coordinator: remoteCoordinator, inboxStore: inboxStore)
-#endif
+                    #endif
                 }
                 .environment(appearance)
             }

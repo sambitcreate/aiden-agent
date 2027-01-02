@@ -62,7 +62,9 @@ struct AidenSuggestionCard: View {
                             .aidenType(.footnote)
                             .fontWeight(.semibold)
                             .foregroundStyle(palette.secondary)
-                            .frame(width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize)
+                            .frame(
+                                width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize
+                            )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

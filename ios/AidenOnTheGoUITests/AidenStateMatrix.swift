@@ -126,10 +126,12 @@ enum AidenStateMatrix {
     /// Chats' root: Home's own header at compact width, where the navigation
     /// bar is hidden, or the Chats list's navigation bar beside the list.
     static func homeRoot(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == %@ OR (elementType == %d AND identifier == %@)",
-            "aiden.home.menu", XCUIElement.ElementType.navigationBar.rawValue, "Chats"
-        )).firstMatch
+        app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "identifier == %@ OR (elementType == %d AND identifier == %@)",
+                "aiden.home.menu", XCUIElement.ElementType.navigationBar.rawValue, "Chats"
+            )
+        ).firstMatch
     }
 
     /// What shows at a tab's root: for Chats and its Inbox, the chosen
@@ -137,10 +139,12 @@ enum AidenStateMatrix {
     /// navigation bar; else the tab's navigation bar.
     static func tabRoot(_ title: String, in app: XCUIApplication) -> XCUIElement {
         guard let filter = chatsFilterIdentifier(title) else { return app.navigationBars[title] }
-        return app.descendants(matching: .any).matching(NSPredicate(
-            format: "(identifier == %@ AND selected == true) OR (elementType == %d AND identifier == %@)",
-            filter, XCUIElement.ElementType.navigationBar.rawValue, title
-        )).firstMatch
+        return app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "(identifier == %@ AND selected == true) OR (elementType == %d AND identifier == %@)",
+                filter, XCUIElement.ElementType.navigationBar.rawValue, title
+            )
+        ).firstMatch
     }
 
     /// The Chats tab shows all chats or, filtered, its Inbox: the chats that
@@ -185,9 +189,11 @@ enum AidenStateMatrix {
         if inBar.exists { return inBar }
         let inSidebar = sidebarRow(title, in: app)
         if inSidebar.exists { return inSidebar }
-        return app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@", "aiden.dock.\(title.lowercased())", title
-        )).firstMatch
+        return app.buttons.matching(
+            NSPredicate(
+                format: "identifier == %@ OR label == %@", "aiden.dock.\(title.lowercased())", title
+            )
+        ).firstMatch
     }
 
     /// A tab's row in the list a regular-width window shows the tabs in.
@@ -211,13 +217,17 @@ enum AidenStateMatrix {
 
     /// The New chat sheet's workspace row whose name starts with `name`.
     static func newChatWorkspace(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "newchat.choice.workspace.", name
-        )).firstMatch
+        app.buttons.matching(
+            NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "newchat.choice.workspace.", name
+            )
+        ).firstMatch
     }
 
     /// In an open New chat sheet: picks the workspace and starts the chat there.
-    static func startNewChat(inWorkspace name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    static func startNewChat(
+        inWorkspace name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
         let start = app.buttons["newchat.start"]
         XCTAssertTrue(start.waitForExistence(timeout: 5), "New chat did not open", file: file, line: line)
         let workspace = newChatWorkspace(name, in: app)
@@ -234,7 +244,8 @@ enum AidenStateMatrix {
         cancel.tap()
         let gone = NSPredicate(format: "exists == false")
         let closed = XCTNSPredicateExpectation(predicate: gone, object: app.buttons["newchat.start"])
-        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "New chat didn't close", file: file, line: line)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [closed], timeout: 5), .completed, "New chat didn't close", file: file, line: line)
     }
 
     /// Drags a bottom corner of the window to `x`, as a person resizes one.
@@ -390,14 +401,16 @@ enum AidenStateMatrix {
 
     /// A one-line account of the screen, for failure messages.
     static func screenState(of app: XCUIApplication) -> String {
-        let running = switch app.state {
-        case .runningForeground: "in the foreground"
-        case .runningBackground, .runningBackgroundSuspended: "in the background"
-        case .notRunning: "not running"
-        default: "in an unknown state"
-        }
+        let running =
+            switch app.state {
+            case .runningForeground: "in the foreground"
+            case .runningBackground, .runningBackgroundSuspended: "in the background"
+            case .notRunning: "not running"
+            default: "in an unknown state"
+            }
         let workspaces = tab("Workspaces", in: app)
-        let tabState = workspaces.exists
+        let tabState =
+            workspaces.exists
             ? "Workspaces tab \(workspaces.isSelected ? "selected" : "not selected")"
             : "no Workspaces tab"
         let bars = app.navigationBars.allElementsBoundByIndex.map(\.identifier).filter { !$0.isEmpty }

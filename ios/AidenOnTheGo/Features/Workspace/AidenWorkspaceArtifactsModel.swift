@@ -52,7 +52,9 @@ final class AidenWorkspaceArtifactsModel {
     /// computer can't be reached. Memory only, and only for this page.
     @ObservationIgnored private var lastDocuments: [String: String] = [:]
 
-    static let notOnThisComputer = String(localized: "This computer keeps no pages. Pages appear here for workspaces on a Mac or Linux desktop running Aiden.")
+    static let notOnThisComputer = String(
+        localized:
+            "This computer keeps no pages. Pages appear here for workspaces on a Mac or Linux desktop running Aiden.")
     static let needsNewerAiden = String(localized: "Update Aiden on this computer to see this workspace's pages here.")
     static let noAccess = String(localized: "This phone can't read this workspace's pages. Pair it again to allow it.")
     static let offline = String(localized: "Connect to this computer to see this workspace's pages.")
@@ -146,7 +148,10 @@ final class AidenWorkspaceArtifactsModel {
             return String(localized: "Can't reach your computer. Check the connection and try again.")
         }
         if isMissing(error) {
-            return String(localized: "This page can't be opened on the phone. It may have been removed, or this computer can't draw pages for the phone yet.")
+            return String(
+                localized:
+                    "This page can't be opened on the phone. It may have been removed, or this computer can't draw pages for the phone yet."
+            )
         }
         switch error as? AidenRemoteClientError {
         case .missingCredential?, .installationChanged?:

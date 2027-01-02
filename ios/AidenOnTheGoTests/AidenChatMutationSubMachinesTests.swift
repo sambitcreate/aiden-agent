@@ -228,52 +228,57 @@ final class AidenChatMutationSubMachinesTests: XCTestCase {
         )
         XCTAssertEqual(second?.generation, 2)
 
-        XCTAssertFalse(fence.accepts(
-            first!,
-            activeStreamID: "stream-1",
-            pendingApproval: nil,
-            streamState: .running,
-            isRemoved: false,
-            isContextLive: true
-        ))
-        XCTAssertTrue(fence.accepts(
-            second!,
-            activeStreamID: "stream-1",
-            pendingApproval: nil,
-            streamState: .running,
-            isRemoved: false,
-            isContextLive: true
-        ))
+        XCTAssertFalse(
+            fence.accepts(
+                first!,
+                activeStreamID: "stream-1",
+                pendingApproval: nil,
+                streamState: .running,
+                isRemoved: false,
+                isContextLive: true
+            ))
+        XCTAssertTrue(
+            fence.accepts(
+                second!,
+                activeStreamID: "stream-1",
+                pendingApproval: nil,
+                streamState: .running,
+                isRemoved: false,
+                isContextLive: true
+            ))
 
         // Finishing `first` must not clear `second`'s in-flight token.
         fence.finish(first!)
         XCTAssertEqual(fence.inFlight, second)
 
         // State mutation, stream change, removal, or dead context rejects `second`.
-        XCTAssertFalse(fence.accepts(
-            second!,
-            activeStreamID: "stream-1",
-            pendingApproval: nil,
-            streamState: .done,
-            isRemoved: false,
-            isContextLive: true
-        ))
-        XCTAssertFalse(fence.accepts(
-            second!,
-            activeStreamID: "stream-2",
-            pendingApproval: nil,
-            streamState: .running,
-            isRemoved: false,
-            isContextLive: true
-        ))
-        XCTAssertFalse(fence.accepts(
-            second!,
-            activeStreamID: "stream-1",
-            pendingApproval: nil,
-            streamState: .running,
-            isRemoved: true,
-            isContextLive: true
-        ))
+        XCTAssertFalse(
+            fence.accepts(
+                second!,
+                activeStreamID: "stream-1",
+                pendingApproval: nil,
+                streamState: .done,
+                isRemoved: false,
+                isContextLive: true
+            ))
+        XCTAssertFalse(
+            fence.accepts(
+                second!,
+                activeStreamID: "stream-2",
+                pendingApproval: nil,
+                streamState: .running,
+                isRemoved: false,
+                isContextLive: true
+            ))
+        XCTAssertFalse(
+            fence.accepts(
+                second!,
+                activeStreamID: "stream-1",
+                pendingApproval: nil,
+                streamState: .running,
+                isRemoved: true,
+                isContextLive: true
+            ))
 
         fence.finish(second!)
         XCTAssertNil(fence.inFlight)
@@ -288,33 +293,37 @@ final class AidenChatMutationSubMachinesTests: XCTestCase {
         XCTAssertEqual(first.generation, 1)
         XCTAssertEqual(second.generation, 2)
 
-        XCTAssertFalse(fence.accepts(
-            first,
-            activeStreamID: "stream-1",
-            pendingQuestion: nil,
-            streamState: .waitingForApproval,
-            isContextLive: true
-        ))
-        XCTAssertTrue(fence.accepts(
-            second,
-            activeStreamID: "stream-1",
-            pendingQuestion: nil,
-            streamState: .waitingForApproval,
-            isContextLive: true
-        ))
-        XCTAssertFalse(fence.accepts(
-            second,
-            activeStreamID: "stream-1",
-            pendingQuestion: q1,
-            streamState: .waitingForApproval,
-            isContextLive: true
-        ))
-        XCTAssertFalse(fence.accepts(
-            second,
-            activeStreamID: "stream-1",
-            pendingQuestion: nil,
-            streamState: .waitingForApproval,
-            isContextLive: false
-        ))
+        XCTAssertFalse(
+            fence.accepts(
+                first,
+                activeStreamID: "stream-1",
+                pendingQuestion: nil,
+                streamState: .waitingForApproval,
+                isContextLive: true
+            ))
+        XCTAssertTrue(
+            fence.accepts(
+                second,
+                activeStreamID: "stream-1",
+                pendingQuestion: nil,
+                streamState: .waitingForApproval,
+                isContextLive: true
+            ))
+        XCTAssertFalse(
+            fence.accepts(
+                second,
+                activeStreamID: "stream-1",
+                pendingQuestion: q1,
+                streamState: .waitingForApproval,
+                isContextLive: true
+            ))
+        XCTAssertFalse(
+            fence.accepts(
+                second,
+                activeStreamID: "stream-1",
+                pendingQuestion: nil,
+                streamState: .waitingForApproval,
+                isContextLive: false
+            ))
     }
 }

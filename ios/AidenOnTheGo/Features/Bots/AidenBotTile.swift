@@ -64,7 +64,8 @@ extension AidenBotHomeRow {
     func tileStatus(now: Date) -> AidenBotTileStatus {
         if bot.paused || bot.sessionState == .paused { return .paused }
         if bot.needsYou || bot.sessionState == .needsModel
-            || conversation?.activityState == .waitingForApproval {
+            || conversation?.activityState == .waitingForApproval
+        {
             return .needsYou
         }
         if isWorking { return .working }
@@ -295,7 +296,8 @@ enum AidenBotGalleryCopy {
     static func subtitle(botCount: Int, machines: [String]) -> String? {
         guard botCount > 0 else { return nil }
         let bots = botCount == 1 ? "1 Bot" : "\(botCount) Bots"
-        let named = machines
+        let named =
+            machines
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         switch Set(named).count {

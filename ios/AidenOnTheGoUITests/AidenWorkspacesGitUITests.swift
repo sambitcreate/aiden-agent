@@ -21,7 +21,8 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         let scope = app.segmentedControls["workspaces-scope"]
         XCTAssertTrue(scope.waitForExistence(timeout: 5), "No Active and Archived control")
         scope.buttons["Archived"].tap()
-        XCTAssertTrue(element(containing: "Prototype", in: app).waitForExistence(timeout: 5), "Archived doesn't list Prototype")
+        XCTAssertTrue(
+            element(containing: "Prototype", in: app).waitForExistence(timeout: 5), "Archived doesn't list Prototype")
         XCTAssertFalse(line.exists, "The active workspace stayed under Archived")
         // Both demo Macs archived their Prototype here, and each is listed
         // under its own Mac, not only the default one's.
@@ -51,7 +52,8 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         file.tap()
         XCTAssertTrue(app.navigationBars["Uploader.swift"].waitForExistence(timeout: 10), "The diff didn't open")
         XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Added:")).firstMatch.waitForExistence(timeout: 5),
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Added:")).firstMatch.waitForExistence(
+                timeout: 5),
             "The diff names no added line"
         )
         app.navigationBars["Uploader.swift"].buttons["Done"].tap()
@@ -70,7 +72,8 @@ final class AidenWorkspacesGitUITests: XCTestCase {
             element(containing: "Committed 2 files", in: app).waitForExistence(timeout: 10),
             "The commit didn't report back"
         )
-        XCTAssertFalse((message.value as? String ?? "").contains("Retry uploads"), "The message wasn't cleared after the commit")
+        XCTAssertFalse(
+            (message.value as? String ?? "").contains("Retry uploads"), "The message wasn't cleared after the commit")
         app.terminate()
     }
 
@@ -142,7 +145,8 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         let settings = app.buttons["Workspace Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 5), "No Workspace Settings")
         settings.tap()
-        XCTAssertTrue(app.navigationBars["Workspace Settings"].waitForExistence(timeout: 10), "Workspace Settings did not open")
+        XCTAssertTrue(
+            app.navigationBars["Workspace Settings"].waitForExistence(timeout: 10), "Workspace Settings did not open")
         // Workspace tools sit at the foot of the form, below the fold. The
         // page under the sheet has a Git tile too, so look in the form only.
         let form = app.collectionViews.containing(NSPredicate(format: "label == %@", "Use memory")).firstMatch

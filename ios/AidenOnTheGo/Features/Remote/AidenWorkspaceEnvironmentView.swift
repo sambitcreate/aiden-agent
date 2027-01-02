@@ -24,10 +24,12 @@ actor AidenWorkspaceEnvironmentCache {
     private var memoryTotalBytes = 0
 
     init(directory: URL? = nil) {
-        self.directory = directory ?? FileManager.default.urls(
-            for: .cachesDirectory,
-            in: .userDomainMask
-        )[0].appending(path: "AidenWorkspaceEnvironment", directoryHint: .isDirectory)
+        self.directory =
+            directory
+            ?? FileManager.default.urls(
+                for: .cachesDirectory,
+                in: .userDomainMask
+            )[0].appending(path: "AidenWorkspaceEnvironment", directoryHint: .isDirectory)
     }
 
     func load(instanceId: String, workspaceId: String) -> Snapshot? {
@@ -37,13 +39,15 @@ actor AidenWorkspaceEnvironmentCache {
             return cached.snapshot
         }
         if let currentData = try? Data(contentsOf: file(instanceId: instanceId, workspaceId: workspaceId)),
-           let current = try? JSONDecoder().decode(Snapshot.self, from: currentData) {
+            let current = try? JSONDecoder().decode(Snapshot.self, from: currentData)
+        {
             rememberInMemory(current, byteCount: currentData.count, key: key)
             return current
         }
         let legacyURL = legacyFile(instanceId: instanceId, workspaceId: workspaceId)
         guard let legacyData = try? Data(contentsOf: legacyURL),
-              let legacy = try? JSONDecoder().decode(Snapshot.self, from: legacyData) else { return nil }
+            let legacy = try? JSONDecoder().decode(Snapshot.self, from: legacyData)
+        else { return nil }
         try? persist(legacy, instanceId: instanceId, workspaceId: workspaceId)
         try? FileManager.default.removeItem(at: legacyURL)
         if memorySnapshots[key] == nil {
@@ -68,14 +72,17 @@ actor AidenWorkspaceEnvironmentCache {
             var remapped: [String: AidenWorkspaceFileDocument] = [:]
             for (id, document) in retained {
                 guard let currentID = idByPath[document.displayPath] else { continue }
-                remapped[currentID] = currentID == id ? document : AidenWorkspaceFileDocument(
-                    id: currentID,
-                    displayPath: document.displayPath,
-                    content: document.content,
-                    version: document.version,
-                    truncated: document.truncated,
-                    warning: document.warning
-                )
+                remapped[currentID] =
+                    currentID == id
+                    ? document
+                    : AidenWorkspaceFileDocument(
+                        id: currentID,
+                        displayPath: document.displayPath,
+                        content: document.content,
+                        version: document.version,
+                        truncated: document.truncated,
+                        warning: document.warning
+                    )
             }
             documents = remapped
         }
@@ -120,9 +127,13 @@ actor AidenWorkspaceEnvironmentCache {
         instanceId: String,
         workspaceId: String
     ) throws {
-        var snapshot = load(instanceId: instanceId, workspaceId: workspaceId) ?? Snapshot(
-            index: AidenWorkspaceFileIndex(snapshotId: "cached-files", entries: [], truncated: false, maxEntries: 4_000, maxDepth: 20, directoryPath: ""),
-            documents: [:], updatedAt: Date())
+        var snapshot =
+            load(instanceId: instanceId, workspaceId: workspaceId)
+            ?? Snapshot(
+                index: AidenWorkspaceFileIndex(
+                    snapshotId: "cached-files", entries: [], truncated: false, maxEntries: 4_000, maxDepth: 20,
+                    directoryPath: ""),
+                documents: [:], updatedAt: Date())
         snapshot.documents = snapshot.documents.filter { $0.value.displayPath != document.displayPath }
         snapshot.documents[document.id] = document
         snapshot.updatedAt = Date()
@@ -208,11 +219,13 @@ actor AidenWorkspaceEnvironmentCache {
 @MainActor
 @Observable
 final class AidenWorkspaceFilesModel {
-    static let staleFolderRecoveryMessage = "Files refreshed because that folder link is no longer current. Reopen the folder to continue."
-    static let staleFileRecoveryMessage = "Files refreshed because that file link is no longer current. Reopen the file to continue."
+    static let staleFolderRecoveryMessage =
+        "Files refreshed because that folder link is no longer current. Reopen the folder to continue."
+    static let staleFileRecoveryMessage =
+        "Files refreshed because that file link is no longer current. Reopen the file to continue."
 
     static func isStaleHandleError(_ error: Error) -> Bool {
-        guard case let AidenRemoteClientError.server(_, body) = error else { return false }
+        guard case AidenRemoteClientError.server(_, let body) = error else { return false }
         return body.code.rawValue == "handle_invalid" || body.code.rawValue == "handle_expired"
     }
 
@@ -325,11 +338,12 @@ final class AidenWorkspaceFilesModel {
                         switch event {
                         case .cache(let cached):
                             guard liveIndex == nil,
-                                  !didCancel,
-                                  index == nil,
-                                  let cached,
-                                  stillHolds(context, coordinator),
-                                  revision == requestRevision else { continue }
+                                !didCancel,
+                                index == nil,
+                                let cached,
+                                stillHolds(context, coordinator),
+                                revision == requestRevision
+                            else { continue }
                             index = cached.index
                             isOfflineIndex = liveFailure != nil || !isConnected(coordinator)
                         case .live(.success(let value)):
@@ -407,7 +421,8 @@ final class AidenWorkspaceFilesModel {
             do {
                 let value: AidenWorkspaceFileIndex
                 do {
-                    value = try await coordinator.remoteClient(for: context).workspaceFilePage(workspaceId: workspace.id)
+                    value = try await coordinator.remoteClient(for: context).workspaceFilePage(
+                        workspaceId: workspace.id)
                 } catch AidenRemoteClientError.server(let status, _) where status == 400 || status == 404 {
                     value = try await coordinator.remoteClient(for: context).workspaceFiles(workspaceId: workspace.id)
                 }
@@ -441,7 +456,10 @@ final class AidenWorkspaceFilesModel {
 
     func toggle(_ entry: AidenWorkspaceFileEntry, coordinator: AidenRemoteCoordinator) async {
         let path = entry.displayPath
-        if expanded.contains(path) { expanded.remove(path); return }
+        if expanded.contains(path) {
+            expanded.remove(path)
+            return
+        }
         expanded.insert(path)
         if !loadedFolders.contains(path), index?.directoryPath != nil, canLoadPage {
             await loadPage(directory: entry, coordinator: coordinator)
@@ -451,7 +469,8 @@ final class AidenWorkspaceFilesModel {
     func loadPage(directory: AidenWorkspaceFileEntry?, coordinator: AidenRemoteCoordinator) async {
         let path = directory?.displayPath ?? ""
         guard !isLoading, !loadingFolders.contains(path), canLoadPage,
-              let context = context(on: coordinator), isConnected(coordinator) else { return }
+            let context = context(on: coordinator), isConnected(coordinator)
+        else { return }
         let requestRevision = revision
         loadingFolders.insert(path)
         defer { if revision == requestRevision { loadingFolders.remove(path) } }
@@ -466,13 +485,18 @@ final class AidenWorkspaceFilesModel {
                 errorMessage = "The loaded tree reached 4,000 entries. Refresh Files to browse another folder."
                 return
             }
-            index = AidenWorkspaceFileIndex(snapshotId: previous.snapshotId, entries: previous.entries + additions,
+            index = AidenWorkspaceFileIndex(
+                snapshotId: previous.snapshotId, entries: previous.entries + additions,
                 truncated: previous.truncated || page.truncated, maxEntries: 4_000, maxDepth: 20, directoryPath: "")
             cursors[path] = page.nextCursor
             loadedFolders.insert(path)
-            if let index { try? await cache.store(index: index, instanceId: context.instanceId, workspaceId: workspace.id) }
+            if let index {
+                try? await cache.store(index: index, instanceId: context.instanceId, workspaceId: workspace.id)
+            }
         } catch {
-            guard stillHolds(context, coordinator), revision == requestRevision, !aidenIsCancellation(error) else { return }
+            guard stillHolds(context, coordinator), revision == requestRevision, !aidenIsCancellation(error) else {
+                return
+            }
             expanded.remove(path)
             if Self.isStaleHandleError(error) {
                 loadingFolders.remove(path)
@@ -488,7 +512,8 @@ final class AidenWorkspaceFilesModel {
         openRevision = UUID()
         let requestRevision = openRevision
         do {
-            let value = try await coordinator.remoteClient(for: context).workspaceLinkedFile(workspaceId: workspace.id, reference: reference)
+            let value = try await coordinator.remoteClient(for: context).workspaceLinkedFile(
+                workspaceId: workspace.id, reference: reference)
             guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
             document = value
             draft = value.content
@@ -496,8 +521,12 @@ final class AidenWorkspaceFilesModel {
             try? await cache.store(document: value, instanceId: context.instanceId, workspaceId: workspace.id)
             return true
         } catch {
-            guard stillHolds(context, coordinator), openRevision == requestRevision, !aidenIsCancellation(error) else { return false }
-            if let value = await cache.document(reference: reference, instanceId: context.instanceId, workspaceId: workspace.id) {
+            guard stillHolds(context, coordinator), openRevision == requestRevision, !aidenIsCancellation(error) else {
+                return false
+            }
+            if let value = await cache.document(
+                reference: reference, instanceId: context.instanceId, workspaceId: workspace.id)
+            {
                 guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
                 document = value
                 draft = value.content
@@ -544,7 +573,8 @@ final class AidenWorkspaceFilesModel {
                     }
                     group.addTask {
                         let cached = await cache.load(instanceId: instanceId, workspaceId: workspaceId)
-                        let match = cached?.documents[entryId]
+                        let match =
+                            cached?.documents[entryId]
                             ?? cached?.documents.values.first(where: { $0.displayPath == entryPath })
                         return .cache(match)
                     }
@@ -552,10 +582,11 @@ final class AidenWorkspaceFilesModel {
                         switch event {
                         case .cache(let value):
                             guard liveValue == nil,
-                                  !didCancel,
-                                  let value,
-                                  stillHolds(context, coordinator),
-                                  openRevision == requestRevision else { continue }
+                                !didCancel,
+                                let value,
+                                stillHolds(context, coordinator),
+                                openRevision == requestRevision
+                            else { continue }
                             if let liveFailure, Self.isStaleHandleError(liveFailure) { continue }
                             document = value
                             draft = value.content
@@ -607,7 +638,9 @@ final class AidenWorkspaceFilesModel {
             }
         }
         if let cached = await cache.load(instanceId: instanceId, workspaceId: workspaceId),
-           let value = cached.documents[entry.id] ?? cached.documents.values.first(where: { $0.displayPath == entry.displayPath }) {
+            let value = cached.documents[entry.id]
+                ?? cached.documents.values.first(where: { $0.displayPath == entry.displayPath })
+        {
             guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
             document = value
             draft = value.content
@@ -619,10 +652,11 @@ final class AidenWorkspaceFilesModel {
 
     func save(coordinator: AidenRemoteCoordinator) async -> Bool {
         guard isConnected(coordinator),
-              canEditDocument,
-              !isSaving,
-              let document,
-              let context = context(on: coordinator) else { return false }
+            canEditDocument,
+            !isSaving,
+            let document,
+            let context = context(on: coordinator)
+        else { return false }
         let instanceId = context.instanceId
         isSaving = true
         errorMessage = nil
@@ -658,7 +692,8 @@ final class AidenWorkspaceFilesModel {
         } catch {
             guard stillHolds(context, coordinator) else { return false }
             if case AidenRemoteClientError.server(_, let body) = error,
-               body.code.rawValue == "revision_conflict" {
+                body.code.rawValue == "revision_conflict"
+            {
                 errorMessage = "This file changed on the paired computer. Reload it before saving again."
                 coordinator.haptics.play(.warning, scope: hapticScope)
             } else {
@@ -671,14 +706,16 @@ final class AidenWorkspaceFilesModel {
 
     func reloadDocument(coordinator: AidenRemoteCoordinator) async {
         guard let document else { return }
-        let entry = index?.entries.first(where: { $0.id == document.id }) ?? AidenWorkspaceFileEntry(
-            id: document.id,
-            displayPath: document.displayPath,
-            name: (document.displayPath as NSString).lastPathComponent,
-            kind: .file,
-            size: nil,
-            language: nil
-        )
+        let entry =
+            index?.entries.first(where: { $0.id == document.id })
+            ?? AidenWorkspaceFileEntry(
+                id: document.id,
+                displayPath: document.displayPath,
+                name: (document.displayPath as NSString).lastPathComponent,
+                kind: .file,
+                size: nil,
+                language: nil
+            )
         _ = await open(entry, coordinator: coordinator)
     }
 }
@@ -717,7 +754,9 @@ struct AidenWorkspaceFilesView: View {
             }
             if let index = model.index, index.truncated {
                 Section {
-                    Label("This bounded index contains up to 4,000 entries and may be incomplete.", systemImage: "exclamationmark.triangle")
+                    Label(
+                        "This bounded index contains up to 4,000 entries and may be incomplete.",
+                        systemImage: "exclamationmark.triangle")
                 }
             }
             Section("Files") {
@@ -741,20 +780,29 @@ struct AidenWorkspaceFilesView: View {
                                     .lineLimit(1)
                             }
                         } icon: {
-                            Image(systemName: entry.kind == .directory ? (model.expanded.contains(entry.displayPath) ? "folder.fill" : "folder") : entry.kind == .symlink ? "link" : "doc.text")
+                            Image(
+                                systemName: entry.kind == .directory
+                                    ? (model.expanded.contains(entry.displayPath) ? "folder.fill" : "folder")
+                                    : entry.kind == .symlink ? "link" : "doc.text")
                         }
                     }
                     .padding(.leading, CGFloat(min(12, entry.displayPath.split(separator: "/").count - 1)) * 12)
                     .disabled(entry.kind == .symlink || model.loadingFolders.contains(entry.displayPath))
-                    .accessibilityValue(entry.kind == .directory ? (model.expanded.contains(entry.displayPath) ? "Expanded" : "Collapsed") : "")
+                    .accessibilityValue(
+                        entry.kind == .directory
+                            ? (model.expanded.contains(entry.displayPath) ? "Expanded" : "Collapsed") : "")
                     if model.expanded.contains(entry.displayPath), model.cursors[entry.displayPath] != nil {
-                        Button("Load more in \(entry.name)") { Task { await model.loadPage(directory: entry, coordinator: coordinator) } }
-                            .disabled(model.loadingFolders.contains(entry.displayPath))
+                        Button("Load more in \(entry.name)") {
+                            Task { await model.loadPage(directory: entry, coordinator: coordinator) }
+                        }
+                        .disabled(model.loadingFolders.contains(entry.displayPath))
                     }
                 }
                 if model.cursors[""] != nil {
-                    Button("Load more files") { Task { await model.loadPage(directory: nil, coordinator: coordinator) } }
-                        .disabled(model.loadingFolders.contains(""))
+                    Button("Load more files") {
+                        Task { await model.loadPage(directory: nil, coordinator: coordinator) }
+                    }
+                    .disabled(model.loadingFolders.contains(""))
                 }
             }
         }
@@ -775,10 +823,13 @@ struct AidenWorkspaceFilesView: View {
         .sheet(isPresented: $isShowingDocument) {
             AidenWorkspaceFileEditorView(coordinator: coordinator, model: model)
         }
-        .alert("Files", isPresented: Binding(
-            get: { model.errorMessage != nil && !isShowingDocument },
-            set: { if !$0 { model.errorMessage = nil } }
-        )) {
+        .alert(
+            "Files",
+            isPresented: Binding(
+                get: { model.errorMessage != nil && !isShowingDocument },
+                set: { if !$0 { model.errorMessage = nil } }
+            )
+        ) {
             Button("OK", role: .cancel) { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "The file operation failed.")
@@ -822,9 +873,11 @@ private struct AidenWorkspaceFileEditorView: View {
                 } else {
                     ScrollView([.vertical, .horizontal]) {
                         LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(AidenWorkspaceSourcePreview.lines(model.draft).enumerated()), id: \.offset) { line in
+                            ForEach(Array(AidenWorkspaceSourcePreview.lines(model.draft).enumerated()), id: \.offset) {
+                                line in
                                 HStack(alignment: .top, spacing: 12) {
-                                    Text(String(line.offset + 1)).foregroundStyle(.secondary).frame(minWidth: 40, alignment: .trailing)
+                                    Text(String(line.offset + 1)).foregroundStyle(.secondary).frame(
+                                        minWidth: 40, alignment: .trailing)
                                     Text(line.element).textSelection(.enabled)
                                 }
                             }
@@ -836,75 +889,75 @@ private struct AidenWorkspaceFileEditorView: View {
                     .padding(.horizontal, 8)
                 }
             }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.canvas.ignoresSafeArea())
-                .navigationTitle(model.document?.displayPath ?? "File")
-                // The Preview/Source switch takes the title's place, and a
-                // workspace often has several `index.html` files.
-                .navigationSubtitle(isHTML ? (model.document?.displayPath ?? "") : "")
-                .navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if isHTML && !canPreview {
-                        Text("This file is too large to preview.")
-                            .font(.footnote)
-                            .foregroundStyle(palette.secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                    }
-                }
-                .safeAreaInset(edge: .bottom) {
-                    if let message = model.errorMessage {
-                        VStack(spacing: 8) {
-                            Text(message).font(.footnote).foregroundStyle(.secondary)
-                            if message.contains("changed on the paired computer") {
-                                Button("Reload from computer") {
-                                    Task { await model.reloadDocument(coordinator: coordinator) }
-                                }
-                            }
-                        }
-                        .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.canvas.ignoresSafeArea())
+            .navigationTitle(model.document?.displayPath ?? "File")
+            // The Preview/Source switch takes the title's place, and a
+            // workspace often has several `index.html` files.
+            .navigationSubtitle(isHTML ? (model.document?.displayPath ?? "") : "")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isHTML && !canPreview {
+                    Text("This file is too large to preview.")
+                        .font(.footnote)
+                        .foregroundStyle(palette.secondary)
                         .frame(maxWidth: .infinity)
-                        .background(.regularMaterial)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let message = model.errorMessage {
+                    VStack(spacing: 8) {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                        if message.contains("changed on the paired computer") {
+                            Button("Reload from computer") {
+                                Task { await model.reloadDocument(coordinator: coordinator) }
+                            }
+                        }
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(.regularMaterial)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        if isDirty && model.canEditDocument {
+                            isConfirmingDiscard = true
+                        } else {
+                            dismiss()
+                        }
                     }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") {
-                            if isDirty && model.canEditDocument {
-                                isConfirmingDiscard = true
-                            } else {
-                                dismiss()
-                            }
+                if isHTML {
+                    ToolbarItem(placement: .principal) {
+                        Picker("View", selection: modeSelection) {
+                            Text("Preview").tag(AidenWorkspaceHTMLPreview.Mode.preview)
+                            Text("Source").tag(AidenWorkspaceHTMLPreview.Mode.source)
                         }
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                        .disabled(!canPreview)
                     }
-                    if isHTML {
-                        ToolbarItem(placement: .principal) {
-                            Picker("View", selection: modeSelection) {
-                                Text("Preview").tag(AidenWorkspaceHTMLPreview.Mode.preview)
-                                Text("Source").tag(AidenWorkspaceHTMLPreview.Mode.source)
-                            }
-                            .pickerStyle(.segmented)
-                            .fixedSize()
-                            .disabled(!canPreview)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if !isEditing {
+                        Button("Edit") {
+                            mode = .source
+                            isEditing = true
                         }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        if !isEditing {
-                            Button("Edit") {
-                                mode = .source
-                                isEditing = true
-                            }
-                                .disabled(!model.canEditDocument || !model.isConnected(coordinator))
-                        } else {
+                        .disabled(!model.canEditDocument || !model.isConnected(coordinator))
+                    } else {
                         Button("Save") { Task { _ = await model.save(coordinator: coordinator) } }
                             .disabled(
-                                !isDirty || model.isSaving || !model.canEditDocument ||
-                                !model.isConnected(coordinator) || model.document?.truncated == true
+                                !isDirty || model.isSaving || !model.canEditDocument || !model.isConnected(coordinator)
+                                    || model.document?.truncated == true
                             )
-                        }
                     }
                 }
+            }
         }
         .interactiveDismissDisabled(isDirty && model.canEditDocument)
         .confirmationDialog("Discard unsaved changes?", isPresented: $isConfirmingDiscard) {
@@ -928,15 +981,15 @@ private struct AidenWorkspaceFileEditorView: View {
 }
 
 #if DEBUG
-/// The editor for the DEBUG workspace fixture; the editor itself stays private.
-struct AidenWorkspaceFileEditorFixtureHost: View {
-    let coordinator: AidenRemoteCoordinator
-    let model: AidenWorkspaceFilesModel
+    /// The editor for the DEBUG workspace fixture; the editor itself stays private.
+    struct AidenWorkspaceFileEditorFixtureHost: View {
+        let coordinator: AidenRemoteCoordinator
+        let model: AidenWorkspaceFilesModel
 
-    var body: some View {
-        AidenWorkspaceFileEditorView(coordinator: coordinator, model: model)
+        var body: some View {
+            AidenWorkspaceFileEditorView(coordinator: coordinator, model: model)
+        }
     }
-}
 #endif
 
 /// A workspace page in the sandboxed preview: scripts on, no network, Aiden's
@@ -1023,8 +1076,9 @@ private enum AidenPendingGitMutation {
     var idempotencyKey: UUID {
         switch self {
         case .commit(let key, _, _, _), .checkout(let key, _, _),
-             .createBranch(let key, _, _), .push(let key, _, _, _),
-             .createWorktree(let key, _, _): key
+            .createBranch(let key, _, _), .push(let key, _, _, _),
+            .createWorktree(let key, _, _):
+            key
         }
     }
 }
@@ -1108,13 +1162,14 @@ final class AidenWorkspaceGitModel {
         let requestFence = snapshotCache.currentFence(for: instanceId)
         var hydratedFromDisk = false
         if review == nil,
-           let cached = await snapshotCache.load(
-               CachedGitSummary.self,
-               key: AidenReadSnapshotKey.gitSummary(workspaceId: workspaceId),
-               instanceId: instanceId,
-               deviceId: deviceId
-           ),
-           target.holds(), review == nil {
+            let cached = await snapshotCache.load(
+                CachedGitSummary.self,
+                key: AidenReadSnapshotKey.gitSummary(workspaceId: workspaceId),
+                instanceId: instanceId,
+                deviceId: deviceId
+            ),
+            target.holds(), review == nil
+        {
             review = cached.payload.review
             if branches == nil { branches = cached.payload.branches }
             // Keep snapshot ID and commit capability unset until live review lands.
@@ -1220,7 +1275,8 @@ final class AidenWorkspaceGitModel {
         diffGeneration += 1
         let generation = diffGeneration
         do {
-            let result = comparisonMode
+            let result =
+                comparisonMode
                 ? try await client.gitComparisonDiff(
                     workspaceId: workspaceId,
                     comparisonId: comparison?.comparisonId ?? "",
@@ -1248,7 +1304,10 @@ final class AidenWorkspaceGitModel {
     /// True once the computer has made the commit, whether or not the
     /// refresh after it worked.
     @discardableResult
-    func commit(client: AidenRemoteClient, workspaceId: String, message: String, stagedOnly: Bool, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+    func commit(
+        client: AidenRemoteClient, workspaceId: String, message: String, stagedOnly: Bool,
+        isCurrent: @escaping @MainActor () -> Bool
+    ) async -> Bool {
         guard canCommitReviewedChanges else { return false }
         let operation = AidenPendingGitMutation.commit(
             UUID(),
@@ -1256,12 +1315,16 @@ final class AidenWorkspaceGitModel {
             message: message,
             stagedOnly: stagedOnly
         )
-        guard await execute(operation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) else { return false }
+        guard await execute(operation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) else {
+            return false
+        }
         await refresh(client: client, workspaceId: workspaceId, isCurrent: isCurrent)
         return true
     }
 
-    func checkout(client: AidenRemoteClient, workspaceId: String, branch: String, isCurrent: @escaping @MainActor () -> Bool) async {
+    func checkout(
+        client: AidenRemoteClient, workspaceId: String, branch: String, isCurrent: @escaping @MainActor () -> Bool
+    ) async {
         let operation = AidenPendingGitMutation.checkout(
             UUID(),
             snapshot: branchesSnapshotId ?? "",
@@ -1272,7 +1335,9 @@ final class AidenWorkspaceGitModel {
         }
     }
 
-    func createBranch(client: AidenRemoteClient, workspaceId: String, name: String, isCurrent: @escaping @MainActor () -> Bool) async {
+    func createBranch(
+        client: AidenRemoteClient, workspaceId: String, name: String, isCurrent: @escaping @MainActor () -> Bool
+    ) async {
         let operation = AidenPendingGitMutation.createBranch(
             UUID(),
             name: name,
@@ -1318,7 +1383,9 @@ final class AidenWorkspaceGitModel {
         )
     }
 
-    func compare(client: AidenRemoteClient, workspaceId: String, baseRef: String, isCurrent: @MainActor () -> Bool) async {
+    func compare(client: AidenRemoteClient, workspaceId: String, baseRef: String, isCurrent: @MainActor () -> Bool)
+        async
+    {
         do {
             let result = try await client.compareGit(workspaceId: workspaceId, baseRef: baseRef)
             guard isCurrent() else { return }
@@ -1329,7 +1396,10 @@ final class AidenWorkspaceGitModel {
         }
     }
 
-    func createWorktree(client: AidenRemoteClient, workspaceId: String, branch: String, name: String, isCurrent: @escaping @MainActor () -> Bool) async {
+    func createWorktree(
+        client: AidenRemoteClient, workspaceId: String, branch: String, name: String,
+        isCurrent: @escaping @MainActor () -> Bool
+    ) async {
         if await execute(
             .createWorktree(UUID(), branch: branch, name: name),
             client: client,
@@ -1340,7 +1410,9 @@ final class AidenWorkspaceGitModel {
         }
     }
 
-    func retryPendingMutation(client: AidenRemoteClient, workspaceId: String, isCurrent: @escaping @MainActor () -> Bool) async {
+    func retryPendingMutation(
+        client: AidenRemoteClient, workspaceId: String, isCurrent: @escaping @MainActor () -> Bool
+    ) async {
         guard let pendingMutation else { return }
         if await execute(pendingMutation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) {
             await refresh(client: client, workspaceId: workspaceId, isCurrent: isCurrent)
@@ -1417,7 +1489,8 @@ final class AidenWorkspaceGitModel {
             guard isCurrent() else { return false }
             let retain = shouldRetainForReconciliation(error)
             if !retain { pendingMutation = nil }
-            errorMessage = retain
+            errorMessage =
+                retain
                 ? "\(error.localizedDescription) Reconnect, then use Retry Last Git Operation to reconcile safely."
                 : error.localizedDescription
             haptics.play(retain ? .warning : .error, scope: hapticScope)

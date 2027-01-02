@@ -15,14 +15,16 @@ final class AidenBotUXUITests: XCTestCase {
     func testTemplatesShowOnceUnderAllOnTheBotsHome() {
         let app = AidenStateMatrix.launch(scenario: .four, appearance: .light, extraArguments: ["-AidenDemoBotUX"])
         AidenStateMatrix.openArea("Bots", in: app)
-        XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15), "No machine strip on the Bots tab")
+        XCTAssertTrue(
+            app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15), "No machine strip on the Bots tab")
         let template = app.descendants(matching: .any).matching(identifier: "bot-template-chief-of-staff")
         for _ in 0..<6 where !(template.firstMatch.exists && template.firstMatch.isHittable) {
             app.swipeUp()
         }
         XCTAssertTrue(template.firstMatch.waitForExistence(timeout: 10), "No templates under All")
         XCTAssertEqual(template.count, 1, "The templates show once, not under each machine")
-        let heading = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Start from a template on "))
+        let heading = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH[c] %@", "Start from a template on "))
         XCTAssertEqual(heading.count, 1, "The heading names the machine the templates come from")
         AidenStateMatrix.capture("bots-all-templates", in: self)
         if let folder = ProcessInfo.processInfo.environment["AIDEN_SCREENSHOT_DIR"], !folder.isEmpty {
@@ -49,8 +51,9 @@ final class AidenBotUXUITests: XCTestCase {
         shoot("bot-approval-card")
         // A slow drag that holds at its end, so the list moves by one card's height.
         let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)),
-                  withVelocity: .slow, thenHoldForDuration: 0.3)
+        top.press(
+            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)),
+            withVelocity: .slow, thenHoldForDuration: 0.3)
         shoot("bot-cards-learning")
         app.swipeDown()
         app.swipeDown()
@@ -82,10 +85,14 @@ final class AidenBotUXUITests: XCTestCase {
         let create = app.buttons["New Bot"].firstMatch
         if create.waitForExistence(timeout: 5) { create.tap() }
         // Meet your Bot: the look first, then its name on the next card.
-        XCTAssertTrue(app.staticTexts["Meet your Bot"].firstMatch.waitForExistence(timeout: 10), "New Bot does not open on Meet your Bot")
+        XCTAssertTrue(
+            app.staticTexts["Meet your Bot"].firstMatch.waitForExistence(timeout: 10),
+            "New Bot does not open on Meet your Bot")
         shoot("meet-your-bot")
         app.buttons["Continue"].firstMatch.tap()
-        XCTAssertTrue(app.textFields["Name your Bot"].firstMatch.waitForExistence(timeout: 10), "The name card did not follow the look")
+        XCTAssertTrue(
+            app.textFields["Name your Bot"].firstMatch.waitForExistence(timeout: 10),
+            "The name card did not follow the look")
         shoot("new-bot-one-field")
         app.buttons["Close"].firstMatch.tap()
 
@@ -94,7 +101,8 @@ final class AidenBotUXUITests: XCTestCase {
         let advanced = app.buttons["Advanced"].firstMatch
         if advanced.waitForExistence(timeout: 5) {
             advanced.tap()
-            XCTAssertTrue(app.staticTexts["What it can use"].firstMatch.waitForExistence(timeout: 15), "Advanced did not open")
+            XCTAssertTrue(
+                app.staticTexts["What it can use"].firstMatch.waitForExistence(timeout: 15), "Advanced did not open")
             shoot("bot-advanced")
             app.swipeUp()
             shoot("bot-advanced-messaging")
@@ -103,8 +111,9 @@ final class AidenBotUXUITests: XCTestCase {
                 // Shoot only once the menu's tools are on screen.
                 // The row spans the width but only its label opens the menu.
                 app.staticTexts["Disable a Tool"].firstMatch.tap()
-                XCTAssertTrue(app.descendants(matching: .any)["Mail"].firstMatch.waitForExistence(timeout: 5),
-                              "Disable a Tool did not open its menu")
+                XCTAssertTrue(
+                    app.descendants(matching: .any)["Mail"].firstMatch.waitForExistence(timeout: 5),
+                    "Disable a Tool did not open its menu")
                 shoot("bot-advanced-disable-tool")
                 AidenStateMatrix.tapOutsidePopover(in: app)
             }
@@ -124,7 +133,8 @@ final class AidenBotUXUITests: XCTestCase {
         app.swipeDown()
         if !approvals.isHittable { app.swipeUp() }
         approvals.tap()
-        XCTAssertTrue(app.staticTexts["When Aiden asks"].firstMatch.waitForExistence(timeout: 10), "Approvals did not open")
+        XCTAssertTrue(
+            app.staticTexts["When Aiden asks"].firstMatch.waitForExistence(timeout: 10), "Approvals did not open")
         XCTAssertTrue(app.staticTexts["Send email"].firstMatch.waitForExistence(timeout: 10), "No rules")
         shoot("approvals-mode")
         app.swipeUp()
@@ -141,7 +151,8 @@ final class AidenBotUXUITests: XCTestCase {
             extraArguments: ["-AidenDemoBotUX", "-AidenDemoLateChatApproval"]
         )
         AidenStateMatrix.openArea("Inbox", in: app)
-        let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the flaky upload test")).firstMatch
+        let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the flaky upload test"))
+            .firstMatch
         if chat.waitForExistence(timeout: 10) {
             chat.tap()
             if app.staticTexts["Run on your Mac?"].firstMatch.waitForExistence(timeout: 20) {
@@ -149,7 +160,8 @@ final class AidenBotUXUITests: XCTestCase {
                 // Revision 69: the card opens on plain words and flips to the command.
                 let flip = app.buttons["aiden.approval-flip"].firstMatch
                 if flip.waitForExistence(timeout: 5) {
-                    XCTAssertTrue(app.staticTexts["What it will do"].firstMatch.exists, "The card did not open on its words")
+                    XCTAssertTrue(
+                        app.staticTexts["What it will do"].firstMatch.exists, "The card did not open on its words")
                     flip.tap()
                     XCTAssertTrue(app.staticTexts["Command"].firstMatch.waitForExistence(timeout: 5), "No command side")
                     shoot("chat-approval-command")

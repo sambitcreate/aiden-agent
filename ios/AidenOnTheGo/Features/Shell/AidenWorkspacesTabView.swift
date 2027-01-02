@@ -86,11 +86,12 @@ struct AidenWorkspacesTabView: View {
     /// workspaces (`coordinator.workspaces`). Grouped rows carry their own id.
     private func route(_ workspace: AidenWorkspace) -> AidenAppRoute {
         let installation = coordinator.installationStore.activeInstallation
-        return .workspace(AidenHostObjectID(
-            instanceId: installation?.id ?? "",
-            deviceId: installation?.deviceId ?? "",
-            objectId: workspace.id
-        ))
+        return .workspace(
+            AidenHostObjectID(
+                instanceId: installation?.id ?? "",
+                deviceId: installation?.deviceId ?? "",
+                objectId: workspace.id
+            ))
     }
 
     private var machines: AidenWorkspacesTabMachines? {
@@ -187,8 +188,9 @@ enum AidenWorkspaceRoute {
     @MainActor
     static func workspace(for id: AidenHostObjectID, coordinator: AidenRemoteCoordinator) -> AidenWorkspace? {
         guard let connection = coordinator.hosts.connection(for: id.instanceId),
-              connection.installation.deviceId == id.deviceId,
-              !coordinator.workspaceArchiveStore.isArchived(workspaceID: id.objectId, instanceID: id.instanceId) else {
+            connection.installation.deviceId == id.deviceId,
+            !coordinator.workspaceArchiveStore.isArchived(workspaceID: id.objectId, instanceID: id.instanceId)
+        else {
             return nil
         }
         // A hidden home has no page of its own (no chat list, settings or Remove).
@@ -227,7 +229,8 @@ struct AidenWorkspaceRouteView: View {
 
     var body: some View {
         if let workspace = AidenWorkspaceRoute.workspace(for: id, coordinator: coordinator),
-           let owner = try? connection?.requestContext(scope: .owner) {
+            let owner = try? connection?.requestContext(scope: .owner)
+        {
             AidenWorkspaceDetailView(
                 coordinator: coordinator,
                 workspace: workspace,

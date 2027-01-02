@@ -23,7 +23,8 @@ final class AidenNewChatUITests: XCTestCase {
             return element.isHittable && element.frame.maxY <= barTop
         }
         // Drag the list itself: the scroll view's middle can sit under the keyboard.
-        let list = sheet.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: sheet.frame.width / 2, dy: 200))
+        let list = sheet.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: sheet.frame.width / 2, dy: 200))
         for _ in 0..<3 where !isClear() {
             list.press(forDuration: 0.05, thenDragTo: list.withOffset(CGVector(dx: 0, dy: -160)))
         }
@@ -88,7 +89,8 @@ final class AidenNewChatUITests: XCTestCase {
     func testTheSheetInTheDark() {
         let app = AidenStateMatrix.launch(scenario: .full, appearance: .dark, extraArguments: ["-AidenDemoAgentSlider"])
         openNewChat(in: app)
-        XCTAssertTrue(app.descendants(matching: .any)["newchat.agent"].firstMatch.waitForExistence(timeout: 10), "No agent chip")
+        XCTAssertTrue(
+            app.descendants(matching: .any)["newchat.agent"].firstMatch.waitForExistence(timeout: 10), "No agent chip")
         shoot("dark")
         AidenStateMatrix.cancelNewChat(in: app)
         app.terminate()

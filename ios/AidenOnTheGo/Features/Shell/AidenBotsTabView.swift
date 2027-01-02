@@ -94,8 +94,9 @@ struct AidenBotsTabView: View {
     @MainActor
     private func createConversation(_ bot: AidenBotSummary) async {
         guard availability.canWrite,
-              await chatStarter.start(botID: bot.id, coordinator: coordinator),
-              let id = route(botID: bot.id) else { return }
+            await chatStarter.start(botID: bot.id, coordinator: coordinator),
+            let id = route(botID: bot.id)
+        else { return }
         open(id)
     }
 
@@ -154,21 +155,25 @@ final class AidenBotChatStarter {
                 idempotencyKey: attempt.idempotencyKey
             )
             guard coordinator.holds(context), chat.botId == botID,
-                  retainedAttempt == attempt else { return false }
+                retainedAttempt == attempt
+            else { return false }
             retainedAttempt = nil
-            let saved = await aidenPersistBotChatForPresentation(chat, context: context, coordinator: coordinator, cache: cache)
+            let saved = await aidenPersistBotChatForPresentation(
+                chat, context: context, coordinator: coordinator, cache: cache)
             return saved != nil && coordinator.holds(context)
         } catch is CancellationError {
             return false
         } catch {
             if let context = capturedContext,
-               await coordinator.handleCredentialRevocation(error, context: context) {
+                await coordinator.handleCredentialRevocation(error, context: context)
+            {
                 if retainedAttempt == sentAttempt { retainedAttempt = nil }
                 return false
             }
             guard capturedContext.map({ coordinator.holds($0) }) ?? false else { return false }
             if let sentAttempt, retainedAttempt == sentAttempt,
-               !aidenBotConversationCreateFailureIsAmbiguous(error) {
+                !aidenBotConversationCreateFailureIsAmbiguous(error)
+            {
                 retainedAttempt = nil
             }
             coordinator.presentedError = error.localizedDescription
@@ -211,17 +216,20 @@ final class AidenBotRouteModel {
     /// The Bot's machine, as long as it's still the pairing the route was made on.
     static func connection(for id: AidenHostObjectID, coordinator: AidenRemoteCoordinator) -> AidenHostConnection? {
         guard let connection = coordinator.hosts.connection(for: id.instanceId),
-              connection.installation.deviceId == id.deviceId else { return nil }
+            connection.installation.deviceId == id.deviceId
+        else { return nil }
         return connection
     }
 
     /// The context a legacy chat route's chat runs on: its own machine's, or nil
     /// once that machine is revoked or paired again. Never the default machine's.
-    static func chatOwner(for id: AidenHostObjectID, coordinator: AidenRemoteCoordinator) -> AidenRemoteRequestContext? {
+    static func chatOwner(for id: AidenHostObjectID, coordinator: AidenRemoteCoordinator) -> AidenRemoteRequestContext?
+    {
         try? connection(for: id, coordinator: coordinator)?.requestContext(scope: .owner)
     }
 
-    static let machineGoneMessage = String(localized: "This computer is no longer paired. Pair it again to open this Bot.")
+    static let machineGoneMessage = String(
+        localized: "This computer is no longer paired. Pair it again to open this Bot.")
 
     func accept(_ chat: AidenChat) {
         guard case .chat(let current, let allowsMutations) = state, current.id == chat.id else { return }
@@ -232,7 +240,8 @@ final class AidenBotRouteModel {
     /// never does this on the person's behalf; only the button on `.noChat` does.
     func startChat(coordinator: AidenRemoteCoordinator) async {
         guard case .noChat(_, true) = state, !isStarting,
-              let context = try? coordinator.ownerContext(for: id.instanceId) else { return }
+            let context = try? coordinator.ownerContext(for: id.instanceId)
+        else { return }
         isStarting = true
         defer { isStarting = false }
         guard await starter.start(botID: id.objectId, coordinator: coordinator, context: context) else { return }
@@ -262,10 +271,12 @@ final class AidenBotRouteModel {
 
     private func savedChat() async -> AidenChat? {
         let snapshot = await botCache.load(instanceId: id.instanceId, deviceId: id.deviceId)
-        guard case .openChat(let chatID) = aidenResolvedBotDeepLink(
-            botID: id.objectId,
-            conversations: snapshot?.conversations?.conversations ?? []
-        ) else { return nil }
+        guard
+            case .openChat(let chatID) = aidenResolvedBotDeepLink(
+                botID: id.objectId,
+                conversations: snapshot?.conversations?.conversations ?? []
+            )
+        else { return nil }
         return aidenAdmittedCachedBotChat(
             await chatCache.admittedChat(instanceId: id.instanceId, chatId: chatID),
             chatID: chatID,
@@ -295,7 +306,8 @@ final class AidenBotRouteModel {
             return
         case .offline, .needsPairing:
             if chat == nil {
-                state = .unavailable(String(localized: "Reconnect to \(connection.installation.name) to open this Bot chat."))
+                state = .unavailable(
+                    String(localized: "Reconnect to \(connection.installation.name) to open this Bot chat."))
             }
             return
         }
@@ -304,10 +316,12 @@ final class AidenBotRouteModel {
             if chat == nil {
                 let page = try await client.botConversations(query: AidenBotConversationQuery(botId: id.objectId))
                 guard coordinator.holds(context) else { return }
-                guard case .openChat(let chatID) = aidenResolvedBotDeepLink(
-                    botID: id.objectId,
-                    conversations: page.conversations
-                ) else {
+                guard
+                    case .openChat(let chatID) = aidenResolvedBotDeepLink(
+                        botID: id.objectId,
+                        conversations: page.conversations
+                    )
+                else {
                     // A link never starts a chat on the person's behalf: the
                     // route offers to, on the Bot's own machine.
                     let bot = try await client.bot(id: id.objectId)
@@ -321,12 +335,13 @@ final class AidenBotRouteModel {
                 let fetched = try await client.chat(id: chatID)
                 guard coordinator.holds(context) else { return }
                 guard fetched.id == chatID, fetched.botId == id.objectId,
-                      let admitted = await aidenPersistBotChatForPresentation(
+                    let admitted = await aidenPersistBotChatForPresentation(
                         fetched,
                         context: context,
                         coordinator: coordinator,
                         cache: chatCache
-                      ) else {
+                    )
+                else {
                     state = .unavailable(String(localized: "That Bot chat is no longer available."))
                     return
                 }
@@ -336,7 +351,7 @@ final class AidenBotRouteModel {
             let bot = try await client.bot(id: id.objectId)
             guard coordinator.holds(context), let chat else { return }
             state = .chat(chat, allowsMutations: aidenBotChatAllowsMutations(canWrite: canWrite, botHealth: bot.health))
-        } catch where aidenIsCancellation(error) {
+        } catch  where aidenIsCancellation(error) {
             return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) {
@@ -345,7 +360,8 @@ final class AidenBotRouteModel {
             }
             guard coordinator.holds(context) else { return }
             if chat != nil {
-                coordinator.presentedError = String(localized: "Couldn’t refresh this Bot chat. Showing the saved conversation.")
+                coordinator.presentedError = String(
+                    localized: "Couldn’t refresh this Bot chat. Showing the saved conversation.")
             } else {
                 state = .unavailable(error.localizedDescription)
             }
@@ -438,9 +454,10 @@ struct AidenBotRouteView: View {
                 ContentUnavailableView {
                     Label("No chat yet", systemImage: "bubble.left.and.bubble.right")
                 } description: {
-                    Text(canStart
-                        ? String(localized: "Start a chat with \(name).")
-                        : String(localized: "\(name) has no chat yet, and its computer can’t start one right now."))
+                    Text(
+                        canStart
+                            ? String(localized: "Start a chat with \(name).")
+                            : String(localized: "\(name) has no chat yet, and its computer can’t start one right now."))
                 } actions: {
                     if canStart {
                         Button("Start chat") {
@@ -538,11 +555,14 @@ struct AidenMachineBotMessagingRow: View {
         Group {
             if messaging.isOffered, let value = messaging.value {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Bots can message each other", isOn: Binding(
-                        get: { value.enabled },
-                        set: { enabled in Task { await messaging.set(enabled: enabled) } }
-                    ))
-                        .aidenSwitchStyle()
+                    Toggle(
+                        "Bots can message each other",
+                        isOn: Binding(
+                            get: { value.enabled },
+                            set: { enabled in Task { await messaging.set(enabled: enabled) } }
+                        )
+                    )
+                    .aidenSwitchStyle()
                     .disabled(!messaging.canChange)
                     if let error = messaging.error {
                         Text(error).font(.footnote).foregroundStyle(palette.secondary)
@@ -609,7 +629,8 @@ func aidenPersistBotChatForPresentation(
         candidate = await cache.admittedChat(instanceId: context.instanceId, chatId: chat.id)
     }
     guard retained, coordinator.holds(context),
-          let candidate, candidate.id == chat.id, candidate.botId == chat.botId else { return nil }
+        let candidate, candidate.id == chat.id, candidate.botId == chat.botId
+    else { return nil }
     return candidate
 }
 
@@ -629,9 +650,10 @@ func aidenAdmittedCachedBotChat(
     botID: String? = nil
 ) -> AidenChat? {
     guard let chat,
-          chat.id == chatID,
-          chat.isBotChat,
-          botID == nil || chat.botId == botID else { return nil }
+        chat.id == chatID,
+        chat.isBotChat,
+        botID == nil || chat.botId == botID
+    else { return nil }
     return chat
 }
 
@@ -736,9 +758,10 @@ func aidenBotConversationCreateAttempt(
     makeKey: () -> UUID = UUID.init
 ) -> AidenBotConversationCreateAttempt {
     if let existing,
-       existing.context == context,
-       existing.botID == botID,
-       existing.request == request {
+        existing.context == context,
+        existing.botID == botID,
+        existing.request == request
+    {
         return existing
     }
     return .init(

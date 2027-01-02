@@ -32,7 +32,8 @@ struct AidenApprovalCard: View {
     private let wellShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
     private var request: String {
-        kind == .scheduledTask ? summary : AidenApprovalPresentation.requestedAction(toolName: toolName, summary: summary)
+        kind == .scheduledTask
+            ? summary : AidenApprovalPresentation.requestedAction(toolName: toolName, summary: summary)
     }
 
     /// The next run reads in the phone's own zone, locale and clock style.
@@ -56,12 +57,15 @@ struct AidenApprovalCard: View {
     var body: some View {
         let card = scheduleCard
         VStack(spacing: 0) {
-            Image(systemName: card == nil ? AidenApprovalPresentation.symbol(toolName: toolName, kind: kind) : "calendar.badge.clock")
-                .font(.system(size: min(badgeGlyphSize, 30), weight: .semibold))
-                .foregroundStyle(palette.onFillAccent)
-                .frame(width: min(badgeSize, 64), height: min(badgeSize, 64))
-                .background(palette.fillAccent, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .accessibilityHidden(true)
+            Image(
+                systemName: card == nil
+                    ? AidenApprovalPresentation.symbol(toolName: toolName, kind: kind) : "calendar.badge.clock"
+            )
+            .font(.system(size: min(badgeGlyphSize, 30), weight: .semibold))
+            .foregroundStyle(palette.onFillAccent)
+            .frame(width: min(badgeSize, 64), height: min(badgeSize, 64))
+            .background(palette.fillAccent, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .accessibilityHidden(true)
 
             Text(card?.title ?? AidenApprovalPresentation.headline(toolName: toolName, kind: kind, summary: summary))
                 .font(.headline)
@@ -140,7 +144,9 @@ struct AidenApprovalCard: View {
     @ViewBuilder
     private var allowButton: some View {
         if broaderScopes.isEmpty {
-            Button { onAllow(.once) } label: {
+            Button {
+                onAllow(.once)
+            } label: {
                 allowLabel
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .contentShape(Capsule())
@@ -149,7 +155,9 @@ struct AidenApprovalCard: View {
             .buttonStyle(.plain)
         } else {
             HStack(spacing: 0) {
-                Button { onAllow(.once) } label: {
+                Button {
+                    onAllow(.once)
+                } label: {
                     allowLabel
                         .padding(.leading, 8)
                         .frame(maxWidth: .infinity, minHeight: 50)
@@ -164,7 +172,9 @@ struct AidenApprovalCard: View {
 
                 Menu {
                     ForEach(broaderScopes, id: \.self) { scope in
-                        Button { onAllow(scope) } label: {
+                        Button {
+                            onAllow(scope)
+                        } label: {
                             Text(AidenApprovalPresentation.scopeTitle(scope))
                             if let detail = AidenApprovalPresentation.scopeDetail(scope, toolName: toolName) {
                                 Text(detail)
@@ -362,7 +372,8 @@ private struct AidenScheduleApprovalDetails: View {
 
     private func rowView(_ row: AidenScheduleCardPresentation.Row) -> some View {
         let stacked = dynamicTypeSize.isAccessibilitySize
-        let layout = stacked
+        let layout =
+            stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -504,22 +515,30 @@ struct AidenQuestionCard: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
                             ForEach(Array(prompt.questions.enumerated()), id: \.offset) { index, question in
-                                Button { draft.move(to: index, questions: prompt.questions) } label: {
+                                Button {
+                                    draft.move(to: index, questions: prompt.questions)
+                                } label: {
                                     Text("\(index + 1). \(question.header)")
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(index == draft.activeIndex ? palette.foreground : palette.secondary)
+                                        .foregroundStyle(
+                                            index == draft.activeIndex ? palette.foreground : palette.secondary
+                                        )
                                         .padding(.horizontal, 12)
                                         .frame(minHeight: 44)
-                                        .background(index == draft.activeIndex ? palette.canvas : .clear,
-                                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .background(
+                                            index == draft.activeIndex ? palette.canvas : .clear,
+                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityAddTraits(index == draft.activeIndex ? .isSelected : [])
-                                .accessibilityLabel("Question \(index + 1) of \(prompt.questions.count), \(question.header)")
+                                .accessibilityLabel(
+                                    "Question \(index + 1) of \(prompt.questions.count), \(question.header)")
                             }
                         }
                     }
-                    ForEach(Array(prompt.questions.enumerated()).filter { $0.offset == draft.activeIndex }, id: \.offset) { index, question in
+                    ForEach(
+                        Array(prompt.questions.enumerated()).filter { $0.offset == draft.activeIndex }, id: \.offset
+                    ) { index, question in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Text(question.header)
@@ -550,13 +569,15 @@ struct AidenQuestionCard: View {
                                     }
                                 } label: {
                                     HStack(alignment: .top, spacing: 10) {
-                                        Image(systemName: question.multiSelect
-                                              ? (selected ? "checkmark.square.fill" : "square")
-                                              : (selected ? "checkmark.circle.fill" : "circle"))
-                                            .font(.system(size: min(choiceGlyphSize, 28)))
-                                            .foregroundStyle(selected ? palette.accent : palette.secondary)
-                                            .frame(width: min(choiceGlyphWidth, 34))
-                                            .accessibilityHidden(true)
+                                        Image(
+                                            systemName: question.multiSelect
+                                                ? (selected ? "checkmark.square.fill" : "square")
+                                                : (selected ? "checkmark.circle.fill" : "circle")
+                                        )
+                                        .font(.system(size: min(choiceGlyphSize, 28)))
+                                        .foregroundStyle(selected ? palette.accent : palette.secondary)
+                                        .frame(width: min(choiceGlyphWidth, 34))
+                                        .accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 2) {
                                             HStack(spacing: 6) {
                                                 Text(label.text)
@@ -587,12 +608,16 @@ struct AidenQuestionCard: View {
                                     selected ? palette.accent.opacity(0.10) : palette.canvas,
                                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 )
-                                .accessibilityLabel(label.recommended
-                                    ? String(localized: "\(label.text), recommended")
-                                    : label.text)
-                                .accessibilityValue(selected
-                                    ? String(localized: "Selected")
-                                    : String(localized: "Not selected"))
+                                .accessibilityLabel(
+                                    label.recommended
+                                        ? String(localized: "\(label.text), recommended")
+                                        : label.text
+                                )
+                                .accessibilityValue(
+                                    selected
+                                        ? String(localized: "Selected")
+                                        : String(localized: "Not selected")
+                                )
                                 .accessibilityHint(option.description)
                                 .accessibilityAddTraits(selected ? .isSelected : [])
                             }
@@ -603,13 +628,14 @@ struct AidenQuestionCard: View {
                                     text: binding(for: index),
                                     axis: .vertical
                                 )
-                                    .font(.callout)
-                                    .lineLimit(1...4)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .background(palette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .accessibilityLabel(String(localized: "Custom answer"))
-                                    .accessibilityHint(String(localized: "Overrides the selected options for this question"))
+                                .font(.callout)
+                                .lineLimit(1...4)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .accessibilityLabel(String(localized: "Custom answer"))
+                                .accessibilityHint(
+                                    String(localized: "Overrides the selected options for this question"))
                             } else {
                                 Button {
                                     draft.customOpen.insert(index)
@@ -686,11 +712,12 @@ struct AidenQuestionCard: View {
                 .padding(.vertical, 5)
                 .disabled(draft.activeIndex == prompt.questions.count - 1 && answers.isEmpty)
                 .opacity(draft.activeIndex == prompt.questions.count - 1 && answers.isEmpty ? 0.5 : 1)
-                .accessibilityHint(draft.activeIndex < prompt.questions.count - 1
-                    ? String(localized: "Moves to the next question and keeps your answers")
-                    : answers.isEmpty
-                    ? String(localized: "Select an option or type an answer first")
-                    : String(localized: "Sends your answers to your computer"))
+                .accessibilityHint(
+                    draft.activeIndex < prompt.questions.count - 1
+                        ? String(localized: "Moves to the next question and keeps your answers")
+                        : answers.isEmpty
+                            ? String(localized: "Select an option or type an answer first")
+                            : String(localized: "Sends your answers to your computer"))
             }
         }
     }
@@ -738,16 +765,23 @@ struct AidenNativeAppControlPanel: View {
     @State private var status = ""
     @State private var confirmation: AidenAppControlOperation?
     @State private var retryOperation: AidenAppControlOperation?
-    private var snapshot: AidenAppControlSnapshot? { if let cache { return cache.snapshots[panel.id] }; return localSnapshot }
+    private var snapshot: AidenAppControlSnapshot? {
+        if let cache { return cache.snapshots[panel.id] }
+        return localSnapshot
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(snapshot?.title ?? "Aiden settings").font(.headline)
-            Text("Paired computer · These controls change the serving app, not this phone.").font(.caption).foregroundStyle(palette.secondary)
+            Text("Paired computer · These controls change the serving app, not this phone.").font(.caption)
+                .foregroundStyle(palette.secondary)
             if available, let snapshot {
                 ForEach(snapshot.rows) { row in
                     VStack(alignment: .leading, spacing: 4) {
                         if let options = row.options {
-                            Picker(row.label, selection: Binding(get: { row.value.label }, set: { propose(row, .text($0)) })) {
+                            Picker(
+                                row.label,
+                                selection: Binding(get: { row.value.label }, set: { propose(row, .text($0)) })
+                            ) {
                                 ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
                             }.disabled(pending || row.disabledReason != nil || snapshot.policy == "disabled")
                         } else if case .boolean(let flag) = row.value {
@@ -757,44 +791,84 @@ struct AidenNativeAppControlPanel: View {
                         }
                         Text(row.description).font(.caption).foregroundStyle(palette.secondary)
                         Text(row.scope).font(.caption2).foregroundStyle(palette.secondary)
-                        if let reason = row.disabledReason { Text(reason).font(.caption).foregroundStyle(palette.secondary) }
+                        if let reason = row.disabledReason {
+                            Text(reason).font(.caption).foregroundStyle(palette.secondary)
+                        }
                     }
                 }
-            } else { Text(panel.fallback).font(.subheadline) }
+            } else {
+                Text(panel.fallback).font(.subheadline)
+            }
             if !status.isEmpty { Text(status).font(.caption).accessibilityAddTraits(.updatesFrequently) }
             HStack {
                 Button("Refresh") { Task { await refresh() } }.disabled(pending || !available)
-                if retryOperation != nil { Button("Check change") { if let operation = retryOperation { Task { await commit(operation) } } }.disabled(pending || !available) }
+                if retryOperation != nil {
+                    Button("Check change") { if let operation = retryOperation { Task { await commit(operation) } } }
+                        .disabled(pending || !available)
+                }
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .task(id: available) { localSnapshot = nil; confirmation = nil; if available { await refresh() } else { cache?.remove(panel) } }
+        .task(id: available) {
+            localSnapshot = nil
+            confirmation = nil
+            if available { await refresh() } else { cache?.remove(panel) }
+        }
         .onDisappear { cache?.remove(panel) }
-        .confirmationDialog("Change this preference on the paired computer?", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), titleVisibility: .visible) {
-            Button("Apply change") { if let operation = confirmation { confirmation = nil; Task { await commit(operation) } } }
+        .confirmationDialog(
+            "Change this preference on the paired computer?",
+            isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Apply change") {
+                if let operation = confirmation {
+                    confirmation = nil
+                    Task { await commit(operation) }
+                }
+            }
             Button("Cancel", role: .cancel) { confirmation = nil }
-        } message: { Text(snapshot?.rows.first { $0.id == confirmation?.control }?.scope ?? "Paired computer") }
+        } message: {
+            Text(snapshot?.rows.first { $0.id == confirmation?.control }?.scope ?? "Paired computer")
+        }
     }
     private func propose(_ row: AidenAppControlRow, _ value: AidenAppControlValue) {
         guard !pending, row.disabledReason == nil, value != row.value else { return }
-        confirmation = AidenAppControlOperation(control: row.id, value: value, expectedRevision: row.revision, operationId: UUID().uuidString)
+        confirmation = AidenAppControlOperation(
+            control: row.id, value: value, expectedRevision: row.revision, operationId: UUID().uuidString)
     }
     @MainActor private func refresh() async {
-        do { guard available, let load else { return }; let value = try await load(panel); if cache == nil { localSnapshot = value } }
-        catch is CancellationError { return }
-        catch { localSnapshot = nil; status = "Current settings are unavailable. Reconnect, or turn on paired chat controls in Aiden Agent on your computer." }
+        do {
+            guard available, let load else { return }
+            let value = try await load(panel)
+            if cache == nil { localSnapshot = value }
+        } catch is CancellationError { return } catch {
+            localSnapshot = nil
+            status =
+                "Current settings are unavailable. Reconnect, or turn on paired chat controls in Aiden Agent on your computer."
+        }
     }
     @MainActor private func commit(_ operation: AidenAppControlOperation) async {
         guard !pending, available, let apply else { return }
-        pending = true; retryOperation = operation
+        pending = true
+        retryOperation = operation
         defer { pending = false }
         do {
             let receipt = try await apply(panel, operation)
-            if receipt.status == "outcome_unknown" { status = "The change could not be confirmed. Refresh its current value; checking the change will not repeat it." }
-            else { retryOperation = nil; status = receipt.warning ?? (receipt.effective == "now" ? "Saved." : "Saved. Applies to subsequent agent work.") }
+            if receipt.status == "outcome_unknown" {
+                status =
+                    "The change could not be confirmed. Refresh its current value; checking the change will not repeat it."
+            } else {
+                retryOperation = nil
+                status =
+                    receipt.warning
+                    ?? (receipt.effective == "now" ? "Saved." : "Saved. Applies to subsequent agent work.")
+            }
             await refresh()
-        } catch { localSnapshot = nil; status = "The change could not be confirmed. Check the change after reconnecting." }
+        } catch {
+            localSnapshot = nil
+            status = "The change could not be confirmed. Check the change after reconnecting."
+        }
     }
 }
 
@@ -880,7 +954,8 @@ struct AidenAppProposalCard: View {
                                         }
                                         .frame(maxHeight: 140)
                                         .padding(8)
-                                        .background(palette.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .background(
+                                            palette.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     }
                                 } else {
                                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -912,10 +987,13 @@ struct AidenAppProposalCard: View {
                         }
                     } else {
                         if let options = view.scopeOptions, !options.isEmpty {
-                            Picker("Scope", selection: Binding(
-                                get: { activeScope?.id ?? options[0].id },
-                                set: { selectedScopeId = $0 }
-                            )) {
+                            Picker(
+                                "Scope",
+                                selection: Binding(
+                                    get: { activeScope?.id ?? options[0].id },
+                                    set: { selectedScopeId = $0 }
+                                )
+                            ) {
                                 ForEach(options) { option in
                                     Text(option.label).tag(option.id)
                                 }
@@ -1015,7 +1093,8 @@ struct AidenAppProposalCard: View {
         guard !busy, available, canRespond, let respond else { return }
         busy = true
         errorMessage = ""
-        let submittedSecrets: [String: String]? = decision == "approve"
+        let submittedSecrets: [String: String]? =
+            decision == "approve"
             ? secretValues.filter { !$0.value.isEmpty }
             : nil
         let payload = AidenAppProposalDecision(

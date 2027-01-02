@@ -19,7 +19,8 @@ final class AidenRemotePhase0Tests: XCTestCase {
         for value in ["plan week", "team: ops/weekly", "2026-10-27T12:00:00.000Z", "cur_abc=="] {
             XCTAssertFalse(AidenHostQuery.value(value).contains("%"), value)
         }
-        var components = try XCTUnwrap(URLComponents(string: "https://studio.example.ts.net/api/aiden/v1/bot-conversations"))
+        var components = try XCTUnwrap(
+            URLComponents(string: "https://studio.example.ts.net/api/aiden/v1/bot-conversations"))
         components.percentEncodedQuery = AidenHostQuery.encode([
             URLQueryItem(name: "query", value: "café & bar"),
             URLQueryItem(name: "limit", value: "20"),
@@ -41,10 +42,14 @@ final class AidenRemotePhase0Tests: XCTestCase {
     }
 
     private let approvedKeychainService = "sbtbiswas.AidenOnTheGo.pairing"
-    private let caCertificateDER = "MIIBpzCCAU6gAwIBAgIUIHmU6u43BGrkVPj4FQ5phcJ7K8EwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMB4XDTI2MDgxODIwNTgwM1oXDTM2MDgxNTIwNTgwM1owIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEZwqoZbvPSf8paC937p5+TnciNpAxHE/4fwll/5YlUGW6xkSUmvFj7CpD3IPvY0PRgN+sZl/CzBFzn+wv9atnkaNmMGQwHQYDVR0OBBYEFK2vesnPv0ymHuSE6yQ9EoM+B7EYMB8GA1UdIwQYMBaAFK2vesnPv0ymHuSE6yQ9EoM+B7EYMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0cAMEQCIHawuTBf/AOiSWTY+XpLIUzSxxFdKmTZl1Vol4HRJQ5VAiBpYlpHpxEzMd2j/VK8fUfZ8DU6y7XKme2iJFS8M7d1lw=="
-    private let originalCertificateDER = "MIIB4jCCAYmgAwIBAgIULA5eC0u0KgewVf5FJD89CeRl5icwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMB4XDTI2MDgxODIwNTgwM1oXDTI2MDkxNzIwNTgwM1owJDEiMCAGA1UEAwwZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABI5u4+Ne8MXXQeyVvmFDduB1soFoJQvIv296OVjGuty9Z0VyUpKn2+oBKTSuD0GNooaSlIHqptxLFT/cpEYxrRqjgZwwgZkwJAYDVR0RBB0wG4IZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQUnnUkXuqHkoGw2LKXeyU7bjyCVYcwHwYDVR0jBBgwFoAUra96yc+/TKYe5ITrJD0Sgz4HsRgwCgYIKoZIzj0EAwIDRwAwRAIgd2WNDX68uxSxGQYJsDiUXohxKlBeEjXESlgHx6WRrJgCIFJN5ineCyCIYL17DW2sJ/9h2qA3GdOo/aiUWc+e6FCV"
-    private let renewedCertificateDER = "MIIB9TCCAZugAwIBAgIULA5eC0u0KgewVf5FJD89CeRl5igwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMB4XDTI2MDgxODIwNTgwM1oXDTI2MDkxNzIwNTgwM1owNjEiMCAGA1UEAwwZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDEQMA4GA1UECwwHcmVuZXdlZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABI5u4+Ne8MXXQeyVvmFDduB1soFoJQvIv296OVjGuty9Z0VyUpKn2+oBKTSuD0GNooaSlIHqptxLFT/cpEYxrRqjgZwwgZkwJAYDVR0RBB0wG4IZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQUnnUkXuqHkoGw2LKXeyU7bjyCVYcwHwYDVR0jBBgwFoAUra96yc+/TKYe5ITrJD0Sgz4HsRgwCgYIKoZIzj0EAwIDSAAwRQIhANjQ3dAkNt/zT66IhAfodEWh75Ig5XmAju3MYn2sLSicAiBUomVIhfwnYjxs54zSiHzuyGpPmRKVCBHjzadb+U9MTw=="
-    private let rotatedCertificateDER = "MIIB9TCCAZugAwIBAgIULA5eC0u0KgewVf5FJD89CeRl5ikwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMB4XDTI2MDgxODIwNTgwM1oXDTI2MDkxNzIwNTgwM1owNjEiMCAGA1UEAwwZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDEQMA4GA1UECwwHcm90YXRlZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMFeD3fbzVvwD6XsOV0zTS9/afPUm0BzWjsDlPoPKR+s5dlo3aAIe1B0tsMvEOgdHb0BV8D9RQcOg3H+/qqKYLKjgZwwgZkwJAYDVR0RBB0wG4IZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQU6Vpq2GlIaP7m9AHtEE+fve8bWDYwHwYDVR0jBBgwFoAUra96yc+/TKYe5ITrJD0Sgz4HsRgwCgYIKoZIzj0EAwIDSAAwRQIhAKdQOzcQ+qJZP/gpVvT8uDz+DvRx9JAEWTLmuUqoJ9ujAiABuU2rRJ/ivMhm5lGDDFrunkN9Kk04oUPjJ1w8CplkQg=="
+    private let caCertificateDER =
+        "MIIBpzCCAU6gAwIBAgIUIHmU6u43BGrkVPj4FQ5phcJ7K8EwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMB4XDTI2MDgxODIwNTgwM1oXDTM2MDgxNTIwNTgwM1owIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEZwqoZbvPSf8paC937p5+TnciNpAxHE/4fwll/5YlUGW6xkSUmvFj7CpD3IPvY0PRgN+sZl/CzBFzn+wv9atnkaNmMGQwHQYDVR0OBBYEFK2vesnPv0ymHuSE6yQ9EoM+B7EYMB8GA1UdIwQYMBaAFK2vesnPv0ymHuSE6yQ9EoM+B7EYMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0cAMEQCIHawuTBf/AOiSWTY+XpLIUzSxxFdKmTZl1Vol4HRJQ5VAiBpYlpHpxEzMd2j/VK8fUfZ8DU6y7XKme2iJFS8M7d1lw=="
+    private let originalCertificateDER =
+        "MIIB4jCCAYmgAwIBAgIULA5eC0u0KgewVf5FJD89CeRl5icwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMB4XDTI2MDgxODIwNTgwM1oXDTI2MDkxNzIwNTgwM1owJDEiMCAGA1UEAwwZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABI5u4+Ne8MXXQeyVvmFDduB1soFoJQvIv296OVjGuty9Z0VyUpKn2+oBKTSuD0GNooaSlIHqptxLFT/cpEYxrRqjgZwwgZkwJAYDVR0RBB0wG4IZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQUnnUkXuqHkoGw2LKXeyU7bjyCVYcwHwYDVR0jBBgwFoAUra96yc+/TKYe5ITrJD0Sgz4HsRgwCgYIKoZIzj0EAwIDRwAwRAIgd2WNDX68uxSxGQYJsDiUXohxKlBeEjXESlgHx6WRrJgCIFJN5ineCyCIYL17DW2sJ/9h2qA3GdOo/aiUWc+e6FCV"
+    private let renewedCertificateDER =
+        "MIIB9TCCAZugAwIBAgIULA5eC0u0KgewVf5FJD89CeRl5igwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMB4XDTI2MDgxODIwNTgwM1oXDTI2MDkxNzIwNTgwM1owNjEiMCAGA1UEAwwZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDEQMA4GA1UECwwHcmVuZXdlZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABI5u4+Ne8MXXQeyVvmFDduB1soFoJQvIv296OVjGuty9Z0VyUpKn2+oBKTSuD0GNooaSlIHqptxLFT/cpEYxrRqjgZwwgZkwJAYDVR0RBB0wG4IZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQUnnUkXuqHkoGw2LKXeyU7bjyCVYcwHwYDVR0jBBgwFoAUra96yc+/TKYe5ITrJD0Sgz4HsRgwCgYIKoZIzj0EAwIDSAAwRQIhANjQ3dAkNt/zT66IhAfodEWh75Ig5XmAju3MYn2sLSicAiBUomVIhfwnYjxs54zSiHzuyGpPmRKVCBHjzadb+U9MTw=="
+    private let rotatedCertificateDER =
+        "MIIB9TCCAZugAwIBAgIULA5eC0u0KgewVf5FJD89CeRl5ikwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVQWlkZW4tUGhhc2UwLUxvY2FsLUNBMB4XDTI2MDgxODIwNTgwM1oXDTI2MDkxNzIwNTgwM1owNjEiMCAGA1UEAwwZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDEQMA4GA1UECwwHcm90YXRlZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMFeD3fbzVvwD6XsOV0zTS9/afPUm0BzWjsDlPoPKR+s5dlo3aAIe1B0tsMvEOgdHb0BV8D9RQcOg3H+/qqKYLKjgZwwgZkwJAYDVR0RBB0wG4IZYWlkZW4tcGhhc2UwLmV4YW1wbGUudGVzdDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQU6Vpq2GlIaP7m9AHtEE+fve8bWDYwHwYDVR0jBBgwFoAUra96yc+/TKYe5ITrJD0Sgz4HsRgwCgYIKoZIzj0EAwIDSAAwRQIhAKdQOzcQ+qJZP/gpVvT8uDz+DvRx9JAEWTLmuUqoJ9ujAiABuU2rRJ/ivMhm5lGDDFrunkN9Kk04oUPjJ1w8CplkQg=="
 
     private func trust(for certificate: SecCertificate, ca: SecCertificate, host: String) throws -> SecTrust {
         var value: SecTrust?
@@ -58,23 +63,55 @@ final class AidenRemotePhase0Tests: XCTestCase {
     }
 
     private func assertTransportLifecycleFixtures() throws {
-        let original = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: originalCertificateDER)) as CFData))
-        let renewed = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: renewedCertificateDER)) as CFData))
-        let rotated = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: rotatedCertificateDER)) as CFData))
-        let ca = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: caCertificateDER)) as CFData))
+        let original = try XCTUnwrap(
+            SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: originalCertificateDER)) as CFData))
+        let renewed = try XCTUnwrap(
+            SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: renewedCertificateDER)) as CFData))
+        let rotated = try XCTUnwrap(
+            SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: rotatedCertificateDER)) as CFData))
+        let ca = try XCTUnwrap(
+            SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: caCertificateDER)) as CFData))
         let privateCAPolicy = AidenServerTrustPolicy.privateCA(SecCertificateCopyData(ca) as Data)
         let originalPin = try AidenServerTrust.spkiSHA256(certificate: original)
         XCTAssertEqual(try AidenServerTrust.spkiSHA256(certificate: renewed), originalPin)
         XCTAssertNotEqual(try AidenServerTrust.spkiSHA256(certificate: rotated), originalPin)
         let validDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-08-19T00:00:00Z"))
-        XCTAssertNoThrow(try AidenServerTrust.evaluate(serverTrust: trust(for: original, ca: ca, host: "aiden-phase0.example.test"), expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy, verificationDate: validDate))
-        XCTAssertNoThrow(try AidenServerTrust.evaluate(serverTrust: trust(for: renewed, ca: ca, host: "aiden-phase0.example.test"), expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy, verificationDate: validDate))
-        XCTAssertThrowsError(try AidenServerTrust.evaluate(serverTrust: trust(for: original, ca: ca, host: "aiden-phase0.example.test"), expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: .system, verificationDate: validDate))
-        XCTAssertThrowsError(try AidenServerTrust.evaluate(serverTrust: trust(for: original, ca: ca, host: "aiden-phase0.example.test"), expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: .privateCA(SecCertificateCopyData(rotated) as Data), verificationDate: validDate))
-        XCTAssertThrowsError(try AidenServerTrust.evaluate(serverTrust: trust(for: rotated, ca: ca, host: "aiden-phase0.example.test"), expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy, verificationDate: validDate))
-        XCTAssertThrowsError(try AidenServerTrust.evaluate(serverTrust: trust(for: original, ca: ca, host: "wrong.example.test"), expectedHost: "wrong.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy, verificationDate: validDate))
+        XCTAssertNoThrow(
+            try AidenServerTrust.evaluate(
+                serverTrust: trust(for: original, ca: ca, host: "aiden-phase0.example.test"),
+                expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy,
+                verificationDate: validDate))
+        XCTAssertNoThrow(
+            try AidenServerTrust.evaluate(
+                serverTrust: trust(for: renewed, ca: ca, host: "aiden-phase0.example.test"),
+                expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy,
+                verificationDate: validDate))
+        XCTAssertThrowsError(
+            try AidenServerTrust.evaluate(
+                serverTrust: trust(for: original, ca: ca, host: "aiden-phase0.example.test"),
+                expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: .system,
+                verificationDate: validDate))
+        XCTAssertThrowsError(
+            try AidenServerTrust.evaluate(
+                serverTrust: trust(for: original, ca: ca, host: "aiden-phase0.example.test"),
+                expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin,
+                policy: .privateCA(SecCertificateCopyData(rotated) as Data), verificationDate: validDate))
+        XCTAssertThrowsError(
+            try AidenServerTrust.evaluate(
+                serverTrust: trust(for: rotated, ca: ca, host: "aiden-phase0.example.test"),
+                expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy,
+                verificationDate: validDate))
+        XCTAssertThrowsError(
+            try AidenServerTrust.evaluate(
+                serverTrust: trust(for: original, ca: ca, host: "wrong.example.test"),
+                expectedHost: "wrong.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy,
+                verificationDate: validDate))
         let expiredDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2040-01-01T00:00:00Z"))
-        XCTAssertThrowsError(try AidenServerTrust.evaluate(serverTrust: trust(for: original, ca: ca, host: "aiden-phase0.example.test"), expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy, verificationDate: expiredDate))
+        XCTAssertThrowsError(
+            try AidenServerTrust.evaluate(
+                serverTrust: trust(for: original, ca: ca, host: "aiden-phase0.example.test"),
+                expectedHost: "aiden-phase0.example.test", expectedFingerprint: originalPin, policy: privateCAPolicy,
+                verificationDate: expiredDate))
     }
     private var sharedContractFixtureURL: URL? {
         Bundle(for: Self.self).url(forResource: "contract", withExtension: "json")
@@ -92,9 +129,11 @@ final class AidenRemotePhase0Tests: XCTestCase {
 
     func testBuiltAppHasNoInsecureHTTPOrArbitraryLoadATSException() throws {
         let bundle = Bundle.main
-        guard let transportSecurity = bundle.object(
-            forInfoDictionaryKey: "NSAppTransportSecurity"
-        ) as? [String: Any] else {
+        guard
+            let transportSecurity = bundle.object(
+                forInfoDictionaryKey: "NSAppTransportSecurity"
+            ) as? [String: Any]
+        else {
             return
         }
 
@@ -197,7 +236,8 @@ final class AidenRemotePhase0Tests: XCTestCase {
         )
         XCTAssertEqual(recap.outcome, .answered)
         XCTAssertEqual(recap.items.map(\.kind), [.option, .skipped])
-        XCTAssertEqual(recap.items.map { $0.answer(for: recap.outcome) }, [.chosen("Plain text"), .unanswered("Skipped")])
+        XCTAssertEqual(
+            recap.items.map { $0.answer(for: recap.outcome) }, [.chosen("Plain text"), .unanswered("Skipped")])
         // Revision 38: values a page read in extract mode survive the stream decode.
         let extraction = try XCTUnwrap(
             fixture.events.lazy.compactMap(\.payload?.timeline).flatMap(\.steps)
@@ -219,10 +259,12 @@ final class AidenRemotePhase0Tests: XCTestCase {
             interrupt.response.agents.first { $0.agentId == interrupt.agentId }?.state,
             .stopped
         )
-        XCTAssertEqual(fixture.agentRoster?.previousTurns.map(\.turnId), [
-            "turn_fixture_previous_02",
-            "turn_fixture_previous_01",
-        ])
+        XCTAssertEqual(
+            fixture.agentRoster?.previousTurns.map(\.turnId),
+            [
+                "turn_fixture_previous_02",
+                "turn_fixture_previous_01",
+            ])
         XCTAssertEqual(
             fixture.deviceCapabilitiesUpdate?.request.accepts,
             [.tasksRead, .agentsRead, .questionsRespond, .skillsInvoke]
@@ -493,9 +535,9 @@ final class AidenRemotePhase0Tests: XCTestCase {
                             defaultThinkingLevel: nil,
                             thinkingCanDisable: nil,
                             hidden: nil
-                        ),
+                        )
                     ]
-                ),
+                )
             ],
             defaults: ["providerId": "provider-public", "modelId": "model-public"]
         )
@@ -550,17 +592,20 @@ final class AidenRemotePhase0Tests: XCTestCase {
                 "version": 1,
                 "generationId": "parent-generation",
                 "runIds": ["private-child-run-1", "private-child-run-2"],
-                "items": [[
-                    "runId": "private-child-run-1",
-                    "label": "Private scout",
-                    "role": "scout",
-                    "state": "completed",
-                ], [
-                    "runId": "private-child-run-2",
-                    "label": "Private reviewer",
-                    "role": "reviewer",
-                    "state": "failed",
-                ]],
+                "items": [
+                    [
+                        "runId": "private-child-run-1",
+                        "label": "Private scout",
+                        "role": "scout",
+                        "state": "completed",
+                    ],
+                    [
+                        "runId": "private-child-run-2",
+                        "label": "Private reviewer",
+                        "role": "reviewer",
+                        "state": "failed",
+                    ],
+                ],
                 "total": 2,
                 "completed": 1,
                 "failed": 1,
@@ -757,54 +802,60 @@ final class AidenRemotePhase0Tests: XCTestCase {
             )
             XCTAssertThrowsError(try endpoint.validated(at: now), invalidEndpoint)
         }
-        XCTAssertThrowsError(try AidenRemoteContractFixture.PairingBootstrap(
-            protocolVersion: valid.protocolVersion,
-            instanceId: String(repeating: "i", count: 129),
-            endpoint: valid.endpoint,
-            serverSpkiSha256: valid.serverSpkiSha256,
-            secret: valid.secret,
-            expiresAt: valid.expiresAt
-        ).validated(at: now))
-        XCTAssertThrowsError(try AidenRemoteContractFixture.PairingBootstrap(
-            protocolVersion: 1,
-            instanceId: valid.instanceId,
-            endpoint: try XCTUnwrap(URL(string: "http://aiden.example.test/api/aiden/v1")),
-            serverSpkiSha256: valid.serverSpkiSha256,
-            secret: valid.secret,
-            expiresAt: valid.expiresAt
-        ).validated(at: now))
-        XCTAssertThrowsError(try AidenRemoteContractFixture.PairingBootstrap(
-            protocolVersion: 1,
-            instanceId: valid.instanceId,
-            endpoint: valid.endpoint,
-            serverSpkiSha256: "sha256/not-a-digest",
-            secret: valid.secret,
-            expiresAt: valid.expiresAt
-        ).validated(at: now))
-        XCTAssertThrowsError(try AidenRemoteContractFixture.PairingBootstrap(
-            protocolVersion: 1,
-            instanceId: valid.instanceId,
-            endpoint: valid.endpoint,
-            serverSpkiSha256: valid.serverSpkiSha256,
-            secret: "too-short",
-            expiresAt: valid.expiresAt
-        ).validated(at: now))
-        XCTAssertThrowsError(try AidenRemoteContractFixture.PairingBootstrap(
-            protocolVersion: 1,
-            instanceId: valid.instanceId,
-            endpoint: valid.endpoint,
-            serverSpkiSha256: valid.serverSpkiSha256,
-            secret: valid.secret,
-            expiresAt: now
-        ).validated(at: now))
-        XCTAssertThrowsError(try AidenRemoteContractFixture.PairingBootstrap(
-            protocolVersion: 1,
-            instanceId: valid.instanceId,
-            endpoint: valid.endpoint,
-            serverSpkiSha256: valid.serverSpkiSha256,
-            secret: valid.secret,
-            expiresAt: now.addingTimeInterval(301)
-        ).validated(at: now))
+        XCTAssertThrowsError(
+            try AidenRemoteContractFixture.PairingBootstrap(
+                protocolVersion: valid.protocolVersion,
+                instanceId: String(repeating: "i", count: 129),
+                endpoint: valid.endpoint,
+                serverSpkiSha256: valid.serverSpkiSha256,
+                secret: valid.secret,
+                expiresAt: valid.expiresAt
+            ).validated(at: now))
+        XCTAssertThrowsError(
+            try AidenRemoteContractFixture.PairingBootstrap(
+                protocolVersion: 1,
+                instanceId: valid.instanceId,
+                endpoint: try XCTUnwrap(URL(string: "http://aiden.example.test/api/aiden/v1")),
+                serverSpkiSha256: valid.serverSpkiSha256,
+                secret: valid.secret,
+                expiresAt: valid.expiresAt
+            ).validated(at: now))
+        XCTAssertThrowsError(
+            try AidenRemoteContractFixture.PairingBootstrap(
+                protocolVersion: 1,
+                instanceId: valid.instanceId,
+                endpoint: valid.endpoint,
+                serverSpkiSha256: "sha256/not-a-digest",
+                secret: valid.secret,
+                expiresAt: valid.expiresAt
+            ).validated(at: now))
+        XCTAssertThrowsError(
+            try AidenRemoteContractFixture.PairingBootstrap(
+                protocolVersion: 1,
+                instanceId: valid.instanceId,
+                endpoint: valid.endpoint,
+                serverSpkiSha256: valid.serverSpkiSha256,
+                secret: "too-short",
+                expiresAt: valid.expiresAt
+            ).validated(at: now))
+        XCTAssertThrowsError(
+            try AidenRemoteContractFixture.PairingBootstrap(
+                protocolVersion: 1,
+                instanceId: valid.instanceId,
+                endpoint: valid.endpoint,
+                serverSpkiSha256: valid.serverSpkiSha256,
+                secret: valid.secret,
+                expiresAt: now
+            ).validated(at: now))
+        XCTAssertThrowsError(
+            try AidenRemoteContractFixture.PairingBootstrap(
+                protocolVersion: 1,
+                instanceId: valid.instanceId,
+                endpoint: valid.endpoint,
+                serverSpkiSha256: valid.serverSpkiSha256,
+                secret: valid.secret,
+                expiresAt: now.addingTimeInterval(301)
+            ).validated(at: now))
     }
 
     func testEndpointAuthorityGrammarMatchesDesktopVectors() throws {
@@ -956,15 +1007,17 @@ final class AidenRemotePhase0Tests: XCTestCase {
 
         var wrongKind = valid
         wrongKind["kind"] = "future-pairing"
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodePairingPayload(
-            from: JSONSerialization.data(withJSONObject: wrongKind)
-        ))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodePairingPayload(
+                from: JSONSerialization.data(withJSONObject: wrongKind)
+            ))
 
         var unknownOuterKey = valid
         unknownOuterKey["endpoint"] = "https://attacker.invalid"
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodePairingPayload(
-            from: JSONSerialization.data(withJSONObject: unknownOuterKey)
-        ))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodePairingPayload(
+                from: JSONSerialization.data(withJSONObject: unknownOuterKey)
+            ))
 
         for invalidTrust in [
             ["mode": "system", "caCertificateDerBase64": caCertificateDER],
@@ -974,14 +1027,17 @@ final class AidenRemotePhase0Tests: XCTestCase {
         ] {
             var invalid = valid
             invalid["trust"] = invalidTrust
-            XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodePairingPayload(
-                from: JSONSerialization.data(withJSONObject: invalid)
-            ))
+            XCTAssertThrowsError(
+                try AidenRemoteJSONDecoder.decodePairingPayload(
+                    from: JSONSerialization.data(withJSONObject: invalid)
+                ))
         }
 
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodePairingPayload(
-            from: Data(repeating: 0x20, count: AidenRemoteProtocol.maxPairingPayloadBytes + 1)
-        )) { error in
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodePairingPayload(
+                from: Data(repeating: 0x20, count: AidenRemoteProtocol.maxPairingPayloadBytes + 1)
+            )
+        ) { error in
             XCTAssertEqual(error as? AidenRemoteContractError, .payloadTooLarge)
         }
     }
@@ -1013,10 +1069,13 @@ final class AidenRemotePhase0Tests: XCTestCase {
     }
 
     func testErrorEnvelopeRejectsUnknownFieldsCodesAndBounds() throws {
-        let unknownField = Data(#"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":false,"unexpected":true}}"#.utf8)
+        let unknownField = Data(
+            #"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":false,"unexpected":true}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: unknownField))
 
-        let unknownCode = Data(#"{"error":{"code":"future_error","message":"safe","requestId":"request-1","retryable":false}}"#.utf8)
+        let unknownCode = Data(
+            #"{"error":{"code":"future_error","message":"safe","requestId":"request-1","retryable":false}}"#.utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: unknownCode))
 
         let oversizedRequestID = try JSONSerialization.data(withJSONObject: [
@@ -1025,7 +1084,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
                 "message": "safe",
                 "requestId": String(repeating: "r", count: 129),
                 "retryable": false,
-            ],
+            ]
         ])
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: oversizedRequestID))
 
@@ -1036,32 +1095,49 @@ final class AidenRemotePhase0Tests: XCTestCase {
                 "requestId": "request-1",
                 "retryable": false,
                 "details": ["retryAfterSeconds": 86_401],
-            ],
+            ]
         ])
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: invalidDetails))
 
-        let unknownDecision = Data(#"{"error":{"code":"approval_resolved","message":"safe","requestId":"request-1","retryable":false,"details":{"decision":"maybe"}}}"#.utf8)
+        let unknownDecision = Data(
+            #"{"error":{"code":"approval_resolved","message":"safe","requestId":"request-1","retryable":false,"details":{"decision":"maybe"}}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: unknownDecision))
     }
 
     func testNullMembersAreNotTreatedAsAbsent() throws {
         let nullEventPayloads = [
-            Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{"text":null}}"#.utf8),
-            Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"status","terminal":false,"payload":{"state":null}}"#.utf8),
-            Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"snapshot","terminal":false,"payload":{"chatId":"chat-1","turnId":"turn-1","nextSequence":null}}"#.utf8),
-            Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{"future":null}}"#.utf8),
+            Data(
+                #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{"text":null}}"#
+                    .utf8),
+            Data(
+                #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"status","terminal":false,"payload":{"state":null}}"#
+                    .utf8),
+            Data(
+                #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"snapshot","terminal":false,"payload":{"chatId":"chat-1","turnId":"turn-1","nextSequence":null}}"#
+                    .utf8),
+            Data(
+                #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{"future":null}}"#
+                    .utf8),
         ]
         for event in nullEventPayloads {
             XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: event))
         }
 
         let nullErrorMembers = [
-            Data(#"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":false,"details":null}}"#.utf8),
-            Data(#"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":false,"details":{"retryAfterSeconds":null}}}"#.utf8),
-            Data(#"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":false,"details":{"currentRevision":null}}}"#.utf8),
+            Data(
+                #"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":false,"details":null}}"#
+                    .utf8),
+            Data(
+                #"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":false,"details":{"retryAfterSeconds":null}}}"#
+                    .utf8),
+            Data(
+                #"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":false,"details":{"currentRevision":null}}}"#
+                    .utf8),
             Data(#"{"error":{"code":"internal_error","message":null,"requestId":"request-1","retryable":false}}"#.utf8),
             Data(#"{"error":{"code":"internal_error","message":"safe","requestId":null,"retryable":false}}"#.utf8),
-            Data(#"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":null}}"#.utf8),
+            Data(
+                #"{"error":{"code":"internal_error","message":"safe","requestId":"request-1","retryable":null}}"#.utf8),
         ]
         for envelope in nullErrorMembers {
             XCTAssertThrowsError(
@@ -1088,20 +1164,27 @@ final class AidenRemotePhase0Tests: XCTestCase {
             ).rawValue,
             "bot_archived"
         )
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(
-            AidenRemoteErrorCode.self,
-            from: Data("\"future_error\"".utf8)
-        ))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decode(
+                AidenRemoteErrorCode.self,
+                from: Data("\"future_error\"".utf8)
+            ))
 
-        let futureNonterminal = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_progress","terminal":false,"payload":{"future":"ignored"}}"#.utf8)
+        let futureNonterminal = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_progress","terminal":false,"payload":{"future":"ignored"}}"#
+                .utf8)
         let ignored = try AidenRemoteJSONDecoder.decodeSSEEvent(from: futureNonterminal)
         XCTAssertFalse(ignored.shouldApply)
         XCTAssertNil(ignored.payload)
 
-        let futureNonterminalWithoutPayload = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_progress","terminal":false}"#.utf8)
+        let futureNonterminalWithoutPayload = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_progress","terminal":false}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: futureNonterminalWithoutPayload))
 
-        let unsafeUnknown = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_progress","terminal":false,"payload":{"absolutePath":"/private/secret"}}"#.utf8)
+        let unsafeUnknown = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_progress","terminal":false,"payload":{"absolutePath":"/private/secret"}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: unsafeUnknown))
 
         var oversizedUnknownPayload: [String: Any] = [:]
@@ -1119,10 +1202,14 @@ final class AidenRemotePhase0Tests: XCTestCase {
         ])
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: oversizedUnknown))
 
-        let futureTerminal = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_terminal","terminal":true,"payload":{}}"#.utf8)
+        let futureTerminal = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_terminal","terminal":true,"payload":{}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: futureTerminal))
 
-        let unknownErrorCode = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"error","terminal":true,"payload":{"code":"future_error","message":"safe"}}"#.utf8)
+        let unknownErrorCode = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"error","terminal":true,"payload":{"code":"future_error","message":"safe"}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: unknownErrorCode))
 
         let oversizedErrorMessage = try JSONSerialization.data(withJSONObject: [
@@ -1139,7 +1226,9 @@ final class AidenRemotePhase0Tests: XCTestCase {
         ])
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: oversizedErrorMessage))
 
-        let unsafeKnown = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{"absolutePath":"/private/secret"}}"#.utf8)
+        let unsafeKnown = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{"absolutePath":"/private/secret"}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: unsafeKnown))
     }
 
@@ -1150,20 +1239,38 @@ final class AidenRemotePhase0Tests: XCTestCase {
             expectedFingerprint: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             trustPolicy: .system
         )
-        XCTAssertTrue(delegate.allowsRedirect(to: try XCTUnwrap(URL(string: "https://aiden.example.test:7443/api/aiden/v1/health"))))
-        XCTAssertFalse(delegate.allowsRedirect(to: try XCTUnwrap(URL(string: "http://aiden.example.test:7443/api/aiden/v1/health"))))
-        XCTAssertFalse(delegate.allowsRedirect(to: try XCTUnwrap(URL(string: "https://other.example.test:7443/api/aiden/v1/health"))))
-        XCTAssertFalse(delegate.allowsRedirect(to: try XCTUnwrap(URL(string: "https://aiden.example.test:8443/api/aiden/v1/health"))))
+        XCTAssertTrue(
+            delegate.allowsRedirect(
+                to: try XCTUnwrap(URL(string: "https://aiden.example.test:7443/api/aiden/v1/health"))))
+        XCTAssertFalse(
+            delegate.allowsRedirect(
+                to: try XCTUnwrap(URL(string: "http://aiden.example.test:7443/api/aiden/v1/health"))))
+        XCTAssertFalse(
+            delegate.allowsRedirect(
+                to: try XCTUnwrap(URL(string: "https://other.example.test:7443/api/aiden/v1/health"))))
+        XCTAssertFalse(
+            delegate.allowsRedirect(
+                to: try XCTUnwrap(URL(string: "https://aiden.example.test:8443/api/aiden/v1/health"))))
 
         let defaultPortDelegate = AidenPinnedServerSessionDelegate(
             expectedHost: "aiden.example.test",
             expectedFingerprint: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             trustPolicy: .system
         )
-        XCTAssertTrue(defaultPortDelegate.allowsRedirect(to: try XCTUnwrap(URL(string: "https://aiden.example.test/api/aiden/v1/health"))))
-        XCTAssertTrue(defaultPortDelegate.allowsRedirect(to: try XCTUnwrap(URL(string: "https://aiden.example.test:443/api/aiden/v1/health"))))
-        XCTAssertFalse(defaultPortDelegate.allowsRedirect(to: try XCTUnwrap(URL(string: "https://aiden.example.test:7443/api/aiden/v1/health"))))
-        XCTAssertTrue(delegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:))))
+        XCTAssertTrue(
+            defaultPortDelegate.allowsRedirect(
+                to: try XCTUnwrap(URL(string: "https://aiden.example.test/api/aiden/v1/health"))))
+        XCTAssertTrue(
+            defaultPortDelegate.allowsRedirect(
+                to: try XCTUnwrap(URL(string: "https://aiden.example.test:443/api/aiden/v1/health"))))
+        XCTAssertFalse(
+            defaultPortDelegate.allowsRedirect(
+                to: try XCTUnwrap(URL(string: "https://aiden.example.test:7443/api/aiden/v1/health"))))
+        XCTAssertTrue(
+            delegate.responds(
+                to: #selector(
+                    URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)))
+        )
     }
 
     func testTrustDelegatesAnswerSessionAndTaskChallenges() throws {
@@ -1208,8 +1315,10 @@ final class AidenRemotePhase0Tests: XCTestCase {
     }
 
     func testTrustCallbacksCompleteThroughThePinCheck() throws {
-        let ca = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: caCertificateDER)) as CFData))
-        let leaf = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: originalCertificateDER)) as CFData))
+        let ca = try XCTUnwrap(
+            SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: caCertificateDER)) as CFData))
+        let leaf = try XCTUnwrap(
+            SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: originalCertificateDER)) as CFData))
         func challenge(host: String) throws -> URLAuthenticationChallenge {
             URLAuthenticationChallenge(
                 protectionSpace: AidenTrustedProtectionSpace(
@@ -1226,7 +1335,8 @@ final class AidenRemotePhase0Tests: XCTestCase {
         }
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        let task = session.dataTask(with: try XCTUnwrap(URL(string: "https://aiden-phase0.example.test:7443/api/aiden/v1/health")))
+        let task = session.dataTask(
+            with: try XCTUnwrap(URL(string: "https://aiden-phase0.example.test:7443/api/aiden/v1/health")))
 
         // Drives one callback and returns the disposition it completed with.
         func complete(
@@ -1236,7 +1346,9 @@ final class AidenRemotePhase0Tests: XCTestCase {
         ) -> URLSession.AuthChallengeDisposition? {
             let box = AidenDispositionBox()
             if taskLevel {
-                delegate.urlSession?(session, task: task, didReceive: challenge) { disposition, _ in box.value = disposition }
+                delegate.urlSession?(session, task: task, didReceive: challenge) { disposition, _ in
+                    box.value = disposition
+                }
             } else {
                 delegate.urlSession?(session, didReceive: challenge) { disposition, _ in box.value = disposition }
             }
@@ -1248,8 +1360,12 @@ final class AidenRemotePhase0Tests: XCTestCase {
             let bootstrap = AidenSealedBootstrapSessionDelegate(
                 endpoint: try XCTUnwrap(URL(string: "https://aiden-phase0.example.test:7443/api/aiden/v1"))
             )
-            XCTAssertEqual(complete(bootstrap, taskLevel: taskLevel, try challenge(host: "aiden-phase0.example.test")), .useCredential)
-            XCTAssertEqual(complete(bootstrap, taskLevel: taskLevel, try challenge(host: "other.example.test")), .cancelAuthenticationChallenge)
+            XCTAssertEqual(
+                complete(bootstrap, taskLevel: taskLevel, try challenge(host: "aiden-phase0.example.test")),
+                .useCredential)
+            XCTAssertEqual(
+                complete(bootstrap, taskLevel: taskLevel, try challenge(host: "other.example.test")),
+                .cancelAuthenticationChallenge)
 
             // The pinned delegate runs the real pin check: a wrong pin is
             // recorded and cancelled, never handed to default system trust.
@@ -1259,7 +1375,9 @@ final class AidenRemotePhase0Tests: XCTestCase {
                 expectedFingerprint: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 trustPolicy: .privateCA(SecCertificateCopyData(ca) as Data)
             )
-            XCTAssertEqual(complete(pinned, taskLevel: taskLevel, try challenge(host: "aiden-phase0.example.test")), .cancelAuthenticationChallenge)
+            XCTAssertEqual(
+                complete(pinned, taskLevel: taskLevel, try challenge(host: "aiden-phase0.example.test")),
+                .cancelAuthenticationChallenge)
             XCTAssertNotNil(pinned.lastTrustError, "taskLevel: \(taskLevel)")
 
             // The simulator stream forwards both callbacks to the same check.
@@ -1270,7 +1388,9 @@ final class AidenRemotePhase0Tests: XCTestCase {
                 trustPolicy: .privateCA(SecCertificateCopyData(ca) as Data)
             )
             let router = AidenSimulatorSessionRouter(trust: routedPin)
-            XCTAssertEqual(complete(router, taskLevel: taskLevel, try challenge(host: "aiden-phase0.example.test")), .cancelAuthenticationChallenge)
+            XCTAssertEqual(
+                complete(router, taskLevel: taskLevel, try challenge(host: "aiden-phase0.example.test")),
+                .cancelAuthenticationChallenge)
             XCTAssertNotNil(routedPin.lastTrustError, "taskLevel: \(taskLevel)")
         }
     }
@@ -1279,8 +1399,10 @@ final class AidenRemotePhase0Tests: XCTestCase {
         // Nearby discovery yields the Bonjour name with its case
         // ("Office-Mac.local"), but URLSession reports the challenge
         // host in lowercase. A case-sensitive match cancelled every challenge.
-        let ca = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: caCertificateDER)) as CFData))
-        let leaf = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: originalCertificateDER)) as CFData))
+        let ca = try XCTUnwrap(
+            SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: caCertificateDER)) as CFData))
+        let leaf = try XCTUnwrap(
+            SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: originalCertificateDER)) as CFData))
         let space = AidenTrustedProtectionSpace(
             serverTrust: try trust(for: leaf, ca: ca, host: "aiden-phase0.example.test"),
             host: "aiden-phase0.example.test",
@@ -1305,8 +1427,12 @@ final class AidenRemotePhase0Tests: XCTestCase {
             expectedFingerprint: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             trustPolicy: .system
         )
-        XCTAssertTrue(pinned.allowsRedirect(to: try XCTUnwrap(URL(string: "https://aiden-phase0.example.test:7443/api/aiden/v1/health"))))
-        XCTAssertFalse(pinned.allowsRedirect(to: try XCTUnwrap(URL(string: "https://other.example.test:7443/api/aiden/v1/health"))))
+        XCTAssertTrue(
+            pinned.allowsRedirect(
+                to: try XCTUnwrap(URL(string: "https://aiden-phase0.example.test:7443/api/aiden/v1/health"))))
+        XCTAssertFalse(
+            pinned.allowsRedirect(to: try XCTUnwrap(URL(string: "https://other.example.test:7443/api/aiden/v1/health")))
+        )
     }
 
     func testStreamEnvelopeRejectsInvalidIdentityAndSequence() throws {
@@ -1320,10 +1446,12 @@ final class AidenRemotePhase0Tests: XCTestCase {
             XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: Data(event.utf8)))
         }
 
-        let reconciling = #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"status","terminal":false,"payload":{"state":"reconciling"}}"#
+        let reconciling =
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"status","terminal":false,"payload":{"state":"reconciling"}}"#
         XCTAssertNoThrow(try AidenRemoteJSONDecoder.decodeSSEEvent(from: Data(reconciling.utf8)))
 
-        let additiveEnvelope = #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{},"futureEnvelopeMetadata":{"ignored":true}}"#
+        let additiveEnvelope =
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{},"futureEnvelopeMetadata":{"ignored":true}}"#
         XCTAssertNoThrow(try AidenRemoteJSONDecoder.decodeSSEEvent(from: Data(additiveEnvelope.utf8)))
 
         var additiveEnvelopeFields: [String: Any] = [
@@ -1435,16 +1563,20 @@ final class AidenRemotePhase0Tests: XCTestCase {
     }
 
     func testStreamSequencesUsePositiveSafeIntegers() throws {
-        let maxSafeSequence = #"{"protocolVersion":1,"streamId":"stream-1","sequence":9007199254740991,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{}}"#
+        let maxSafeSequence =
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":9007199254740991,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{}}"#
         XCTAssertNoThrow(try AidenRemoteJSONDecoder.decodeSSEEvent(from: Data(maxSafeSequence.utf8)))
 
-        let tooLargeSequence = #"{"protocolVersion":1,"streamId":"stream-1","sequence":9007199254740992,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{}}"#
+        let tooLargeSequence =
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":9007199254740992,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{}}"#
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: Data(tooLargeSequence.utf8)))
 
-        let maxSafeNextSequence = #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"snapshot","terminal":false,"payload":{"chatId":"chat-1","turnId":"turn-1","nextSequence":9007199254740991}}"#
+        let maxSafeNextSequence =
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"snapshot","terminal":false,"payload":{"chatId":"chat-1","turnId":"turn-1","nextSequence":9007199254740991}}"#
         XCTAssertNoThrow(try AidenRemoteJSONDecoder.decodeSSEEvent(from: Data(maxSafeNextSequence.utf8)))
 
-        let tooLargeNextSequence = #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"snapshot","terminal":false,"payload":{"chatId":"chat-1","turnId":"turn-1","nextSequence":9007199254740992}}"#
+        let tooLargeNextSequence =
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"snapshot","terminal":false,"payload":{"chatId":"chat-1","turnId":"turn-1","nextSequence":9007199254740992}}"#
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: Data(tooLargeNextSequence.utf8)))
     }
 
@@ -1479,12 +1611,17 @@ final class AidenRemotePhase0Tests: XCTestCase {
 
         // The Mac answered first: the phone learns the winning decision.
         let lost = projection.apply(events[6])
-        XCTAssertEqual(lost, [.answeredElsewhere(AidenForeignRunResolution(
-            prompt: .approval(.allow), resolvedAt: events[6].timestamp
-        ))])
+        XCTAssertEqual(
+            lost,
+            [
+                .answeredElsewhere(
+                    AidenForeignRunResolution(
+                        prompt: .approval(.allow), resolvedAt: events[6].timestamp
+                    ))
+            ])
         XCTAssertNil(projection.pendingApproval)
         XCTAssertEqual(projection.state, .running)
-        if case let .answeredElsewhere(resolution) = lost.first {
+        if case .answeredElsewhere(let resolution) = lost.first {
             XCTAssertEqual(resolution.notice, "Answered on your computer: allowed")
         }
 
@@ -1499,9 +1636,14 @@ final class AidenRemotePhase0Tests: XCTestCase {
 
         XCTAssertEqual(projection.apply(events[9]), [.questionRequired("q-fixture-02")])
         XCTAssertEqual(projection.pendingQuestion?.questions.first?.header, "Chamfer")
-        XCTAssertEqual(projection.apply(events[10]), [.answeredElsewhere(AidenForeignRunResolution(
-            prompt: .question("answered"), resolvedAt: events[10].timestamp
-        ))])
+        XCTAssertEqual(
+            projection.apply(events[10]),
+            [
+                .answeredElsewhere(
+                    AidenForeignRunResolution(
+                        prompt: .question("answered"), resolvedAt: events[10].timestamp
+                    ))
+            ])
 
         // A replayed frame is ignored; the content terminal and run.ended share
         // a sequence and only run.ended closes the projection.
@@ -1516,39 +1658,66 @@ final class AidenRemotePhase0Tests: XCTestCase {
 
     func testForeignTimelineReplayCannotRollbackAndGapClearsIt() throws {
         func frame(_ sequence: Int, _ type: String, _ payload: String) throws -> AidenRemoteRunEvent {
-            let json = "{\"protocolVersion\":1,\"streamId\":\"run-1\",\"sequence\":\(sequence),\"timestamp\":\"2026-10-05T10:00:00Z\",\"type\":\"\(type)\",\"terminal\":false,\"payload\":\(payload)}"
-            return try XCTUnwrap(AidenRunSSEParser().consumeAll(["id: \(sequence)", "event: \(type)", "data: \(json)", ""]).first)
+            let json =
+                "{\"protocolVersion\":1,\"streamId\":\"run-1\",\"sequence\":\(sequence),\"timestamp\":\"2026-10-05T10:00:00Z\",\"type\":\"\(type)\",\"terminal\":false,\"payload\":\(payload)}"
+            return try XCTUnwrap(
+                AidenRunSSEParser().consumeAll(["id: \(sequence)", "event: \(type)", "data: \(json)", ""]).first)
         }
         var projection = AidenForeignRunProjection(runId: "run-1")
-        let first = try frame(2, "timeline", #"{"timeline":{"version":3,"generationId":"g","status":"running","startedAt":1000,"steps":[]}}"#)
+        let first = try frame(
+            2, "timeline",
+            #"{"timeline":{"version":3,"generationId":"g","status":"running","startedAt":1000,"steps":[]}}"#)
         _ = projection.apply(first)
         XCTAssertEqual(projection.timeline?.status, .running)
-        _ = projection.apply(try frame(3, "timeline", #"{"timeline":{"version":3,"generationId":"g","status":"completed","startedAt":1000,"finishedAt":2000,"steps":[]}}"#))
+        _ = projection.apply(
+            try frame(
+                3, "timeline",
+                #"{"timeline":{"version":3,"generationId":"g","status":"completed","startedAt":1000,"finishedAt":2000,"steps":[]}}"#
+            ))
         _ = projection.apply(first)
         XCTAssertEqual(projection.timeline?.status, .completed)
-        _ = projection.apply(try frame(0, "snapshot", #"{"runId":"run-1","chatId":"chat-1","reason":"gap","epoch":"e1","state":"running","pendingApprovalIds":[],"pendingQuestionIds":[],"approvals":[],"questions":[],"nextSequence":1}"#))
+        _ = projection.apply(
+            try frame(
+                0, "snapshot",
+                #"{"runId":"run-1","chatId":"chat-1","reason":"gap","epoch":"e1","state":"running","pendingApprovalIds":[],"pendingQuestionIds":[],"approvals":[],"questions":[],"nextSequence":1}"#
+            ))
         XCTAssertNil(projection.timeline)
     }
 
     func testRunCheckpointTextBoundsAndPrivatePayloadFieldsFailClosed() throws {
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: XCTUnwrap(sharedContractFixtureURL))) as? [String: Any])
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: XCTUnwrap(sharedContractFixtureURL))) as? [String: Any])
         let wire = try XCTUnwrap(root["runCheckpoint"] as? [String: Any])
         let payload = try XCTUnwrap(wire["payload"] as? [String: Any])
         for field in ["replyText", "replyReasoning"] {
-            var changed = wire; var body = payload
-            body[field] = String(repeating: "🙂", count: 32_768); changed["payload"] = body
-            let maximum = try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: JSONSerialization.data(withJSONObject: changed))
-            guard case let .snapshot(snapshot) = maximum.kind else { return XCTFail("Expected a checkpoint snapshot") }
-            XCTAssertEqual((field == "replyText" ? snapshot.replyText : snapshot.replyReasoning)?.unicodeScalars.count, 32_768)
-            body[field] = String(repeating: "🙂", count: 32_769); changed["payload"] = body
-            XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: JSONSerialization.data(withJSONObject: changed)))
+            var changed = wire
+            var body = payload
+            body[field] = String(repeating: "🙂", count: 32_768)
+            changed["payload"] = body
+            let maximum = try AidenRemoteJSONDecoder.decodeRunSSEEvent(
+                from: JSONSerialization.data(withJSONObject: changed))
+            guard case .snapshot(let snapshot) = maximum.kind else { return XCTFail("Expected a checkpoint snapshot") }
+            XCTAssertEqual(
+                (field == "replyText" ? snapshot.replyText : snapshot.replyReasoning)?.unicodeScalars.count, 32_768)
+            body[field] = String(repeating: "🙂", count: 32_769)
+            changed["payload"] = body
+            XCTAssertThrowsError(
+                try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: JSONSerialization.data(withJSONObject: changed)))
         }
         for field in ["replyText", "replyReasoning", "timeline"] {
-            var changed = wire; var body = payload; body[field] = NSNull(); changed["payload"] = body
-            XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: JSONSerialization.data(withJSONObject: changed)))
+            var changed = wire
+            var body = payload
+            body[field] = NSNull()
+            changed["payload"] = body
+            XCTAssertThrowsError(
+                try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: JSONSerialization.data(withJSONObject: changed)))
         }
-        var changed = wire; var body = payload; body["credentials"] = "private"; changed["payload"] = body
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: JSONSerialization.data(withJSONObject: changed)))
+        var changed = wire
+        var body = payload
+        body["credentials"] = "private"
+        changed["payload"] = body
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: JSONSerialization.data(withJSONObject: changed)))
     }
 
     func testRunCheckpointRestoresVisibleWorkBeforeTheNextDelta() throws {
@@ -1565,11 +1734,16 @@ final class AidenRemotePhase0Tests: XCTestCase {
     }
 
     func testRunStreamGapSnapshotAtSequenceZeroRestatesPendingPrompts() throws {
-        let snapshot = #"{"protocolVersion":1,"streamId":"run-1","sequence":0,"timestamp":"2026-10-05T10:00:00Z","type":"snapshot","terminal":false,"payload":{"runId":"run-1","chatId":"chat-1","reason":"gap","epoch":"e1","state":"running","pendingApprovalIds":["approval-1"],"pendingQuestionIds":[],"approvals":[{"approvalId":"approval-1","summary":"Run the tests?","toolName":"run_command","canAllow":true,"scopes":["once"]}],"questions":[],"nextSequence":1}}"#
-        let text = #"{"protocolVersion":1,"streamId":"run-1","sequence":1,"timestamp":"2026-10-05T10:00:01Z","type":"text_delta","terminal":false,"payload":{"text":"Still going"}}"#
+        let snapshot =
+            #"{"protocolVersion":1,"streamId":"run-1","sequence":0,"timestamp":"2026-10-05T10:00:00Z","type":"snapshot","terminal":false,"payload":{"runId":"run-1","chatId":"chat-1","reason":"gap","epoch":"e1","state":"running","pendingApprovalIds":["approval-1"],"pendingQuestionIds":[],"approvals":[{"approvalId":"approval-1","summary":"Run the tests?","toolName":"run_command","canAllow":true,"scopes":["once"]}],"questions":[],"nextSequence":1}}"#
+        let text =
+            #"{"protocolVersion":1,"streamId":"run-1","sequence":1,"timestamp":"2026-10-05T10:00:01Z","type":"text_delta","terminal":false,"payload":{"text":"Still going"}}"#
         var parser = AidenRunSSEParser()
         var events: [AidenRemoteRunEvent] = []
-        for line in ["id: 0", "event: snapshot", "data: \(snapshot)", "", ": keep-alive", "id: 1", "event: text_delta", "data: \(text)", ""] {
+        for line in [
+            "id: 0", "event: snapshot", "data: \(snapshot)", "", ": keep-alive", "id: 1", "event: text_delta",
+            "data: \(text)", "",
+        ] {
             if let event = try parser.consume(line: line) { events.append(event) }
         }
         XCTAssertEqual(events.map(\.sequence), [0, 1])
@@ -1615,50 +1789,73 @@ final class AidenRemotePhase0Tests: XCTestCase {
 
     func testRunApprovalProjectionRejectsToolDetailsAndUnearnedScopes() throws {
         func frame(_ payload: String, type: String = "approval_required", terminal: Bool = false) -> Data {
-            Data(#"{"protocolVersion":1,"streamId":"run-1","sequence":3,"timestamp":"2026-10-05T10:00:00Z","type":"\#(type)","terminal":\#(terminal),"payload":\#(payload)}"#.utf8)
+            Data(
+                #"{"protocolVersion":1,"streamId":"run-1","sequence":3,"timestamp":"2026-10-05T10:00:00Z","type":"\#(type)","terminal":\#(terminal),"payload":\#(payload)}"#
+                    .utf8)
         }
-        XCTAssertNoThrow(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: frame(
-            #"{"approvalId":"a1","summary":"Write?","toolName":"write_file","canAllow":false}"#
-        )))
+        XCTAssertNoThrow(
+            try AidenRemoteJSONDecoder.decodeRunSSEEvent(
+                from: frame(
+                    #"{"approvalId":"a1","summary":"Write?","toolName":"write_file","canAllow":false}"#
+                )))
         // Tool arguments and host previews stay on the Mac.
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: frame(
-            #"{"approvalId":"a1","summary":"Write?","toolName":"write_file","canAllow":true,"details":{"path":"/etc/hosts"}}"#
-        )))
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: frame(
-            #"{"approvalId":"a1","summary":"Write?","toolName":"write_file","canAllow":false,"scopes":["once"]}"#
-        )))
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: frame(
-            #"{"runId":"run-1","chatId":"chat-1","state":"done"}"#, type: "run.ended", terminal: false
-        )))
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: frame(
-            #"{"runId":"run-other","chatId":"chat-1","state":"done"}"#, type: "run.ended", terminal: true
-        )))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodeRunSSEEvent(
+                from: frame(
+                    #"{"approvalId":"a1","summary":"Write?","toolName":"write_file","canAllow":true,"details":{"path":"/etc/hosts"}}"#
+                )))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodeRunSSEEvent(
+                from: frame(
+                    #"{"approvalId":"a1","summary":"Write?","toolName":"write_file","canAllow":false,"scopes":["once"]}"#
+                )))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodeRunSSEEvent(
+                from: frame(
+                    #"{"runId":"run-1","chatId":"chat-1","state":"done"}"#, type: "run.ended", terminal: false
+                )))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodeRunSSEEvent(
+                from: frame(
+                    #"{"runId":"run-other","chatId":"chat-1","state":"done"}"#, type: "run.ended", terminal: true
+                )))
         // Progress snapshots belong to the chat progress channel, never a run.
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: frame(
-            #"{"tasks":[]}"#, type: "task_update"
-        )))
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decodeRunSSEEvent(
+                from: frame(
+                    #"{"tasks":[]}"#, type: "task_update"
+                )))
     }
 
     func testFirstResponderLoserEnvelopeNamesTheWinningAnswer() throws {
         func loser(status: Int, _ json: String) throws -> AidenForeignRunResolution? {
             let envelope = try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: Data(json.utf8))
-            return AidenForeignRunResolution.loser(from: AidenRemoteClientError.server(statusCode: status, body: envelope.error))
+            return AidenForeignRunResolution.loser(
+                from: AidenRemoteClientError.server(statusCode: status, body: envelope.error))
         }
         let fixture = try AidenRemoteJSONDecoder.decode(
             AidenRemoteContractFixture.self,
             from: Data(contentsOf: XCTUnwrap(sharedContractFixtureURL))
         )
         let fixtureError = try XCTUnwrap(fixture.runControlError?.error)
-        let denied = try XCTUnwrap(AidenForeignRunResolution.loser(
-            from: AidenRemoteClientError.server(statusCode: 409, body: fixtureError)
-        ))
+        let denied = try XCTUnwrap(
+            AidenForeignRunResolution.loser(
+                from: AidenRemoteClientError.server(statusCode: 409, body: fixtureError)
+            ))
         XCTAssertEqual(denied.prompt, .approval(.deny))
         XCTAssertEqual(denied.notice, "Answered on your computer: denied")
         XCTAssertNotNil(denied.resolvedAt)
 
-        let expired = try XCTUnwrap(loser(status: 409, #"{"error":{"code":"question_already_resolved","message":"Resolved.","requestId":"r1","retryable":false,"details":{"outcome":"expired","resolvedAt":"2026-10-05T10:00:00.000Z"}}}"#))
+        let expired = try XCTUnwrap(
+            loser(
+                status: 409,
+                #"{"error":{"code":"question_already_resolved","message":"Resolved.","requestId":"r1","retryable":false,"details":{"outcome":"expired","resolvedAt":"2026-10-05T10:00:00.000Z"}}}"#
+            ))
         XCTAssertEqual(expired.notice, "Question expired on your computer")
-        XCTAssertNil(try loser(status: 403, #"{"error":{"code":"capability_denied","message":"No.","requestId":"r2","retryable":false}}"#))
+        XCTAssertNil(
+            try loser(
+                status: 403,
+                #"{"error":{"code":"capability_denied","message":"No.","requestId":"r2","retryable":false}}"#))
         XCTAssertNil(AidenForeignRunResolution.loser(from: AidenRemoteClientError.invalidResponse))
     }
 
@@ -1690,7 +1887,8 @@ final class AidenRemotePhase0Tests: XCTestCase {
         for (card, object) in zip(section.cards, raw) {
             let encoded = try JSONEncoder().encode(card.schedule)
             let reread = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? NSDictionary)
-            XCTAssertEqual(reread, try XCTUnwrap(object["schedule"] as? NSDictionary), "\(card.label) keeps every key and value")
+            XCTAssertEqual(
+                reread, try XCTUnwrap(object["schedule"] as? NSDictionary), "\(card.label) keeps every key and value")
             XCTAssertEqual(
                 try AidenRemoteJSONDecoder.decode(AidenApprovalSchedule.self, from: encoded),
                 card.schedule,
@@ -1726,9 +1924,10 @@ final class AidenRemotePhase0Tests: XCTestCase {
         XCTAssertFalse(rejected.isEmpty)
         let valid = try XCTUnwrap((section["cards"] as? [[String: Any]])?.first?["schedule"])
         let streamObject = try XCTUnwrap((section["streamApproval"] as? [String: Any])?["approval"] as? [String: Any])
-        let runFrame = try XCTUnwrap((section["phoneRunEvents"] as? [[String: Any]])?.first {
-            ($0["payload"] as? [String: Any])?["schedule"] != nil
-        })
+        let runFrame = try XCTUnwrap(
+            (section["phoneRunEvents"] as? [[String: Any]])?.first {
+                ($0["payload"] as? [String: Any])?["schedule"] != nil
+            })
         let runPayload = try XCTUnwrap(runFrame["payload"] as? [String: Any])
 
         func streamApproval(carrying schedule: Any) throws -> AidenStreamPendingApproval {
@@ -1742,8 +1941,9 @@ final class AidenRemotePhase0Tests: XCTestCase {
             payload["schedule"] = schedule
             var frame = runFrame
             frame["payload"] = payload
-            let event = try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: JSONSerialization.data(withJSONObject: frame))
-            guard case let .approvalRequired(approval) = event.kind else {
+            let event = try AidenRemoteJSONDecoder.decodeRunSSEEvent(
+                from: JSONSerialization.data(withJSONObject: frame))
+            guard case .approvalRequired(let approval) = event.kind else {
                 throw AidenRemoteContractError.unsafePayloadField("not an approval")
             }
             return approval
@@ -1790,15 +1990,21 @@ final class AidenRemotePhase0Tests: XCTestCase {
         func with(_ changes: [String: Any], dropping dropped: Set<String> = []) -> [String: Any] {
             base.merging(changes) { $1 }.filter { !dropped.contains($0.key) }
         }
-        let calendarGlyph = "\u{1F4C5}" // two UTF-16 code units
+        let calendarGlyph = "\u{1F4C5}"  // two UTF-16 code units
 
         let accepted: [(String, [String: Any])] = [
             ("the fixture card", base),
             ("a 2,000-unit prompt", with(["prompt": String(repeating: "p", count: 2_000)])),
             ("a name of 60 two-unit characters", with(["name": String(repeating: calendarGlyph, count: 60)])),
             ("tabs and line breaks in a prompt", with(["prompt": "Step one\tthen\r\nstep two"])),
-            ("only the required keys", with([:], dropping: ["nextRunAt", "workspaceName", "providerName", "modelName", "prompt"])),
-            ("a script", with(["mode": "script", "script": "npm test"], dropping: ["prompt", "providerName", "modelName"])),
+            (
+                "only the required keys",
+                with([:], dropping: ["nextRunAt", "workspaceName", "providerName", "modelName", "prompt"])
+            ),
+            (
+                "a script",
+                with(["mode": "script", "script": "npm test"], dropping: ["prompt", "providerName", "modelName"])
+            ),
             ("a run now", with(["action": "run_now"])),
             ("a next run at 24:00", with(["nextRunAt": "2026-10-23T24:00:00Z"])),
             ("a next run with nine fraction digits", with(["nextRunAt": "2026-10-23T16:00:00.123456789Z"])),
@@ -1840,9 +2046,15 @@ final class AidenRemotePhase0Tests: XCTestCase {
         }
 
         // Instants read as JavaScript's `Date.parse` reads them.
-        XCTAssertEqual(milliseconds(AidenApprovalSchedule.utcInstant("2026-02-30T00:00:00Z")), 1_772_409_600_000, "rolls into March 2")
-        XCTAssertEqual(milliseconds(AidenApprovalSchedule.utcInstant("2026-10-23T24:00:00Z")), 1_792_800_000_000, "the next midnight")
-        XCTAssertEqual(milliseconds(AidenApprovalSchedule.utcInstant("2026-10-23T16:00:00.123456789Z")), 1_792_771_200_123, "milliseconds kept, finer digits dropped")
+        XCTAssertEqual(
+            milliseconds(AidenApprovalSchedule.utcInstant("2026-02-30T00:00:00Z")), 1_772_409_600_000,
+            "rolls into March 2")
+        XCTAssertEqual(
+            milliseconds(AidenApprovalSchedule.utcInstant("2026-10-23T24:00:00Z")), 1_792_800_000_000,
+            "the next midnight")
+        XCTAssertEqual(
+            milliseconds(AidenApprovalSchedule.utcInstant("2026-10-23T16:00:00.123456789Z")), 1_792_771_200_123,
+            "milliseconds kept, finer digits dropped")
         XCTAssertEqual(milliseconds(AidenApprovalSchedule.utcInstant("2026-02-29T12:00:00.5Z")), 1_772_366_400_500)
         XCTAssertEqual(milliseconds(AidenApprovalSchedule.utcInstant("0000-01-01T00:00:00Z")), -62_167_219_200_000)
         XCTAssertNil(AidenApprovalSchedule.utcInstant("2026-10-23T09:00:00+02:00"))
@@ -1854,7 +2066,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let section = try XCTUnwrap(try decodedSharedFixture().scheduleCards)
         let events = section.phoneRunEvents
         let approvals = events.compactMap { event -> AidenRemoteRunApproval? in
-            guard case let .approvalRequired(approval) = event.kind else { return nil }
+            guard case .approvalRequired(let approval) = event.kind else { return nil }
             return approval
         }
         XCTAssertEqual(approvals.map(\.toolName), ["schedule_task", "edit_automation"])
@@ -1883,7 +2095,8 @@ final class AidenRemotePhase0Tests: XCTestCase {
 
         // A gap snapshot restates the pending approval with its card.
         let cardJSON = try XCTUnwrap(String(data: JSONEncoder().encode(card), encoding: .utf8))
-        let snapshot = #"{"protocolVersion":1,"streamId":"run-1","sequence":0,"timestamp":"2026-10-22T19:10:00Z","type":"snapshot","terminal":false,"payload":{"runId":"run-1","chatId":"chat-1","reason":"gap","epoch":"e1","state":"running","pendingApprovalIds":["approval-1"],"pendingQuestionIds":[],"approvals":[{"approvalId":"approval-1","summary":"Create scheduled task","toolName":"schedule_task","canAllow":true,"scopes":["once"],"schedule":\#(cardJSON)}],"questions":[],"nextSequence":1}}"#
+        let snapshot =
+            #"{"protocolVersion":1,"streamId":"run-1","sequence":0,"timestamp":"2026-10-22T19:10:00Z","type":"snapshot","terminal":false,"payload":{"runId":"run-1","chatId":"chat-1","reason":"gap","epoch":"e1","state":"running","pendingApprovalIds":["approval-1"],"pendingQuestionIds":[],"approvals":[{"approvalId":"approval-1","summary":"Create scheduled task","toolName":"schedule_task","canAllow":true,"scopes":["once"],"schedule":\#(cardJSON)}],"questions":[],"nextSequence":1}}"#
         let frame = try AidenRemoteJSONDecoder.decodeRunSSEEvent(from: Data(snapshot.utf8))
         var restated = AidenForeignRunProjection(runId: "run-1")
         XCTAssertEqual(restated.apply(frame), [.reconcile])
@@ -1939,13 +2152,19 @@ final class AidenRemotePhase0Tests: XCTestCase {
     }
 
     func testSafeAidenDecoderRejectsDuplicateTerminalAndNestedEscapedKeys() throws {
-        let duplicateTerminal = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"terminal":false,"payload":{}}"#.utf8)
+        let duplicateTerminal = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"terminal":false,"payload":{}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: duplicateTerminal))
 
-        let escapedEquivalentPayloadKey = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"text_delta","terminal":false,"payload":{"text":"first","\u0074ext":"second"}}"#.utf8)
+        let escapedEquivalentPayloadKey = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"text_delta","terminal":false,"payload":{"text":"first","\u0074ext":"second"}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: escapedEquivalentPayloadKey))
 
-        let escapedEquivalentNestedKey = Data(#"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_progress","terminal":false,"payload":{"nested":{"key":1,"\u006Bey":2}}}"#.utf8)
+        let escapedEquivalentNestedKey = Data(
+            #"{"protocolVersion":1,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"future_progress","terminal":false,"payload":{"nested":{"key":1,"\u006Bey":2}}}"#
+                .utf8)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decodeSSEEvent(from: escapedEquivalentNestedKey))
     }
 
@@ -2071,10 +2290,12 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let section = try AidenRemoteJSONDecoder.decode(SeamlessSyncFixture.self, from: sectionData)
 
         XCTAssertEqual(section.capabilities, [.inboxEvents, .runsPromptSnapshot])
-        XCTAssertEqual(section.inboxEvents, [
-            .ready,
-            .hint(domains: [.chats, .runs]),
-        ])
+        XCTAssertEqual(
+            section.inboxEvents,
+            [
+                .ready,
+                .hint(domains: [.chats, .runs]),
+            ])
 
         let waiting = section.currentRunPrompt.waiting
         XCTAssertEqual(waiting.protocolVersion, 1)
@@ -2438,7 +2659,8 @@ final class AidenRemotePhase0Tests: XCTestCase {
     func testCompactPushStateDecodesAndKeepsAttributesTitle() throws {
         // Even if an untrusted payload injects approval_id / run_id, compact APNs
         // push decoding must ignore them and keep approval nil.
-        let json = #"{"v":1,"status":"needs_approval","approval_id":"forged","run_id":"run-1","started_at":1795327740,"updated_at":1795327931}"#
+        let json =
+            #"{"v":1,"status":"needs_approval","approval_id":"forged","run_id":"run-1","started_at":1795327740,"updated_at":1795327931}"#
         let state = try JSONDecoder().decode(
             AgentRunActivityAttributes.ContentState.self,
             from: Data(json.utf8)
@@ -2491,8 +2713,8 @@ private final class AidenNoopChallengeSender: NSObject, URLAuthenticationChallen
     func cancel(_ challenge: URLAuthenticationChallenge) {}
 }
 
-private extension AidenRunSSEParser {
-    func consumeAll(_ lines: [String]) throws -> [AidenRemoteRunEvent] {
+extension AidenRunSSEParser {
+    fileprivate func consumeAll(_ lines: [String]) throws -> [AidenRemoteRunEvent] {
         var parser = self
         return try lines.compactMap { try parser.consume(line: $0) }
     }

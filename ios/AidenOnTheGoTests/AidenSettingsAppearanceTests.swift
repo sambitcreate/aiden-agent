@@ -46,7 +46,8 @@ final class AidenSettingsAppearanceTests: XCTestCase {
         XCTAssertTrue(computer.contains("goes to your paired computer"))
         XCTAssertTrue(computer.contains("isn't kept"))
         for footer in [onDevice, computer] {
-            XCTAssertTrue(footer.contains("Memory off stops recall"), "What Memory off does is on the page in both modes")
+            XCTAssertTrue(
+                footer.contains("Memory off stops recall"), "What Memory off does is on the page in both modes")
         }
     }
 
@@ -66,18 +67,24 @@ final class AidenSettingsAppearanceTests: XCTestCase {
     // MARK: Agent Slider
 
     func testAgentSliderRowNamesTheHomeStop() {
-        let slider = AidenAgentSlider(stops: [stop("a", "Quick"), stop("b", "Balanced"), stop("c", "Deep")], homeStopId: "c")
-        XCTAssertEqual(AidenSettingsSummary.agentSliderValue(catalog: catalog(slider: slider), failed: false), .home("Deep"))
-        XCTAssertEqual(AidenSettingsSummary.agentSliderValue(catalog: catalog(slider: slider), failed: false).text, "Deep")
+        let slider = AidenAgentSlider(
+            stops: [stop("a", "Quick"), stop("b", "Balanced"), stop("c", "Deep")], homeStopId: "c")
+        XCTAssertEqual(
+            AidenSettingsSummary.agentSliderValue(catalog: catalog(slider: slider), failed: false), .home("Deep"))
+        XCTAssertEqual(
+            AidenSettingsSummary.agentSliderValue(catalog: catalog(slider: slider), failed: false).text, "Deep")
     }
 
     /// A home id that names no stop reads as the middle stop, as the composer rests there.
     func testAgentSliderRowFallsBackToTheMiddleStop() {
         let slider = AidenAgentSlider(
-            stops: [stop("a", "Quick"), stop("b", "Balanced"), stop("c", "Deep"), stop("d", "Max"), stop("e", "Ultra")],
+            stops: [
+                stop("a", "Quick"), stop("b", "Balanced"), stop("c", "Deep"), stop("d", "Max"), stop("e", "Ultra"),
+            ],
             homeStopId: "gone"
         )
-        XCTAssertEqual(AidenSettingsSummary.agentSliderValue(catalog: catalog(slider: slider), failed: false), .home("Deep"))
+        XCTAssertEqual(
+            AidenSettingsSummary.agentSliderValue(catalog: catalog(slider: slider), failed: false), .home("Deep"))
     }
 
     func testAgentSliderRowSaysWhyThereIsNoHomeStop() {
@@ -90,7 +97,8 @@ final class AidenSettingsAppearanceTests: XCTestCase {
             .unreadable
         )
         XCTAssertEqual(
-            AidenSettingsSummary.agentSliderValue(catalog: catalog(slider: AidenAgentSlider(stops: [], homeStopId: "a")), failed: false),
+            AidenSettingsSummary.agentSliderValue(
+                catalog: catalog(slider: AidenAgentSlider(stops: [], homeStopId: "a")), failed: false),
             .notSetUp
         )
     }
@@ -111,7 +119,9 @@ final class AidenSettingsAppearanceTests: XCTestCase {
             AidenSettingsSummary.versionValue(info: ["CFBundleShortVersionString": "1.4", "CFBundleVersion": "1.4"]),
             "1.4"
         )
-        XCTAssertEqual(AidenSettingsSummary.versionValue(info: ["CFBundleShortVersionString": "1.4", "CFBundleVersion": ""]), "1.4")
+        XCTAssertEqual(
+            AidenSettingsSummary.versionValue(info: ["CFBundleShortVersionString": "1.4", "CFBundleVersion": ""]), "1.4"
+        )
         XCTAssertEqual(AidenSettingsSummary.versionValue(info: ["CFBundleVersion": "47"]), "47")
         XCTAssertNil(AidenSettingsSummary.versionValue(info: [:]))
         XCTAssertNil(AidenSettingsSummary.versionValue(info: nil))
@@ -133,14 +143,16 @@ final class AidenSettingsAppearanceTests: XCTestCase {
         let stored = try XCTUnwrap(defaults.data(forKey: AidenNotificationPreferences.defaultsKey))
         XCTAssertFalse(AidenLockScreenExcerpts.isOn(in: stored))
 
-        defaults.set(AidenLockScreenExcerpts.setting(true, in: stored), forKey: AidenNotificationPreferences.defaultsKey)
+        defaults.set(
+            AidenLockScreenExcerpts.setting(true, in: stored), forKey: AidenNotificationPreferences.defaultsKey)
         let loaded = AidenNotificationPreferences.load(from: defaults)
         XCTAssertTrue(loaded.replyTextOnLockScreen)
         XCTAssertFalse(loaded.needsAnswer, "Turning excerpts on reset another choice")
         XCTAssertFalse(loaded.showMessageText, "Turning excerpts on reset another choice")
         XCTAssertTrue(loaded.responseReady)
 
-        let off = AidenLockScreenExcerpts.setting(false, in: try XCTUnwrap(defaults.data(forKey: AidenNotificationPreferences.defaultsKey)))
+        let off = AidenLockScreenExcerpts.setting(
+            false, in: try XCTUnwrap(defaults.data(forKey: AidenNotificationPreferences.defaultsKey)))
         XCTAssertFalse(AidenLockScreenExcerpts.isOn(in: off))
     }
 
@@ -185,7 +197,8 @@ final class AidenSettingsAppearanceTests: XCTestCase {
             for phone in [ColorScheme.light, .dark] {
                 let light = AidenThemeSwatchLook.look(preset: preset, mode: .light, systemScheme: phone)
                 let dark = AidenThemeSwatchLook.look(preset: preset, mode: .dark, systemScheme: phone)
-                XCTAssertGreaterThan(luminance(light.dotHex), luminance(dark.dotHex), "\(preset) Light isn't lighter than Dark")
+                XCTAssertGreaterThan(
+                    luminance(light.dotHex), luminance(dark.dotHex), "\(preset) Light isn't lighter than Dark")
                 XCTAssertEqual(
                     AidenThemeSwatchLook.look(preset: preset, mode: .system, systemScheme: phone),
                     phone == .dark ? dark : light,

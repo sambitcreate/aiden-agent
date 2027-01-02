@@ -100,9 +100,9 @@ struct AidenBotProfileView: View {
     /// The Bot's own machine, which Profile reads and writes; nil follows the selected one.
     let machine: String?
     let initialSummary: AidenBotSummary
-    var onChanged: () -> Void = { }
+    var onChanged: () -> Void = {}
     /// Called after the Bot is deleted, so the caller can leave its chat.
-    var onDeleted: () -> Void = { }
+    var onDeleted: () -> Void = {}
     var showsDismissButton = true
     /// Opens Profile → Memory once it is ready (the chat's "Saved to memory").
     var opensMemory = false
@@ -204,87 +204,91 @@ struct AidenBotProfileView: View {
 
     var body: some View {
         stacked
-        .interactiveDismissDisabled(isDeleting || avatarModel?.isBusy == true)
-        // A new pairing starts over; a connection coming up only re-reads, keeping edits.
-        // The task also starts again when the page above it is rebuilt (the
-        // chat re-reads the Bot after a save), which must not wipe an edit.
-        .task(id: sessionIdentity.pairing) {
-            let expectedSession = sessionIdentity
-            if startedPairing != expectedSession.pairing {
-                startedPairing = expectedSession.pairing
-                reset(for: expectedSession)
+            .interactiveDismissDisabled(isDeleting || avatarModel?.isBusy == true)
+            // A new pairing starts over; a connection coming up only re-reads, keeping edits.
+            // The task also starts again when the page above it is rebuilt (the
+            // chat re-reads the Bot after a save), which must not wipe an edit.
+            .task(id: sessionIdentity.pairing) {
+                let expectedSession = sessionIdentity
+                if startedPairing != expectedSession.pairing {
+                    startedPairing = expectedSession.pairing
+                    reset(for: expectedSession)
+                }
+                await load(for: expectedSession)
             }
-            await load(for: expectedSession)
-        }
-        .onChange(of: coordinator.botInstallation(on: machine)?.deviceCapabilities) { _, _ in
-            allowedModel?.invalidate(); allowedModel = nil; isShowingAllowed = false
-            Task { await load(for: sessionIdentity) }
-        }
-        .onChange(of: coordinator.botInstallation(on: machine)?.serverCapabilities) { _, _ in
-            allowedModel?.invalidate(); allowedModel = nil; isShowingAllowed = false
-            Task { await load(for: sessionIdentity) }
-        }
-        .onChange(of: coordinator.botConnectionState(on: machine) == .connected) { _, connected in
-            guard connected, detail != nil else { return }
-            let expectedSession = sessionIdentity
-            routinesReloadToken &+= 1
-            Task { await load(for: expectedSession) }
-        }
-        .task(id: avatarModel?.sessionIdentity) {
-            await avatarModel?.sessionDidChangeAndRefresh()
-        }
-        // Another pairing's Bot isn't this one: a sheet closes, a pushed page goes back.
-        .onChange(of: sessionIdentity.pairing) { oldValue, newValue in
-            if capturedContext != nil, oldValue != newValue { dismiss() }
-        }
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            photoItem = nil
-            Task { await ingestPhoto(item) }
-        }
-        .confirmationDialog(
-            "Create with Apple Intelligence",
-            isPresented: $isConfirmingImagePlaygroundPrivacy,
-            titleVisibility: .visible
-        ) {
-            Button("Open Image Playground") { isShowingImagePlayground = true }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text(AidenBotImagePlaygroundCopy.privacyNote)
-        }
-        .aidenBotImagePlaygroundSheet(
-            isPresented: $isShowingImagePlayground,
-            identity: .init(name: detail?.name ?? initialSummary.name, purpose: detail?.purpose ?? "")
-        ) { copiedURL in
-            Task { await avatarModel?.ingestCopiedCandidate(at: copiedURL) }
-        } onCopyFailed: {
-            mutationError = AidenBotImagePlaygroundFallbackReason.candidateCopyFailed.message
-        }
-        .aidenBotDeleteConfirmation(
-            isPresented: $isConfirmingDelete,
-            botName: detail?.name ?? initialSummary.name
-        ) {
-            deleteBot()
-        }
-        .confirmationDialog("Remove photo?", isPresented: $isConfirmingPhotoRemoval, titleVisibility: .visible) {
-            Button("Remove Photo", role: .destructive) {
-                Task { await avatarModel?.revertToSemanticAvatar() }
+            .onChange(of: coordinator.botInstallation(on: machine)?.deviceCapabilities) { _, _ in
+                allowedModel?.invalidate()
+                allowedModel = nil
+                isShowingAllowed = false
+                Task { await load(for: sessionIdentity) }
             }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("The Bot goes back to its character.")
-        }
-        .alert(
-            "Something Went Wrong",
-            isPresented: Binding(
-                get: { mutationError != nil },
-                set: { if !$0 { mutationError = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) { mutationError = nil }
-        } message: {
-            Text(mutationError ?? "Please try again.")
-        }
+            .onChange(of: coordinator.botInstallation(on: machine)?.serverCapabilities) { _, _ in
+                allowedModel?.invalidate()
+                allowedModel = nil
+                isShowingAllowed = false
+                Task { await load(for: sessionIdentity) }
+            }
+            .onChange(of: coordinator.botConnectionState(on: machine) == .connected) { _, connected in
+                guard connected, detail != nil else { return }
+                let expectedSession = sessionIdentity
+                routinesReloadToken &+= 1
+                Task { await load(for: expectedSession) }
+            }
+            .task(id: avatarModel?.sessionIdentity) {
+                await avatarModel?.sessionDidChangeAndRefresh()
+            }
+            // Another pairing's Bot isn't this one: a sheet closes, a pushed page goes back.
+            .onChange(of: sessionIdentity.pairing) { oldValue, newValue in
+                if capturedContext != nil, oldValue != newValue { dismiss() }
+            }
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                photoItem = nil
+                Task { await ingestPhoto(item) }
+            }
+            .confirmationDialog(
+                "Create with Apple Intelligence",
+                isPresented: $isConfirmingImagePlaygroundPrivacy,
+                titleVisibility: .visible
+            ) {
+                Button("Open Image Playground") { isShowingImagePlayground = true }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(AidenBotImagePlaygroundCopy.privacyNote)
+            }
+            .aidenBotImagePlaygroundSheet(
+                isPresented: $isShowingImagePlayground,
+                identity: .init(name: detail?.name ?? initialSummary.name, purpose: detail?.purpose ?? "")
+            ) { copiedURL in
+                Task { await avatarModel?.ingestCopiedCandidate(at: copiedURL) }
+            } onCopyFailed: {
+                mutationError = AidenBotImagePlaygroundFallbackReason.candidateCopyFailed.message
+            }
+            .aidenBotDeleteConfirmation(
+                isPresented: $isConfirmingDelete,
+                botName: detail?.name ?? initialSummary.name
+            ) {
+                deleteBot()
+            }
+            .confirmationDialog("Remove photo?", isPresented: $isConfirmingPhotoRemoval, titleVisibility: .visible) {
+                Button("Remove Photo", role: .destructive) {
+                    Task { await avatarModel?.revertToSemanticAvatar() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The Bot goes back to its character.")
+            }
+            .alert(
+                "Something Went Wrong",
+                isPresented: Binding(
+                    get: { mutationError != nil },
+                    set: { if !$0 { mutationError = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) { mutationError = nil }
+            } message: {
+                Text(mutationError ?? "Please try again.")
+            }
     }
 
     /// In a sheet the page brings its own stack; pushed, it joins the caller's.
@@ -299,43 +303,45 @@ struct AidenBotProfileView: View {
 
     private var page: some View {
         content
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if showsDismissButton {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { dismiss() }
-                                .disabled(isDeleting)
-                        }
-                    }
-                    if detail != nil {
-                        ToolbarItem(placement: .primaryAction) {
-                            moreMenu
-                        }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if showsDismissButton {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
+                            .disabled(isDeleting)
                     }
                 }
-                .navigationDestination(isPresented: $isShowingAdvanced) {
-                    AidenBotAdvancedView(
-                        coordinator: coordinator,
-                        machine: machine,
-                        botID: botID,
-                        onSaved: { updated in
-                            apply(updated)
-                            onChanged()
-                        },
-                        onSaveFailed: { mutationError = $0 }
-                    )
-                }
-                .navigationDestination(isPresented: $isShowingAllowed) {
-                    if let allowedModel { AidenBotAllowedView(model: allowedModel, botName: detail?.name ?? "Bot", canWrite: canWrite) }
-                }
-                .navigationDestination(isPresented: $isShowingMemory) {
-                    if let memoryModel {
-                        AidenBotMemoryView(model: memoryModel, canWrite: canWrite, avatar: detail?.avatar.semantic)
+                if detail != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        moreMenu
                     }
                 }
-                .navigationDestination(isPresented: $isShowingEdit) {
-                    if let detail { editPage(detail) }
+            }
+            .navigationDestination(isPresented: $isShowingAdvanced) {
+                AidenBotAdvancedView(
+                    coordinator: coordinator,
+                    machine: machine,
+                    botID: botID,
+                    onSaved: { updated in
+                        apply(updated)
+                        onChanged()
+                    },
+                    onSaveFailed: { mutationError = $0 }
+                )
+            }
+            .navigationDestination(isPresented: $isShowingAllowed) {
+                if let allowedModel {
+                    AidenBotAllowedView(model: allowedModel, botName: detail?.name ?? "Bot", canWrite: canWrite)
                 }
+            }
+            .navigationDestination(isPresented: $isShowingMemory) {
+                if let memoryModel {
+                    AidenBotMemoryView(model: memoryModel, canWrite: canWrite, avatar: detail?.avatar.semantic)
+                }
+            }
+            .navigationDestination(isPresented: $isShowingEdit) {
+                if let detail { editPage(detail) }
+            }
     }
 
     @ViewBuilder
@@ -392,13 +398,19 @@ struct AidenBotProfileView: View {
         ScrollView {
             VStack(spacing: 0) {
                 header(detail)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        headerHeight = $0
+                    }
                     // The wash carries on above the header, behind the bar and
                     // into any pull-down, and scrolls away with it.
                     .background(alignment: .top) {
-                        Color(aidenHex: AidenBotTint.washHex(
-                            detail.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark
-                        ))
+                        Color(
+                            aidenHex: AidenBotTint.washHex(
+                                detail.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark
+                            )
+                        )
                         .frame(height: 800)
                         .offset(y: -800)
                         .accessibilityHidden(true)
@@ -411,7 +423,9 @@ struct AidenBotProfileView: View {
                             .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                     }
                     AidenBotActionTiles(tiles)
-                    if AidenBotHostFeature.isAdvertised(AidenBotHostFeature.routines, by: coordinator.botFeatures(on: machine)) {
+                    if AidenBotHostFeature.isAdvertised(
+                        AidenBotHostFeature.routines, by: coordinator.botFeatures(on: machine))
+                    {
                         AidenBotRoutinesSection(
                             coordinator: coordinator,
                             machine: machine,
@@ -429,7 +443,8 @@ struct AidenBotProfileView: View {
                         machine: machine,
                         detail: detail,
                         allowedSummary: allowedModel?.countSummary,
-                        onAllowed: allowedModel != nil && aidenBotAllowedSupported(coordinator.botInstallation(on: machine))
+                        onAllowed: allowedModel != nil
+                            && aidenBotAllowedSupported(coordinator.botInstallation(on: machine))
                             ? { isShowingAllowed = true } : nil
                     )
                 }
@@ -459,7 +474,8 @@ struct AidenBotProfileView: View {
 
     private func header(_ detail: AidenBotDetail) -> some View {
         let paused = shownPaused
-        let state: AidenBotSessionStateKind? = paused
+        let state: AidenBotSessionStateKind? =
+            paused
             ? .paused
             : (detail.sessionState == .paused ? .idle : detail.sessionState)
         return AidenBotProfileHeader(
@@ -477,21 +493,23 @@ struct AidenBotProfileView: View {
             ),
             state: state == .running ? .thinking : nil
         ) { size in
-            AnyView(AidenBotCanonicalAvatarView(
-                coordinator: coordinator,
-                machine: machine,
-                botID: detail.id,
-                avatar: detail.avatar,
-                name: detail.name,
-                size: size,
-                isDecorative: true,
-                state: state == .running ? .thinking : nil
-            ))
+            AnyView(
+                AidenBotCanonicalAvatarView(
+                    coordinator: coordinator,
+                    machine: machine,
+                    botID: detail.id,
+                    avatar: detail.avatar,
+                    name: detail.name,
+                    size: size,
+                    isDecorative: true,
+                    state: state == .running ? .thinking : nil
+                ))
         }
     }
 
     private var tiles: [AidenBotActionTile] {
-        AidenBotProfileGlance.actions(offersVoice: onVoice != nil, canPause: offersPause, paused: shownPaused).map { action in
+        AidenBotProfileGlance.actions(offersVoice: onVoice != nil, canPause: offersPause, paused: shownPaused).map {
+            action in
             switch action {
             case .chat:
                 AidenBotActionTile(id: action.rawValue, symbol: action.symbol, title: "Chat") {
@@ -734,8 +752,9 @@ struct AidenBotProfileView: View {
     @MainActor
     private func prepareMemory(context: AidenRemoteRequestContext, botName: String) async {
         guard memoryModel == nil,
-              AidenBotHostFeature.isAdvertised(AidenBotHostFeature.memory, by: coordinator.botFeatures(on: machine)),
-              let client = try? coordinator.remoteClient(for: context) else { return }
+            AidenBotHostFeature.isAdvertised(AidenBotHostFeature.memory, by: coordinator.botFeatures(on: machine)),
+            let client = try? coordinator.remoteClient(for: context)
+        else { return }
         let model = AidenBotMemoryModel(
             botID: botID,
             botName: botName,
@@ -758,7 +777,8 @@ struct AidenBotProfileView: View {
         let botID = botID
         saver = AidenBotIdentitySaver(
             send: { patch, revision in
-                try await coordinator.remoteClient(for: context).updateBotIdentity(id: botID, revision: revision, patch: patch)
+                try await coordinator.remoteClient(for: context).updateBotIdentity(
+                    id: botID, revision: revision, patch: patch)
             },
             refresh: { try await coordinator.remoteClient(for: context).bot(id: botID) },
             waitForConnection: { hold in await coordinator.waitForBotConnection(on: machine, hold: hold) }
@@ -777,7 +797,8 @@ struct AidenBotProfileView: View {
     /// a Mac that sends it (`bot:last-active`). A failed read keeps the time.
     private func refreshLastActive(for expectedSession: AidenBotCustomAccessSessionIdentity) async {
         guard coordinator.botInstallation(on: machine)?.deviceCapabilities.contains(.botLastActive) == true,
-              let context = try? coordinator.botContext(on: machine) else { return }
+            let context = try? coordinator.botContext(on: machine)
+        else { return }
         do {
             let list = try await coordinator.remoteClient(for: context).bots()
             guard sessionIdentity.pairing == expectedSession.pairing, coordinator.holds(context) else { return }
@@ -799,9 +820,11 @@ struct AidenBotProfileView: View {
             requestContext = context
             guard isCurrentLoad(generation, session: expectedSession, context: context) else { return }
             if detail == nil,
-               let cached = await AidenBotCache.shared.load(instanceId: context.instanceId, deviceId: context.deviceId),
-               let cachedDetail = cached.details.first(where: { $0.id == botID }),
-               isCurrentLoad(generation, session: expectedSession, context: context) {
+                let cached = await AidenBotCache.shared.load(
+                    instanceId: context.instanceId, deviceId: context.deviceId),
+                let cachedDetail = cached.details.first(where: { $0.id == botID }),
+                isCurrentLoad(generation, session: expectedSession, context: context)
+            {
                 apply(cachedDetail)
                 // What it can use shows from the same save, even if the Mac can't be reached.
                 if catalog == nil { catalog = cached.catalog(forBotID: botID) }
@@ -812,7 +835,8 @@ struct AidenBotProfileView: View {
             }
             let loaded = try await coordinator.remoteClient(for: context).bot(id: botID)
             guard isCurrentLoad(generation, session: expectedSession, context: context),
-                  loaded.id == botID, !Task.isCancelled, saver?.inFlight ?? 0 == 0 else { return }
+                loaded.id == botID, !Task.isCancelled, saver?.inFlight ?? 0 == 0
+            else { return }
             apply(loaded)
             capturedContext = context
             prepareSaver(context: context)
@@ -825,12 +849,21 @@ struct AidenBotProfileView: View {
                 if allowedModel == nil, let client = try? coordinator.remoteClient(for: context) {
                     let grants = coordinator.botInstallation(on: machine)?.deviceCapabilities
                     let offered = coordinator.botInstallation(on: machine)?.serverCapabilities
-                    allowedModel = AidenBotAllowedModel(botID: botID, transport: client, isCurrent: {
-                        coordinator.holds(context) && aidenBotAllowedSupported(coordinator.botInstallation(on: machine)) && coordinator.botInstallation(on: machine)?.deviceCapabilities == grants && coordinator.botInstallation(on: machine)?.serverCapabilities == offered
-                    })
+                    allowedModel = AidenBotAllowedModel(
+                        botID: botID, transport: client,
+                        isCurrent: {
+                            coordinator.holds(context)
+                                && aidenBotAllowedSupported(coordinator.botInstallation(on: machine))
+                                && coordinator.botInstallation(on: machine)?.deviceCapabilities == grants
+                                && coordinator.botInstallation(on: machine)?.serverCapabilities == offered
+                        })
                 }
                 Task { await allowedModel?.load() }
-            } else { allowedModel?.invalidate(); allowedModel = nil; isShowingAllowed = false }
+            } else {
+                allowedModel?.invalidate()
+                allowedModel = nil
+                isShowingAllowed = false
+            }
             Task { await loadCatalog(context: context, generation: generation, session: expectedSession) }
             if memoryModel == nil {
                 Task { await prepareMemory(context: context, botName: loaded.name) }
@@ -838,7 +871,8 @@ struct AidenBotProfileView: View {
                 Task { await memoryModel?.load() }
             }
             if avatarModel == nil {
-                avatarModel = AidenBotGeneratedAvatarModel(coordinator: coordinator, machine: machine, botID: botID) { updated in
+                avatarModel = AidenBotGeneratedAvatarModel(coordinator: coordinator, machine: machine, botID: botID) {
+                    updated in
                     apply(updated)
                     onChanged()
                 }
@@ -855,7 +889,10 @@ struct AidenBotProfileView: View {
             return
         } catch {
             if let context = requestContext,
-               await coordinator.handleCredentialRevocation(error, context: context) { return }
+                await coordinator.handleCredentialRevocation(error, context: context)
+            {
+                return
+            }
             guard loadGeneration == generation, sessionIdentity.pairing == expectedSession.pairing else { return }
             // Saved details stay editable offline; with none, there is nothing to edit.
             if detail == nil { capturedContext = nil }
@@ -873,15 +910,17 @@ struct AidenBotProfileView: View {
         session: AidenBotCustomAccessSessionIdentity
     ) async {
         if catalog == nil,
-           let cached = await AidenBotCache.shared.load(instanceId: context.instanceId, deviceId: context.deviceId)?
-               .catalog(forBotID: botID),
-           isCurrentLoad(generation, session: session, context: context) {
+            let cached = await AidenBotCache.shared.load(instanceId: context.instanceId, deviceId: context.deviceId)?
+                .catalog(forBotID: botID),
+            isCurrentLoad(generation, session: session, context: context)
+        {
             catalog = cached
         }
         isLoadingCatalog = catalog == nil
         defer { if loadGeneration == generation { isLoadingCatalog = false } }
         guard let loaded = try? await coordinator.remoteClient(for: context).botCapabilityCatalog(botId: botID),
-              isCurrentLoad(generation, session: session, context: context) else { return }
+            isCurrentLoad(generation, session: session, context: context)
+        else { return }
         catalog = loaded
     }
 
@@ -935,7 +974,9 @@ struct AidenBotProfileView: View {
         let next = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard next != detail.instructions else { return nil }
         guard !next.isEmpty else { return "Instructions can’t be empty." }
-        guard let patch = try? AidenBotIdentityPatch(instructions: next) else { return "Those instructions are too long." }
+        guard let patch = try? AidenBotIdentityPatch(instructions: next) else {
+            return "Those instructions are too long."
+        }
         Task { _ = await saveIdentity(patch) }
         return nil
     }
@@ -945,9 +986,10 @@ struct AidenBotProfileView: View {
     @MainActor
     private func saveIdentity(_ patch: AidenBotIdentityPatch) async -> Bool {
         guard canWrite, let context = capturedContext, coordinator.holds(context),
-              let saver, let before = detail else { return false }
+            let saver, let before = detail
+        else { return false }
         switch await saver.save(patch) {
-        case let .saved(updated):
+        case .saved(let updated):
             guard coordinator.holds(context), updated.id == botID else { return false }
             apply(updated)
             _ = await coordinator.withRetainedInstallationData(for: context) {
@@ -959,7 +1001,7 @@ struct AidenBotProfileView: View {
             }
             onChanged()
             return true
-        case let .failed(authoritative):
+        case .failed(let authoritative):
             guard coordinator.holds(context) else { return false }
             let restored = authoritative ?? before
             detail = restored
@@ -1016,7 +1058,8 @@ struct AidenBotProfileView: View {
             pausedOverride = nil
             if !aidenBotSessionFailureIsAmbiguous(error) { pauseAttempt = nil }
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            mutationError = pause
+            mutationError =
+                pause
                 ? "\(detail.name) wasn’t paused. Please try again."
                 : "\(detail.name) wasn’t resumed. Please try again."
         }
@@ -1036,7 +1079,8 @@ struct AidenBotProfileView: View {
             name: detail.name,
             machine: machine,
             operation: { [coordinator, machine] in
-                try await AidenBotDeletion.delete(botID: botID, revision: revision, coordinator: coordinator, machine: machine)
+                try await AidenBotDeletion.delete(
+                    botID: botID, revision: revision, coordinator: coordinator, machine: machine)
             },
             then: { [onChanged] _ in
                 isDeleting = false

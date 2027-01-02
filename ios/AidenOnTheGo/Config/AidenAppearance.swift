@@ -1,6 +1,6 @@
 import CoreHaptics
 #if DEBUG
-import os
+    import os
 #endif
 import Observation
 import SwiftUI
@@ -111,20 +111,21 @@ private struct AidenHapticHost: ViewModifier {
     func body(content: Content) -> some View {
         content.sensoryFeedback(trigger: haptics.pulse) { _, pulse in
             guard haptics.shouldDeliverNow(scope: pulse.scope) else { return nil }
-            let feedback: SensoryFeedback = switch pulse.event {
-            case .selection:
-                .selection
-            case .actionStarted:
-                .start
-            case .actionStopped:
-                .stop
-            case .success:
-                .success
-            case .warning:
-                .warning
-            case .error:
-                .error
-            }
+            let feedback: SensoryFeedback =
+                switch pulse.event {
+                case .selection:
+                    .selection
+                case .actionStarted:
+                    .start
+                case .actionStopped:
+                    .stop
+                case .success:
+                    .success
+                case .warning:
+                    .warning
+                case .error:
+                    .error
+                }
             return feedback
         }
     }
@@ -232,11 +233,12 @@ enum AidenCodeFontID: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 
     func font(size: CGFloat, relativeTo style: Font.TextStyle = .body) -> Font {
-        let name = switch self {
-        case .sfMono: "SFMono-Regular"
-        case .menlo: "Menlo-Regular"
-        case .monaco: "Monaco"
-        }
+        let name =
+            switch self {
+            case .sfMono: "SFMono-Regular"
+            case .menlo: "Menlo-Regular"
+            case .monaco: "Monaco"
+            }
         return .custom(name, size: size, relativeTo: style)
     }
 }
@@ -308,9 +310,11 @@ struct AidenPalette: Equatable, Sendable {
         self.successHex = successHex
         self.warningHex = warningHex
         self.dangerHex = dangerHex
-        self.activityHex = activityHex ?? (Color.relativeLuminance(canvasHex) > 0.179
-            ? Self.defaultLightActivityHex
-            : Self.defaultDarkActivityHex)
+        self.activityHex =
+            activityHex
+            ?? (Color.relativeLuminance(canvasHex) > 0.179
+                ? Self.defaultLightActivityHex
+                : Self.defaultDarkActivityHex)
         func grounds(_ statusHex: String) -> [String] {
             Self.statusTextGrounds(statusHex, canvasHex: canvasHex, raisedHex: raisedHex)
         }
@@ -471,10 +475,10 @@ extension AidenPalette {
     }
 
     #if DEBUG
-    /// How many status colours have been worked out, so a test can tell a read
-    /// from a resolve. Locked, since the first palette can be made off the main thread.
-    private static let statusTextResolutions = OSAllocatedUnfairLock(initialState: 0)
-    static var statusTextResolutionCount: Int { statusTextResolutions.withLock { $0 } }
+        /// How many status colours have been worked out, so a test can tell a read
+        /// from a resolve. Locked, since the first palette can be made off the main thread.
+        private static let statusTextResolutions = OSAllocatedUnfairLock(initialState: 0)
+        static var statusTextResolutionCount: Int { statusTextResolutions.withLock { $0 } }
     #endif
 
     /// How strongly a status chip ("Approval", "Failed") tints its capsule.
@@ -490,7 +494,7 @@ extension AidenPalette {
     /// `grounds` starts with the canvas.
     fileprivate static func textSafeHex(_ statusHex: String, on grounds: [String]) -> String {
         #if DEBUG
-        statusTextResolutions.withLock { $0 += 1 }
+            statusTextResolutions.withLock { $0 += 1 }
         #endif
         func passes(_ hex: String) -> Bool {
             grounds.allSatisfy { Color.contrastRatio(hex, $0) >= Self.minimumTextContrast }
@@ -590,7 +594,9 @@ enum AidenThemeCatalog {
     /// The palette a theme tile in Settings shows. Every theme has a light and a dark look
     /// and the mode picks which one the app uses, so the tile shows the look this theme
     /// would have right now: System follows the phone's scheme.
-    static func tilePreview(preset: AidenThemePresetID, mode: AidenAppearanceMode, systemScheme: ColorScheme) -> AidenPalette {
+    static func tilePreview(preset: AidenThemePresetID, mode: AidenAppearanceMode, systemScheme: ColorScheme)
+        -> AidenPalette
+    {
         palette(preset: preset, scheme: mode.colorScheme ?? systemScheme)
     }
 
@@ -600,44 +606,104 @@ enum AidenThemeCatalog {
 
     static let palettes: [AidenThemePresetID: [AidenPalette]] = [
         .aiden: [
-            .init(canvasHex: "#F6F7F9", sidebarHex: "#EEF0F3", raisedHex: "#FFFFFF", foregroundHex: "#3D3F41", secondaryHex: "#6B7280", accentHex: "#1F2228", successHex: "#30D158", warningHex: "#FF9F0A", dangerHex: "#FF453A"),
-            .init(canvasHex: "#181B21", sidebarHex: "#20242C", raisedHex: "#292E37", foregroundHex: "#D1D4DA", secondaryHex: "#9AA3AE", accentHex: "#E4E7EC", successHex: "#32D17A", warningHex: "#FFB020", dangerHex: "#FF5E57"),
+            .init(
+                canvasHex: "#F6F7F9", sidebarHex: "#EEF0F3", raisedHex: "#FFFFFF", foregroundHex: "#3D3F41",
+                secondaryHex: "#6B7280", accentHex: "#1F2228", successHex: "#30D158", warningHex: "#FF9F0A",
+                dangerHex: "#FF453A"),
+            .init(
+                canvasHex: "#181B21", sidebarHex: "#20242C", raisedHex: "#292E37", foregroundHex: "#D1D4DA",
+                secondaryHex: "#9AA3AE", accentHex: "#E4E7EC", successHex: "#32D17A", warningHex: "#FFB020",
+                dangerHex: "#FF5E57"),
         ],
         .slate: [
-            .init(canvasHex: "#F2F5F9", sidebarHex: "#E6EBF2", raisedHex: "#FFFFFF", foregroundHex: "#3A434E", secondaryHex: "#637083", accentHex: "#087581", successHex: "#2DB67D", warningHex: "#E0A72E", dangerHex: "#E24D5B"),
-            .init(canvasHex: "#181E26", sidebarHex: "#202833", raisedHex: "#29323E", foregroundHex: "#D1D6DE", secondaryHex: "#94A3BB", accentHex: "#21A9BE", successHex: "#35C08A", warningHex: "#D4A72C", dangerHex: "#F87171"),
+            .init(
+                canvasHex: "#F2F5F9", sidebarHex: "#E6EBF2", raisedHex: "#FFFFFF", foregroundHex: "#3A434E",
+                secondaryHex: "#637083", accentHex: "#087581", successHex: "#2DB67D", warningHex: "#E0A72E",
+                dangerHex: "#E24D5B"),
+            .init(
+                canvasHex: "#181E26", sidebarHex: "#202833", raisedHex: "#29323E", foregroundHex: "#D1D6DE",
+                secondaryHex: "#94A3BB", accentHex: "#21A9BE", successHex: "#35C08A", warningHex: "#D4A72C",
+                dangerHex: "#F87171"),
         ],
         .berry: [
-            .init(canvasHex: "#FBF4F7", sidebarHex: "#F1E8EE", raisedHex: "#FFFFFF", foregroundHex: "#443F4A", secondaryHex: "#6E6470", accentHex: "#B42C70", successHex: "#22C7A8", warningHex: "#E3A23C", dangerHex: "#E24C5A"),
-            .init(canvasHex: "#1D1822", sidebarHex: "#251D2B", raisedHex: "#2E2435", foregroundHex: "#D5CFD6", secondaryHex: "#A39AA6", accentHex: "#E8629F", successHex: "#32D1B2", warningHex: "#D9A441", dangerHex: "#F0717A"),
+            .init(
+                canvasHex: "#FBF4F7", sidebarHex: "#F1E8EE", raisedHex: "#FFFFFF", foregroundHex: "#443F4A",
+                secondaryHex: "#6E6470", accentHex: "#B42C70", successHex: "#22C7A8", warningHex: "#E3A23C",
+                dangerHex: "#E24C5A"),
+            .init(
+                canvasHex: "#1D1822", sidebarHex: "#251D2B", raisedHex: "#2E2435", foregroundHex: "#D5CFD6",
+                secondaryHex: "#A39AA6", accentHex: "#E8629F", successHex: "#32D1B2", warningHex: "#D9A441",
+                dangerHex: "#F0717A"),
         ],
         .moss: [
-            .init(canvasHex: "#F3F6F4", sidebarHex: "#E7ECE8", raisedHex: "#FFFFFF", foregroundHex: "#3F4943", secondaryHex: "#65736B", accentHex: "#157862", successHex: "#3DBF7D", warningHex: "#D4A22A", dangerHex: "#E05353"),
-            .init(canvasHex: "#18201C", sidebarHex: "#202A25", raisedHex: "#29342E", foregroundHex: "#D1D6D3", secondaryHex: "#95A39B", accentHex: "#42B596", successHex: "#47D18C", warningHex: "#D9B43A", dangerHex: "#EB6B6B"),
+            .init(
+                canvasHex: "#F3F6F4", sidebarHex: "#E7ECE8", raisedHex: "#FFFFFF", foregroundHex: "#3F4943",
+                secondaryHex: "#65736B", accentHex: "#157862", successHex: "#3DBF7D", warningHex: "#D4A22A",
+                dangerHex: "#E05353"),
+            .init(
+                canvasHex: "#18201C", sidebarHex: "#202A25", raisedHex: "#29342E", foregroundHex: "#D1D6D3",
+                secondaryHex: "#95A39B", accentHex: "#42B596", successHex: "#47D18C", warningHex: "#D9B43A",
+                dangerHex: "#EB6B6B"),
         ],
         .paper: [
-            .init(canvasHex: "#FBFBFA", sidebarHex: "#F5F4F1", raisedHex: "#FFFFFF", foregroundHex: "#373329", secondaryHex: "#5A554A", accentHex: "#7E5E2A", successHex: "#3DBF7D", warningHex: "#D4A22A", dangerHex: "#E05353"),
-            .init(canvasHex: "#242016", sidebarHex: "#2F2B21", raisedHex: "#413D33", foregroundHex: "#F5F4F1", secondaryHex: "#B0AB9F", accentHex: "#C9A97C", successHex: "#47D18C", warningHex: "#D9B43A", dangerHex: "#EB6B6B"),
+            .init(
+                canvasHex: "#FBFBFA", sidebarHex: "#F5F4F1", raisedHex: "#FFFFFF", foregroundHex: "#373329",
+                secondaryHex: "#5A554A", accentHex: "#7E5E2A", successHex: "#3DBF7D", warningHex: "#D4A22A",
+                dangerHex: "#E05353"),
+            .init(
+                canvasHex: "#242016", sidebarHex: "#2F2B21", raisedHex: "#413D33", foregroundHex: "#F5F4F1",
+                secondaryHex: "#B0AB9F", accentHex: "#C9A97C", successHex: "#47D18C", warningHex: "#D9B43A",
+                dangerHex: "#EB6B6B"),
         ],
         .calm: [
-            .init(canvasHex: "#F5F4F1", sidebarHex: "#EAE7E1", raisedHex: "#FBFBFA", foregroundHex: "#373329", secondaryHex: "#5A554A", accentHex: "#7E5B2C", successHex: "#3DBF7D", warningHex: "#D4A22A", dangerHex: "#E05353"),
-            .init(canvasHex: "#2F2B21", sidebarHex: "#242016", raisedHex: "#413D33", foregroundHex: "#F5F4F1", secondaryHex: "#B0AB9F", accentHex: "#D9A86C", successHex: "#47D18C", warningHex: "#D9B43A", dangerHex: "#EB6B6B"),
+            .init(
+                canvasHex: "#F5F4F1", sidebarHex: "#EAE7E1", raisedHex: "#FBFBFA", foregroundHex: "#373329",
+                secondaryHex: "#5A554A", accentHex: "#7E5B2C", successHex: "#3DBF7D", warningHex: "#D4A22A",
+                dangerHex: "#E05353"),
+            .init(
+                canvasHex: "#2F2B21", sidebarHex: "#242016", raisedHex: "#413D33", foregroundHex: "#F5F4F1",
+                secondaryHex: "#B0AB9F", accentHex: "#D9A86C", successHex: "#47D18C", warningHex: "#D9B43A",
+                dangerHex: "#EB6B6B"),
         ],
         .graphite: [
-            .init(canvasHex: "#F4F4F5", sidebarHex: "#E9E9EB", raisedHex: "#FFFFFF", foregroundHex: "#38383B", secondaryHex: "#64646A", accentHex: "#52525B", successHex: "#30D158", warningHex: "#FF9F0A", dangerHex: "#FF453A"),
-            .init(canvasHex: "#151517", sidebarHex: "#1D1D20", raisedHex: "#26262A", foregroundHex: "#D4D4D8", secondaryHex: "#9C9CA3", accentHex: "#A1A1AA", successHex: "#32D17A", warningHex: "#FFB020", dangerHex: "#FF5E57"),
+            .init(
+                canvasHex: "#F4F4F5", sidebarHex: "#E9E9EB", raisedHex: "#FFFFFF", foregroundHex: "#38383B",
+                secondaryHex: "#64646A", accentHex: "#52525B", successHex: "#30D158", warningHex: "#FF9F0A",
+                dangerHex: "#FF453A"),
+            .init(
+                canvasHex: "#151517", sidebarHex: "#1D1D20", raisedHex: "#26262A", foregroundHex: "#D4D4D8",
+                secondaryHex: "#9C9CA3", accentHex: "#A1A1AA", successHex: "#32D17A", warningHex: "#FFB020",
+                dangerHex: "#FF5E57"),
         ],
         .dusk: [
-            .init(canvasHex: "#EEF4F3", sidebarHex: "#E2EBEA", raisedHex: "#FFFFFF", foregroundHex: "#37423F", secondaryHex: "#5F6E6A", accentHex: "#0F766E", successHex: "#2DB67D", warningHex: "#E0A72E", dangerHex: "#E24D5B"),
-            .init(canvasHex: "#12201F", sidebarHex: "#18292A", raisedHex: "#213335", foregroundHex: "#CFE0DD", secondaryHex: "#93ABA6", accentHex: "#2DD4BF", successHex: "#35C08A", warningHex: "#D4A72C", dangerHex: "#F87171"),
+            .init(
+                canvasHex: "#EEF4F3", sidebarHex: "#E2EBEA", raisedHex: "#FFFFFF", foregroundHex: "#37423F",
+                secondaryHex: "#5F6E6A", accentHex: "#0F766E", successHex: "#2DB67D", warningHex: "#E0A72E",
+                dangerHex: "#E24D5B"),
+            .init(
+                canvasHex: "#12201F", sidebarHex: "#18292A", raisedHex: "#213335", foregroundHex: "#CFE0DD",
+                secondaryHex: "#93ABA6", accentHex: "#2DD4BF", successHex: "#35C08A", warningHex: "#D4A72C",
+                dangerHex: "#F87171"),
         ],
         .midnight: [
-            .init(canvasHex: "#EFF2F8", sidebarHex: "#E3E8F2", raisedHex: "#FFFFFF", foregroundHex: "#38405A", secondaryHex: "#5F6880", accentHex: "#3B5BA9", successHex: "#30D158", warningHex: "#FF9F0A", dangerHex: "#FF453A"),
-            .init(canvasHex: "#141826", sidebarHex: "#1B2133", raisedHex: "#262D42", foregroundHex: "#D2D8E6", secondaryHex: "#94A0BC", accentHex: "#7FA0F0", successHex: "#32D17A", warningHex: "#FFB020", dangerHex: "#FF5E57"),
+            .init(
+                canvasHex: "#EFF2F8", sidebarHex: "#E3E8F2", raisedHex: "#FFFFFF", foregroundHex: "#38405A",
+                secondaryHex: "#5F6880", accentHex: "#3B5BA9", successHex: "#30D158", warningHex: "#FF9F0A",
+                dangerHex: "#FF453A"),
+            .init(
+                canvasHex: "#141826", sidebarHex: "#1B2133", raisedHex: "#262D42", foregroundHex: "#D2D8E6",
+                secondaryHex: "#94A0BC", accentHex: "#7FA0F0", successHex: "#32D17A", warningHex: "#FFB020",
+                dangerHex: "#FF5E57"),
         ],
         .monochrome: [
-            .init(canvasHex: "#FFFFFF", sidebarHex: "#F5F5F5", raisedHex: "#FFFFFF", foregroundHex: "#000000", secondaryHex: "#525252", accentHex: "#000000", successHex: "#00906C", warningHex: "#B58A00", dangerHex: "#D70022", activityHex: "#525252"),
-            .init(canvasHex: "#0A0A0A", sidebarHex: "#141414", raisedHex: "#1F1F1F", foregroundHex: "#FFFFFF", secondaryHex: "#A3A3A3", accentHex: "#FFFFFF", successHex: "#2FBF8F", warningHex: "#FFD60A", dangerHex: "#FF4D5E", activityHex: "#A3A3A3"),
+            .init(
+                canvasHex: "#FFFFFF", sidebarHex: "#F5F5F5", raisedHex: "#FFFFFF", foregroundHex: "#000000",
+                secondaryHex: "#525252", accentHex: "#000000", successHex: "#00906C", warningHex: "#B58A00",
+                dangerHex: "#D70022", activityHex: "#525252"),
+            .init(
+                canvasHex: "#0A0A0A", sidebarHex: "#141414", raisedHex: "#1F1F1F", foregroundHex: "#FFFFFF",
+                secondaryHex: "#A3A3A3", accentHex: "#FFFFFF", successHex: "#2FBF8F", warningHex: "#FFD60A",
+                dangerHex: "#FF4D5E", activityHex: "#A3A3A3"),
         ],
     ]
 }
@@ -688,18 +754,30 @@ final class AidenAppearanceStore {
     var darkUIFont: AidenUIFontID { didSet { defaults.set(darkUIFont.rawValue, forKey: Key.darkUIFont) } }
     var lightCodeFont: AidenCodeFontID { didSet { defaults.set(lightCodeFont.rawValue, forKey: Key.lightCodeFont) } }
     var darkCodeFont: AidenCodeFontID { didSet { defaults.set(darkCodeFont.rawValue, forKey: Key.darkCodeFont) } }
-    var lightContrast: Int { didSet { defaults.set(Self.clamp(lightContrast, to: 0...100), forKey: Key.lightContrast) } }
+    var lightContrast: Int {
+        didSet { defaults.set(Self.clamp(lightContrast, to: 0...100), forKey: Key.lightContrast) }
+    }
     var darkContrast: Int { didSet { defaults.set(Self.clamp(darkContrast, to: 0...100), forKey: Key.darkContrast) } }
-    var lightTranslucentSidebar: Bool { didSet { defaults.set(lightTranslucentSidebar, forKey: Key.lightTranslucentSidebar) } }
-    var darkTranslucentSidebar: Bool { didSet { defaults.set(darkTranslucentSidebar, forKey: Key.darkTranslucentSidebar) } }
-    var reduceMotion: AidenReduceMotionPreference { didSet { defaults.set(reduceMotion.rawValue, forKey: Key.reduceMotion) } }
+    var lightTranslucentSidebar: Bool {
+        didSet { defaults.set(lightTranslucentSidebar, forKey: Key.lightTranslucentSidebar) }
+    }
+    var darkTranslucentSidebar: Bool {
+        didSet { defaults.set(darkTranslucentSidebar, forKey: Key.darkTranslucentSidebar) }
+    }
+    var reduceMotion: AidenReduceMotionPreference {
+        didSet { defaults.set(reduceMotion.rawValue, forKey: Key.reduceMotion) }
+    }
     var uiFontSize: Int { didSet { defaults.set(Self.clamp(uiFontSize, to: 12...18), forKey: Key.uiFontSize) } }
     var codeFontSize: Int { didSet { defaults.set(Self.clamp(codeFontSize, to: 10...18), forKey: Key.codeFontSize) } }
-    var diffMarkers: AidenDiffMarkerPreference { didSet { defaults.set(diffMarkers.rawValue, forKey: Key.diffMarkers) } }
+    var diffMarkers: AidenDiffMarkerPreference {
+        didSet { defaults.set(diffMarkers.rawValue, forKey: Key.diffMarkers) }
+    }
     /// Settings → Appearance → Ambient background. Subtle on a fresh install.
     var auroraLevel: AidenAuroraLevel { didSet { defaults.set(auroraLevel.rawValue, forKey: Key.aurora) } }
     /// Off keeps the ambient background idle, except while the mic listens.
-    var auroraFollowsActivity: Bool { didSet { defaults.set(auroraFollowsActivity, forKey: Key.auroraFollowsActivity) } }
+    var auroraFollowsActivity: Bool {
+        didSet { defaults.set(auroraFollowsActivity, forKey: Key.auroraFollowsActivity) }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -710,16 +788,29 @@ final class AidenAppearanceStore {
         darkUIFont = AidenUIFontID(rawValue: defaults.string(forKey: Key.darkUIFont) ?? "") ?? .system
         lightCodeFont = AidenCodeFontID(rawValue: defaults.string(forKey: Key.lightCodeFont) ?? "") ?? .sfMono
         darkCodeFont = AidenCodeFontID(rawValue: defaults.string(forKey: Key.darkCodeFont) ?? "") ?? .sfMono
-        lightContrast = defaults.object(forKey: Key.lightContrast) == nil ? 45 : Self.clamp(defaults.integer(forKey: Key.lightContrast), to: 0...100)
-        darkContrast = defaults.object(forKey: Key.darkContrast) == nil ? 60 : Self.clamp(defaults.integer(forKey: Key.darkContrast), to: 0...100)
-        lightTranslucentSidebar = defaults.object(forKey: Key.lightTranslucentSidebar) == nil ? true : defaults.bool(forKey: Key.lightTranslucentSidebar)
-        darkTranslucentSidebar = defaults.object(forKey: Key.darkTranslucentSidebar) == nil ? true : defaults.bool(forKey: Key.darkTranslucentSidebar)
+        lightContrast =
+            defaults.object(forKey: Key.lightContrast) == nil
+            ? 45 : Self.clamp(defaults.integer(forKey: Key.lightContrast), to: 0...100)
+        darkContrast =
+            defaults.object(forKey: Key.darkContrast) == nil
+            ? 60 : Self.clamp(defaults.integer(forKey: Key.darkContrast), to: 0...100)
+        lightTranslucentSidebar =
+            defaults.object(forKey: Key.lightTranslucentSidebar) == nil
+            ? true : defaults.bool(forKey: Key.lightTranslucentSidebar)
+        darkTranslucentSidebar =
+            defaults.object(forKey: Key.darkTranslucentSidebar) == nil
+            ? true : defaults.bool(forKey: Key.darkTranslucentSidebar)
         reduceMotion = AidenReduceMotionPreference(rawValue: defaults.string(forKey: Key.reduceMotion) ?? "") ?? .system
-        uiFontSize = defaults.object(forKey: Key.uiFontSize) == nil ? AidenSettingsTokens.defaultUIFontSize : Self.clamp(defaults.integer(forKey: Key.uiFontSize), to: 12...18)
-        codeFontSize = defaults.object(forKey: Key.codeFontSize) == nil ? 12 : Self.clamp(defaults.integer(forKey: Key.codeFontSize), to: 10...18)
+        uiFontSize =
+            defaults.object(forKey: Key.uiFontSize) == nil
+            ? AidenSettingsTokens.defaultUIFontSize : Self.clamp(defaults.integer(forKey: Key.uiFontSize), to: 12...18)
+        codeFontSize =
+            defaults.object(forKey: Key.codeFontSize) == nil
+            ? 12 : Self.clamp(defaults.integer(forKey: Key.codeFontSize), to: 10...18)
         diffMarkers = AidenDiffMarkerPreference(rawValue: defaults.string(forKey: Key.diffMarkers) ?? "") ?? .symbols
         auroraLevel = AidenAuroraLevel(rawValue: defaults.string(forKey: Key.aurora) ?? "") ?? .subtle
-        auroraFollowsActivity = defaults.object(forKey: Key.auroraFollowsActivity) == nil
+        auroraFollowsActivity =
+            defaults.object(forKey: Key.auroraFollowsActivity) == nil
             ? true
             : defaults.bool(forKey: Key.auroraFollowsActivity)
     }
@@ -728,7 +819,8 @@ final class AidenAppearanceStore {
         let isDark = scheme == .dark
         let baseline = isDark ? 60 : 45
         let requested = (isDark ? darkContrast : lightContrast) + (systemHighContrast ? 20 : 0)
-        return AidenThemeCatalog
+        return
+            AidenThemeCatalog
             .palette(preset: isDark ? darkPreset : lightPreset, scheme: scheme)
             .applyingContrast(Self.clamp(requested, to: 0...100), baseline: baseline)
     }
@@ -740,7 +832,9 @@ final class AidenAppearanceStore {
 
     func uiFont(for scheme: ColorScheme) -> AidenUIFontID { scheme == .dark ? darkUIFont : lightUIFont }
     func codeFont(for scheme: ColorScheme) -> AidenCodeFontID { scheme == .dark ? darkCodeFont : lightCodeFont }
-    func translucentSidebar(for scheme: ColorScheme) -> Bool { scheme == .dark ? darkTranslucentSidebar : lightTranslucentSidebar }
+    func translucentSidebar(for scheme: ColorScheme) -> Bool {
+        scheme == .dark ? darkTranslucentSidebar : lightTranslucentSidebar
+    }
 
     func resolvedReduceMotion(system: Bool) -> Bool {
         switch reduceMotion {
@@ -762,10 +856,14 @@ private struct AidenPaletteEnvironmentKey: EnvironmentKey {
 private struct AidenThemePresetEnvironmentKey: EnvironmentKey { static let defaultValue = AidenThemePresetID.aiden }
 private struct AidenReduceMotionEnvironmentKey: EnvironmentKey { static let defaultValue = false }
 private struct AidenLowPowerModeEnvironmentKey: EnvironmentKey { static let defaultValue = false }
-private struct AidenDiffMarkerEnvironmentKey: EnvironmentKey { static let defaultValue = AidenDiffMarkerPreference.symbols }
+private struct AidenDiffMarkerEnvironmentKey: EnvironmentKey {
+    static let defaultValue = AidenDiffMarkerPreference.symbols
+}
 private struct AidenSidebarTranslucencyEnvironmentKey: EnvironmentKey { static let defaultValue = true }
 private struct AidenUIFontEnvironmentKey: EnvironmentKey { static let defaultValue = AidenUIFontID.system }
-private struct AidenUIFontSizeEnvironmentKey: EnvironmentKey { static let defaultValue = AidenSettingsTokens.defaultUIFontSize }
+private struct AidenUIFontSizeEnvironmentKey: EnvironmentKey {
+    static let defaultValue = AidenSettingsTokens.defaultUIFontSize
+}
 private struct AidenCodeTypographyEnvironmentKey: EnvironmentKey {
     static let defaultValue = AidenCodeTypography(font: .sfMono, size: 12)
 }
@@ -841,11 +939,12 @@ struct AidenAppearanceRoot<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        let effectiveScheme: ColorScheme = switch appearance.mode {
-        case .system: colorScheme
-        case .light: .light
-        case .dark: .dark
-        }
+        let effectiveScheme: ColorScheme =
+            switch appearance.mode {
+            case .system: colorScheme
+            case .light: .light
+            case .dark: .dark
+            }
         let palette = appearance.palette(
             for: effectiveScheme,
             systemHighContrast: colorSchemeContrast == .increased
@@ -859,10 +958,15 @@ struct AidenAppearanceRoot<Content: View>: View {
             .environment(\.aidenAuroraLevel, appearance.auroraLevel)
             .environment(\.aidenAuroraFollowsActivity, appearance.auroraFollowsActivity)
             .environment(\.aidenSidebarTranslucent, appearance.translucentSidebar(for: effectiveScheme))
-            .environment(\.aidenCodeTypography, AidenCodeTypography(font: appearance.codeFont(for: effectiveScheme), size: appearance.codeFontSize))
+            .environment(
+                \.aidenCodeTypography,
+                AidenCodeTypography(font: appearance.codeFont(for: effectiveScheme), size: appearance.codeFontSize)
+            )
             .environment(\.aidenUIFont, appearance.uiFont(for: effectiveScheme))
             .environment(\.aidenUIFontSize, appearance.uiFontSize)
-            .modifier(AidenUITypographyModifier(font: appearance.uiFont(for: effectiveScheme), size: appearance.uiFontSize))
+            .modifier(
+                AidenUITypographyModifier(font: appearance.uiFont(for: effectiveScheme), size: appearance.uiFontSize)
+            )
             .preferredColorScheme(appearance.mode.colorScheme)
             .tint(palette.accent)
             .background(palette.canvas.ignoresSafeArea())

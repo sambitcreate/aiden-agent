@@ -14,11 +14,17 @@ struct AidenBotWatchEditorView: View {
         NavigationStack {
             Form {
                 if !model.canWrite {
-                    Section { Text("Connect to your paired computer with Bot write access to make changes. Your draft is kept.") }
+                    Section {
+                        Text(
+                            "Connect to your paired computer with Bot write access to make changes. Your draft is kept."
+                        )
+                    }
                 }
                 if model.uncertain {
                     Section("Waiting for confirmation") {
-                        Text("The computer may have accepted this request. Your draft stays frozen until its outcome is known.")
+                        Text(
+                            "The computer may have accepted this request. Your draft stays frozen until its outcome is known."
+                        )
                         Button("Check computer") { Task { await model.load() } }
                         Button("Retry same request") { Task { await model.retryPending() } }
                             .disabled(!model.canWrite || model.isBusy)
@@ -32,11 +38,11 @@ struct AidenBotWatchEditorView: View {
                         Text(conflict.source.label).font(.footnote).foregroundStyle(palette.secondary)
                         Text("Every \(conflict.everyMinutes) minutes · \(conflict.enabled ? "Enabled" : "Paused")")
                         switch conflict.condition {
-                        case let .email(sender, subject, unread):
+                        case .email(let sender, let subject, let unread):
                             if let sender { Text("Sender contains: \(sender)") }
                             if let subject { Text("Subject contains: \(subject)") }
                             Text(unread ? "Unread messages only" : "Read and unread messages")
-                        case let .calendar(minutes, timezone):
+                        case .calendar(let minutes, let timezone):
                             Text("Next \(minutes) minutes · \(timezone)")
                         }
                         Button("Keep draft and use latest revision") { model.useLatestRevision() }
@@ -62,16 +68,21 @@ struct AidenBotWatchEditorView: View {
                 }
                 .disabled(!model.canEditDraft)
                 Section("What should the Bot do?") {
-                    TextField("For example, tell me when an important message arrives.", text: binding(\.prompt, default: ""), axis: .vertical)
-                        .lineLimit(3...10)
-                        .accessibilityIdentifier("watch.prompt")
+                    TextField(
+                        "For example, tell me when an important message arrives.", text: binding(\.prompt, default: ""),
+                        axis: .vertical
+                    )
+                    .lineLimit(3...10)
+                    .accessibilityIdentifier("watch.prompt")
                 }
                 .disabled(!model.canEditDraft)
                 Section {
                     Button("Test check", systemImage: "checkmark.circle") { Task { await model.testDraft() } }
                         .disabled(!model.canTestDraft)
                 } footer: {
-                    Text("A test reads a bounded preview. It doesn’t run the Bot or change the saved baseline. To test edited conditions, discover and choose a source first.")
+                    Text(
+                        "A test reads a bounded preview. It doesn’t run the Bot or change the saved baseline. To test edited conditions, discover and choose a source first."
+                    )
                 }
                 if let result = model.testResult { AidenBotWatchTestSection(result: result) }
                 if let watch = model.baseline {
@@ -100,22 +111,38 @@ struct AidenBotWatchEditorView: View {
                 Button("Delete watch", role: .destructive) {
                     if let watch = model.baseline { Task { await model.remove(watch) } }
                 }
-            } message: { Text("Future checks stop. Work already admitted on your computer may still finish.") }
+            } message: {
+                Text("Future checks stop. Work already admitted on your computer may still finish.")
+            }
             .confirmationDialog("Run this watch now?", isPresented: $confirmingRun, titleVisibility: .visible) {
                 Button("Run now") { if let watch = model.baseline { Task { await model.run(watch) } } }
-            } message: { Text("Runs the saved watch under the Bot’s current access and limits. Unsaved draft changes are not used.") }
-            .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("Discard draft", role: .destructive) { model.discardDraft(); dismiss() }
+            } message: {
+                Text(
+                    "Runs the saved watch under the Bot’s current access and limits. Unsaved draft changes are not used."
+                )
             }
-            .alert("Watches", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                Button("Discard draft", role: .destructive) {
+                    model.discardDraft()
+                    dismiss()
+                }
+            }
+            .alert(
+                "Watches", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })
+            ) {
                 Button("OK", role: .cancel) { model.message = nil }
-            } message: { Text(model.message ?? "") }
+            } message: {
+                Text(model.message ?? "")
+            }
         }
     }
 
     private var sourceSection: some View {
         Section("Source") {
-            Picker("Watch", selection: Binding(get: { model.draft?.templateID ?? .mailMessages }, set: model.selectTemplate)) {
+            Picker(
+                "Watch",
+                selection: Binding(get: { model.draft?.templateID ?? .mailMessages }, set: model.selectTemplate)
+            ) {
                 ForEach(model.list?.templates ?? []) { template in Text(template.title).tag(template.id) }
             }
             .disabled(!model.canEditDraft)
@@ -166,7 +193,9 @@ struct AidenBotWatchEditorView: View {
             .disabled(!model.canEditDraft)
         } else {
             Section("Upcoming window") {
-                Stepper("Next \(model.draft?.lookAheadMinutes ?? 60) minutes", value: binding(\.lookAheadMinutes, default: 60), in: 15...1440, step: 15)
+                Stepper(
+                    "Next \(model.draft?.lookAheadMinutes ?? 60) minutes",
+                    value: binding(\.lookAheadMinutes, default: 60), in: 15...1440, step: 15)
                 Picker("Time zone", selection: binding(\.timezone, default: TimeZone.current.identifier)) {
                     ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { Text($0).tag($0) }
                 }

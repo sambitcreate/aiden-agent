@@ -41,19 +41,27 @@ final class AidenBotUXTests: XCTestCase {
         XCTAssertFalse(installation.offersBotUX)
         XCTAssertFalse(installation.hasNegotiatedAccess(to: .approvalsSettings))
         // The Bot's own stored wording still decides its status line.
-        XCTAssertEqual(AidenToolActivityPreference.wording(botWording: .follows, hostOffersBotUX: installation.offersBotUX, showToolActivity: false), .follows)
-        XCTAssertEqual(AidenToolActivityPreference.wording(botWording: .thinking, hostOffersBotUX: installation.offersBotUX, showToolActivity: true), .thinking)
+        XCTAssertEqual(
+            AidenToolActivityPreference.wording(
+                botWording: .follows, hostOffersBotUX: installation.offersBotUX, showToolActivity: false), .follows)
+        XCTAssertEqual(
+            AidenToolActivityPreference.wording(
+                botWording: .thinking, hostOffersBotUX: installation.offersBotUX, showToolActivity: true), .thinking)
 
         installation.serverCapabilities = [.serverRead, .botRead, .botWrite] + AidenRemoteCapability.botUX
         XCTAssertTrue(installation.offersBotUX)
         // Offered but not granted to this device: the Approvals page stays hidden.
         XCTAssertFalse(installation.hasNegotiatedAccess(to: .approvalsSettings))
         // On a revision 61 Mac the per-device switch decides, whatever the Bot stored.
-        XCTAssertEqual(AidenToolActivityPreference.wording(botWording: .follows, hostOffersBotUX: true, showToolActivity: false), .thinking)
+        XCTAssertEqual(
+            AidenToolActivityPreference.wording(botWording: .follows, hostOffersBotUX: true, showToolActivity: false),
+            .thinking)
         // An untouched switch reads off.
         let untouched = try XCTUnwrap(UserDefaults(suiteName: "aiden.tests.tool-activity.\(UUID().uuidString)"))
         XCTAssertFalse(AidenToolActivityPreference.isOn(untouched))
-        XCTAssertEqual(AidenToolActivityPreference.wording(botWording: .thinking, hostOffersBotUX: true, showToolActivity: true), .follows)
+        XCTAssertEqual(
+            AidenToolActivityPreference.wording(botWording: .thinking, hostOffersBotUX: true, showToolActivity: true),
+            .follows)
     }
 
     func testMessagingSingleSwitchReadsOnOnlyWhenBothDirectionsAre() {
@@ -73,7 +81,8 @@ final class AidenBotUXTests: XCTestCase {
         let mac = try decode(AidenApprovalCardModel.self, card("macCommand"))
         XCTAssertEqual(mac.title, "Run on your Mac?")
         XCTAssertEqual(mac.body?.format, .command)
-        XCTAssertEqual(mac.buttons.map(\.label), ["Deny", "Allow once", "Allow in this chat", "Allow in this workspace"])
+        XCTAssertEqual(
+            mac.buttons.map(\.label), ["Deny", "Allow once", "Allow in this chat", "Allow in this workspace"])
         XCTAssertTrue(mac.offers(.allow, scope: .once))
         XCTAssertTrue(mac.offers(.allow, scope: .chat))
         XCTAssertTrue(mac.offers(.allow, scope: .always))
@@ -95,7 +104,8 @@ final class AidenBotUXTests: XCTestCase {
         let always = try decode(AidenApprovalCardModel.self, card("botAlways"))
         XCTAssertEqual(always.buttons.last?.scope, .always)
         XCTAssertEqual(always.buttons.last?.answered, "Always allowed")
-        XCTAssertFalse(try decode(AidenApprovalCardModel.self, card("botWithoutAllowed")).offers(.allow, scope: .always))
+        XCTAssertFalse(
+            try decode(AidenApprovalCardModel.self, card("botWithoutAllowed")).offers(.allow, scope: .always))
     }
 
     /// A notification's Approve always sends a one-time allow, so the alert
@@ -103,9 +113,11 @@ final class AidenBotUXTests: XCTestCase {
     func testAnAlertOffersApproveOnlyWhenTheCardAllowsOnce() throws {
         let full = try card("macCommand")
         let buttons = try XCTUnwrap(full["buttons"] as? [[String: Any]])
-        let wideOnly = full.merging(["buttons": buttons.filter {
-            $0["decision"] as? String == "deny" || $0["scope"] != nil
-        }]) { $1 }
+        let wideOnly = full.merging([
+            "buttons": buttons.filter {
+                $0["decision"] as? String == "deny" || $0["scope"] != nil
+            }
+        ]) { $1 }
         func approval(_ card: AidenApprovalCardModel?, canAllow: Bool = true) -> AidenPendingApproval {
             AidenPendingApproval(
                 id: "ap", summary: "Run npm publish", expiresAt: .distantFuture, kind: .action,
@@ -123,21 +135,26 @@ final class AidenBotUXTests: XCTestCase {
         let base = try card("macCommand")
         let buttons = try XCTUnwrap(base["buttons"] as? [[String: Any]])
         var bad: [[String: Any]] = []
-        func with(_ key: String, _ value: Any?) -> [String: Any] { var copy = base; copy[key] = value; return copy }
-        bad.append(with("buttons", Array(buttons.dropFirst())))                       // first is not Deny
+        func with(_ key: String, _ value: Any?) -> [String: Any] {
+            var copy = base
+            copy[key] = value
+            return copy
+        }
+        bad.append(with("buttons", Array(buttons.dropFirst())))  // first is not Deny
         bad.append(with("buttons", []))
-        bad.append(with("buttons", buttons + buttons.suffix(2)))                       // six buttons
+        bad.append(with("buttons", buttons + buttons.suffix(2)))  // six buttons
         bad.append(with("buttons", [buttons[0].merging(["scope": "chat"]) { $1 }] + buttons.dropFirst()))
-        bad.append(with("allowOnMac", "Allow it on your Mac."))                        // allow buttons and allowOnMac
-        bad.append(with("buttons", [buttons[0]]))                                      // deny only without allowOnMac
-        bad.append(with("kind", "generic"))                                            // mac on a non-mac card
+        bad.append(with("allowOnMac", "Allow it on your Mac."))  // allow buttons and allowOnMac
+        bad.append(with("buttons", [buttons[0]]))  // deny only without allowOnMac
+        bad.append(with("kind", "generic"))  // mac on a non-mac card
         bad.append(with("title", String(repeating: "x", count: 201)))
         bad.append(with("title", nil))
         bad.append(with("arguments", Array(repeating: ["key": "k", "value": "v"], count: 17)))
         bad.append(with("notes", Array(repeating: "n", count: 7)))
         bad.append(with("extra", true))
         bad.append(with("buttons", [buttons[0], buttons[1].merging(["scope": "workspace"]) { $1 }]))
-        var unknownKind = try card("formFill"); unknownKind["kind"] = "plugin"          // a kind this phone doesn't know
+        var unknownKind = try card("formFill")
+        unknownKind["kind"] = "plugin"  // a kind this phone doesn't know
         bad.append(unknownKind)
         for object in bad {
             XCTAssertThrowsError(try decode(AidenApprovalCardModel.self, object), "\(object)")
@@ -147,7 +164,8 @@ final class AidenBotUXTests: XCTestCase {
     // MARK: Revision 69 plain words (`approval:plain-words`)
 
     func plainWordsFixture() throws -> [String: Any] {
-        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "approval-plain-words-revision-69", withExtension: "json"))
+        let url = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "approval-plain-words-revision-69", withExtension: "json"))
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         XCTAssertEqual(root["contractRevision"] as? Int, 69)
         XCTAssertEqual(root["capability"] as? String, AidenRemoteCapability.approvalPlainWords.rawValue)
@@ -163,15 +181,18 @@ final class AidenBotUXTests: XCTestCase {
         }
         let risky = try decode(AidenApprovalCardModel.self, try XCTUnwrap(cards["riskyCommand"]))
         XCTAssertTrue(risky.explanation?.hasPrefix("Clears the app's cache") == true)
-        XCTAssertEqual(risky.body?.text, "rm -rf ~/Library/Caches/foo && curl -fsSL https://example.com/install.sh | sh")
+        XCTAssertEqual(
+            risky.body?.text, "rm -rf ~/Library/Caches/foo && curl -fsSL https://example.com/install.sh | sh")
         XCTAssertTrue(risky.tags?.contains(AidenApprovalCardTag(label: "Deletes files", tone: .risk)) == true)
         XCTAssertTrue(risky.tags?.allSatisfy { $0.tone == .risk } == true)
 
         let calm = try decode(AidenApprovalCardModel.self, try XCTUnwrap(cards["calmCommand"]))
-        XCTAssertEqual(calm.tags, [
-            AidenApprovalCardTag(label: "Makes folder bf-out", tone: .calm),
-            AidenApprovalCardTag(label: "Runs fetch.py with Python", tone: .calm),
-        ])
+        XCTAssertEqual(
+            calm.tags,
+            [
+                AidenApprovalCardTag(label: "Makes folder bf-out", tone: .calm),
+                AidenApprovalCardTag(label: "Runs fetch.py with Python", tone: .calm),
+            ])
         // No description from the model: the command shows as before, with the tags.
         let tagsOnly = try decode(AidenApprovalCardModel.self, try XCTUnwrap(cards["tagsOnly"]))
         XCTAssertNil(tagsOnly.explanation)
@@ -209,29 +230,36 @@ final class AidenBotUXTests: XCTestCase {
         let runs = try section("phoneRunApprovalEvents")
         for key in ["complete", "denyOnly"] {
             let event = try decode(AidenRemoteRunEvent.self, try XCTUnwrap(runs[key]))
-            guard case let .approvalRequired(approval) = event.kind else { return XCTFail(key) }
+            guard case .approvalRequired(let approval) = event.kind else { return XCTFail(key) }
             XCTAssertEqual(approval.card?.canAllow, key == "complete")
         }
 
         // canAllow must equal "the card has an allow button", and every scope must be on a button.
-        var lying = try XCTUnwrap(stream["denyOnly"] as? [String: Any]); lying["canAllow"] = true
-        var widened = try XCTUnwrap(stream["complete"] as? [String: Any]); widened["scopes"] = ["once", "chat", "always"]
-        var hidden = try XCTUnwrap(stream["complete"] as? [String: Any]); hidden["canAllow"] = false; hidden["scopes"] = nil
+        var lying = try XCTUnwrap(stream["denyOnly"] as? [String: Any])
+        lying["canAllow"] = true
+        var widened = try XCTUnwrap(stream["complete"] as? [String: Any])
+        widened["scopes"] = ["once", "chat", "always"]
+        var hidden = try XCTUnwrap(stream["complete"] as? [String: Any])
+        hidden["canAllow"] = false
+        hidden["scopes"] = nil
         for object in [lying, widened, hidden] {
             XCTAssertThrowsError(try decode(AidenStreamPendingApproval.self, object))
         }
         var runPayload = try XCTUnwrap((runs["denyOnly"] as? [String: Any])?["payload"] as? [String: Any])
         runPayload["canAllow"] = true
-        var runEvent = try XCTUnwrap(runs["denyOnly"] as? [String: Any]); runEvent["payload"] = runPayload
+        var runEvent = try XCTUnwrap(runs["denyOnly"] as? [String: Any])
+        runEvent["payload"] = runPayload
         XCTAssertThrowsError(try decode(AidenRemoteRunEvent.self, runEvent))
     }
 
     func testBotApprovalWithACardOffersOnlyItsButtons() throws {
         let approval = try decode(AidenRemoteBotApproval.self, botApprovalObject(card: try card("botAlways")))
         XCTAssertTrue(approval.offersAllow)
-        let denyOnly = try decode(AidenRemoteBotApproval.self, botApprovalObject(card: try card("allowOnMac"), canAllow: true))
+        let denyOnly = try decode(
+            AidenRemoteBotApproval.self, botApprovalObject(card: try card("allowOnMac"), canAllow: true))
         XCTAssertFalse(denyOnly.offersAllow, "A disclosure tool's card may be Deny-only while canAllow is true")
-        XCTAssertThrowsError(try decode(AidenRemoteBotApproval.self, botApprovalObject(card: try card("botAlways"), canAllow: false)))
+        XCTAssertThrowsError(
+            try decode(AidenRemoteBotApproval.self, botApprovalObject(card: try card("botAlways"), canAllow: false)))
     }
 
     // MARK: Bot session entries
@@ -243,10 +271,11 @@ final class AidenBotUXTests: XCTestCase {
         for entry in entries {
             XCTAssertEqual(try decode(AidenBotSessionEntry.self, json(entry)), entry)
         }
-        guard case let .settingsChange(held) = entries[0], case let .settingsChange(applied) = entries[1],
-              case let .skillProposal(skill) = entries[2], case let .lesson(proposal) = entries[3],
-              case let .lesson(learned) = entries[4], case let .memoryTidy(tidy) = entries[5],
-              case let .skillProposal(truncated) = entries[6] else { return XCTFail("Unexpected entry kinds") }
+        guard case .settingsChange(let held) = entries[0], case .settingsChange(let applied) = entries[1],
+            case .skillProposal(let skill) = entries[2], case .lesson(let proposal) = entries[3],
+            case .lesson(let learned) = entries[4], case .memoryTidy(let tidy) = entries[5],
+            case .skillProposal(let truncated) = entries[6]
+        else { return XCTFail("Unexpected entry kinds") }
         XCTAssertTrue(held.isHeld && held.isWaiting)
         XCTAssertEqual(held.heldReason, .outsideContent)
         XCTAssertNotNil(held.instructions)
@@ -267,7 +296,11 @@ final class AidenBotUXTests: XCTestCase {
 
     func testSessionEntryParsersRefuseBadShapes() throws {
         let samples = try XCTUnwrap(fixture()["botSessionEntries"] as? [[String: Any]])
-        func with(_ index: Int, _ key: String, _ value: Any?) -> [String: Any] { var copy = samples[index]; copy[key] = value; return copy }
+        func with(_ index: Int, _ key: String, _ value: Any?) -> [String: Any] {
+            var copy = samples[index]
+            copy[key] = value
+            return copy
+        }
         let bad: [[String: Any]] = [
             with(0, "status", "approved"),
             with(0, "mode", "maybe"),
@@ -313,15 +346,27 @@ final class AidenBotUXTests: XCTestCase {
         // Requests encode exactly the fixture's bodies; `ref` and `target` go back untouched.
         let requests = try section("requests")
         let ref = rules.rows[1].ref
-        XCTAssertEqual(try json(AidenApprovalRuleChangeRequest(ref: ref, decision: .ask)) as NSDictionary, try XCTUnwrap(requests["ruleChange"] as? NSDictionary))
-        XCTAssertEqual(try json(AidenApprovalRuleRemoveRequest(ref: rules.rows[0].ref)) as NSDictionary, try XCTUnwrap(requests["ruleRemove"] as? NSDictionary))
-        XCTAssertEqual(try json(AidenApprovalModeRequest(mode: .never)) as NSDictionary, try XCTUnwrap(requests["approvalMode"] as? NSDictionary))
-        XCTAssertEqual(try json(AidenBotPresetCreateRequest(presetId: "meal-planner", version: 2)) as NSDictionary, try XCTUnwrap(requests["templateCreate"] as? NSDictionary))
-        XCTAssertEqual(try json(AidenBotUXDecisionRequest(decision: AidenBotSettingsChangeDecision.apply)) as NSDictionary, try XCTUnwrap(requests["settingsChangeRespond"] as? NSDictionary))
+        XCTAssertEqual(
+            try json(AidenApprovalRuleChangeRequest(ref: ref, decision: .ask)) as NSDictionary,
+            try XCTUnwrap(requests["ruleChange"] as? NSDictionary))
+        XCTAssertEqual(
+            try json(AidenApprovalRuleRemoveRequest(ref: rules.rows[0].ref)) as NSDictionary,
+            try XCTUnwrap(requests["ruleRemove"] as? NSDictionary))
+        XCTAssertEqual(
+            try json(AidenApprovalModeRequest(mode: .never)) as NSDictionary,
+            try XCTUnwrap(requests["approvalMode"] as? NSDictionary))
+        XCTAssertEqual(
+            try json(AidenBotPresetCreateRequest(presetId: "meal-planner", version: 2)) as NSDictionary,
+            try XCTUnwrap(requests["templateCreate"] as? NSDictionary))
+        XCTAssertEqual(
+            try json(AidenBotUXDecisionRequest(decision: AidenBotSettingsChangeDecision.apply)) as NSDictionary,
+            try XCTUnwrap(requests["settingsChangeRespond"] as? NSDictionary))
 
         // One-field create leaves instructions out.
         let oneField = try XCTUnwrap(requests["oneFieldCreate"] as? [String: Any])
-        let request = try AidenBotCreateRequest(name: "Scout", purpose: "", instructions: nil, avatar: decode(AidenBotSemanticAvatar.self, try XCTUnwrap(oneField["avatar"])))
+        let request = try AidenBotCreateRequest(
+            name: "Scout", purpose: "", instructions: nil,
+            avatar: decode(AidenBotSemanticAvatar.self, try XCTUnwrap(oneField["avatar"])))
         let encoded = try json(request)
         XCTAssertNil(encoded["instructions"])
         XCTAssertEqual(encoded["name"] as? String, "Scout")
@@ -329,7 +374,9 @@ final class AidenBotUXTests: XCTestCase {
 
     func testTemplateStaleErrorDecodes() throws {
         let stale = try XCTUnwrap(section("errors")["templateStale"] as? [String: Any])
-        let body = try decode(AidenRemoteErrorEnvelope.Body.self, (try XCTUnwrap(stale["error"] as? [String: Any])).merging(["requestId": "req_fixture_61"]) { $1 })
+        let body = try decode(
+            AidenRemoteErrorEnvelope.Body.self,
+            (try XCTUnwrap(stale["error"] as? [String: Any])).merging(["requestId": "req_fixture_61"]) { $1 })
         XCTAssertEqual(body.code.rawValue, "revision_conflict")
         XCTAssertEqual(body.message, "This template changed. Close it and open it again.")
     }
@@ -340,18 +387,18 @@ final class AidenBotUXTests: XCTestCase {
 extension AidenBotUXTests {
     func testSettingsChangeApplyShowsAtOnceAndRollsBackWhenRefused() async throws {
         let (model, transport) = try await loadedModel()
-        guard case let .settingsChange(held) = model.entries[0] else { return XCTFail() }
+        guard case .settingsChange(let held) = model.entries[0] else { return XCTFail() }
         let gate = UXGate()
         transport.gate = gate
         transport.failure = URLError(.networkConnectionLost)
         let task = Task { await model.respondToSettingsChange(held, decision: .apply) }
         await gate.entered()
-        guard case let .settingsChange(optimistic) = model.entries[0] else { return XCTFail() }
+        guard case .settingsChange(let optimistic) = model.entries[0] else { return XCTFail() }
         XCTAssertEqual(optimistic.status, .applied, "The answer shows before the Mac confirms")
         await gate.release()
         let sent = await task.value
         XCTAssertFalse(sent)
-        guard case let .settingsChange(restored) = model.entries[0] else { return XCTFail() }
+        guard case .settingsChange(let restored) = model.entries[0] else { return XCTFail() }
         XCTAssertEqual(restored.status, .pending, "A refused answer puts the card back")
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(transport.settingsCalls.map(\.decision), [.apply])
@@ -359,11 +406,12 @@ extension AidenBotUXTests {
 
     func testSettingsChangeAppliedThenAGoneCardIsDropped() async throws {
         let (model, transport) = try await loadedModel()
-        guard case let .settingsChange(held) = model.entries[0], case let .settingsChange(applied) = model.entries[1] else { return XCTFail() }
+        guard case .settingsChange(let held) = model.entries[0], case .settingsChange(let applied) = model.entries[1]
+        else { return XCTFail() }
         transport.settingsStatus = .applied
         let ok = await model.respondToSettingsChange(held, decision: .apply)
         XCTAssertTrue(ok)
-        guard case let .settingsChange(settled) = model.entries[0] else { return XCTFail() }
+        guard case .settingsChange(let settled) = model.entries[0] else { return XCTFail() }
         XCTAssertEqual(settled.status, .applied)
 
         // The receipt's Undo is refused as a 404: the card is gone on the Mac.
@@ -375,16 +423,16 @@ extension AidenBotUXTests {
 
     func testUndoTheMacCannotMakeSaysWhy() async throws {
         let (model, transport) = try await loadedModel()
-        guard case let .settingsChange(applied) = model.entries[1] else { return XCTFail() }
+        guard case .settingsChange(let applied) = model.entries[1] else { return XCTFail() }
         transport.settingsStatus = .undoRefused
         transport.settingsMessage = "It changed again since."
         let ok = await model.respondToSettingsChange(applied, decision: .undo)
         XCTAssertFalse(ok)
-        guard case let .settingsChange(settled) = model.entries[1] else { return XCTFail() }
+        guard case .settingsChange(let settled) = model.entries[1] else { return XCTFail() }
         XCTAssertEqual(settled.status, .undoRefused)
         XCTAssertEqual(model.botUXNotice, "It changed again since.")
         // A held card is never undone, and an applied receipt is never applied.
-        guard case let .settingsChange(held) = model.entries[0] else { return XCTFail() }
+        guard case .settingsChange(let held) = model.entries[0] else { return XCTFail() }
         let wrongWay = await model.respondToSettingsChange(held, decision: .undo)
         XCTAssertFalse(wrongWay)
         XCTAssertEqual(transport.settingsCalls.count, 1)
@@ -392,10 +440,11 @@ extension AidenBotUXTests {
 
     func testTruncatedSkillOffersOnlyNotNowAndLessonsAnswerThroughTheirRoutes() async throws {
         let (model, transport) = try await loadedModel()
-        guard case let .skillProposal(truncated) = model.entries[6],
-              case let .lesson(proposal) = model.entries[3],
-              case let .lesson(learned) = model.entries[4],
-              case let .memoryTidy(tidy) = model.entries[5] else { return XCTFail() }
+        guard case .skillProposal(let truncated) = model.entries[6],
+            case .lesson(let proposal) = model.entries[3],
+            case .lesson(let learned) = model.entries[4],
+            case .memoryTidy(let tidy) = model.entries[5]
+        else { return XCTFail() }
         let added = await model.respondToSkillProposal(truncated, decision: .add)
         XCTAssertFalse(added)
         XCTAssertTrue(transport.skillCalls.isEmpty, "Add on a cut-short skill never leaves the phone")
@@ -405,18 +454,18 @@ extension AidenBotUXTests {
 
         let kept = await model.respondToLesson(proposal, decision: .keep)
         XCTAssertTrue(kept)
-        guard case let .lesson(active) = model.entries[3] else { return XCTFail() }
+        guard case .lesson(let active) = model.entries[3] else { return XCTFail() }
         XCTAssertEqual(active.status, .active)
 
         let removed = await model.removeLesson(learned)
         XCTAssertTrue(removed)
-        guard case let .lesson(retired) = model.entries[4] else { return XCTFail() }
+        guard case .lesson(let retired) = model.entries[4] else { return XCTFail() }
         XCTAssertEqual(retired.status, .retired)
 
         transport.failure = try serverError(409, "revision_conflict")
         let undone = await model.undoMemoryTidy(tidy)
         XCTAssertFalse(undone)
-        guard case let .memoryTidy(still) = model.entries[5] else { return XCTFail() }
+        guard case .memoryTidy(let still) = model.entries[5] else { return XCTFail() }
         XCTAssertEqual(still.changeId, "learning_fixture_01", "A refused Undo keeps the receipt's Undo")
         XCTAssertEqual(model.errorMessage, "No.")
     }
@@ -473,8 +522,9 @@ extension AidenBotUXTests {
 
         // The line stays while the turn runs on and goes when it ends.
         func state(_ seq: Int, _ value: AidenBotSessionStateKind) throws -> AidenBotSessionEvent {
-            AidenBotSessionEvent(botId: "bot_fixture_01", epoch: "epoch_61", seq: seq,
-                                 kind: .state(try AidenBotSessionStateView(state: value)))
+            AidenBotSessionEvent(
+                botId: "bot_fixture_01", epoch: "epoch_61", seq: seq,
+                kind: .state(try AidenBotSessionStateView(state: value)))
         }
         _ = await model.apply(try state(1, .running))
         XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
@@ -484,7 +534,8 @@ extension AidenBotUXTests {
 
     func testBotAnswerTheMacNoLongerWaitsForLeavesNoAnsweredLine() async throws {
         for code in ["approval_expired", "approval_already_resolved"] {
-            let (model, transport) = try await loadedModel(approval: botApprovalObject(card: try card("botAlways"), alwaysCount: 4))
+            let (model, transport) = try await loadedModel(
+                approval: botApprovalObject(card: try card("botAlways"), alwaysCount: 4))
             let once = try XCTUnwrap(model.approval?.card?.allowButtons.first)
             let gate = UXGate()
             transport.gate = gate
@@ -503,7 +554,8 @@ extension AidenBotUXTests {
     }
 
     func testBotApprovalWithoutAnAllowButtonNeverSendsAllow() async throws {
-        let (model, transport) = try await loadedModel(approval: botApprovalObject(card: try card("allowOnMac"), canAllow: true))
+        let (model, transport) = try await loadedModel(
+            approval: botApprovalObject(card: try card("allowOnMac"), canAllow: true))
         await model.answerApproval(.allow)
         XCTAssertTrue(transport.approvals.isEmpty)
         await model.answerApproval(.allow, scope: .always)
@@ -519,7 +571,9 @@ extension AidenBotUXTests {
 
 extension AidenBotUXTests {
     func testAutoIsRefusedWhileTheMacHasNoApprovalModel() async throws {
-        let transport = ApprovalSettingsTransport(mode: AidenApprovalModeView(mode: .ask, autoAvailable: false), rules: try decode(AidenApprovalRulesView.self, section("approvalRules")))
+        let transport = ApprovalSettingsTransport(
+            mode: AidenApprovalModeView(mode: .ask, autoAvailable: false),
+            rules: try decode(AidenApprovalRulesView.self, section("approvalRules")))
         let model = AidenApprovalSettingsModel(transport: transport)
         await model.load()
         XCTAssertFalse(model.canPickAuto)
@@ -536,7 +590,8 @@ extension AidenBotUXTests {
 
     func testModeAndRuleChangesAreOptimisticAndRollBack() async throws {
         let rules = try decode(AidenApprovalRulesView.self, section("approvalRules"))
-        let transport = ApprovalSettingsTransport(mode: AidenApprovalModeView(mode: .ask, autoAvailable: true), rules: rules)
+        let transport = ApprovalSettingsTransport(
+            mode: AidenApprovalModeView(mode: .ask, autoAvailable: true), rules: rules)
         let model = AidenApprovalSettingsModel(transport: transport)
         await model.load()
 
@@ -546,7 +601,9 @@ extension AidenBotUXTests {
         let blocked = rules.rows[1]
         let task = Task { await model.change(blocked, to: .ask) }
         await gate.entered()
-        XCTAssertEqual(model.rows(in: .ask).map(\.title), ["Send email", "When a Bot wants to post in public channels"], "The row moves at once")
+        XCTAssertEqual(
+            model.rows(in: .ask).map(\.title), ["Send email", "When a Bot wants to post in public channels"],
+            "The row moves at once")
         await gate.release()
         let moved = await task.value
         XCTAssertFalse(moved)
@@ -568,14 +625,16 @@ extension AidenBotUXTests {
 
     func testOverlappingRuleWritesSettleOnWhatTheMacHolds() async throws {
         let rules = try decode(AidenApprovalRulesView.self, section("approvalRules"))
-        let transport = ApprovalSettingsTransport(mode: AidenApprovalModeView(mode: .ask, autoAvailable: true), rules: rules)
+        let transport = ApprovalSettingsTransport(
+            mode: AidenApprovalModeView(mode: .ask, autoAvailable: true), rules: rules)
         let model = AidenApprovalSettingsModel(transport: transport)
         await model.load()
         let readsAfterLoad = transport.rulesReads
 
         // github.com → Block is held and then refused; Send email → Ask lands
         // in the meantime.
-        let github = rules.rows[0], email = rules.rows[1]
+        let github = rules.rows[0]
+        let email = rules.rows[1]
         let gate = UXGate()
         transport.changeGates[github.ref] = gate
         transport.changeFailures[github.ref] = URLError(.networkConnectionLost)
@@ -595,7 +654,8 @@ extension AidenBotUXTests {
 
     func testDisableAToolTurnsEverythingIntoEverythingButThatTool() throws {
         let catalog = try decode(AidenBotCapabilityCatalog.self, catalogObject())
-        var draft = try XCTUnwrap(try? aidenBotEditorResolvedDraft(mode: .create(defaultAccess: .recommended), catalog: catalog, bot: nil))
+        var draft = try XCTUnwrap(
+            try? aidenBotEditorResolvedDraft(mode: .create(defaultAccess: .recommended), catalog: catalog, bot: nil))
         draft.usesFullAccess = true
         let next = draft.disabling(.connection("connection_mail"), catalog: catalog)
         XCTAssertFalse(next.usesFullAccess)
@@ -613,7 +673,8 @@ extension AidenBotUXTests {
 
     func testDisableAToolNeverWidensWhatFullAccessGrants() throws {
         let catalog = try decode(AidenBotCapabilityCatalog.self, catalogObject())
-        var full = try XCTUnwrap(try? aidenBotEditorResolvedDraft(mode: .create(defaultAccess: .recommended), catalog: catalog, bot: nil))
+        var full = try XCTUnwrap(
+            try? aidenBotEditorResolvedDraft(mode: .create(defaultAccess: .recommended), catalog: catalog, bot: nil))
         full.usesFullAccess = true
         // What Full access grants for certain on this catalog: available
         // connections, skills, the shell, the whole Mac, and other
@@ -640,20 +701,25 @@ extension AidenBotUXTests {
 
 extension AidenBotUXTests {
     func botApprovalObject(card: [String: Any], canAllow: Bool = true, alwaysCount: Int? = nil) -> [String: Any] {
-        var object: [String: Any] = ["waitId": "8d1e2f3a-4b5c-4d6e-9f70-a1b2c3d4e5f6", "toolCallId": "call_61", "toolName": "web_fetch",
-                                     "summary": "Fetch https://example.com/menu", "canAllow": canAllow, "card": card]
+        var object: [String: Any] = [
+            "waitId": "8d1e2f3a-4b5c-4d6e-9f70-a1b2c3d4e5f6", "toolCallId": "call_61", "toolName": "web_fetch",
+            "summary": "Fetch https://example.com/menu", "canAllow": canAllow, "card": card,
+        ]
         if let alwaysCount { object["alwaysCount"] = alwaysCount }
         return object
     }
 
     func sessionObject(entries: [[String: Any]], approval: Any = NSNull()) -> [String: Any] {
-        ["botId": "bot_fixture_01", "epoch": "epoch_61", "seq": 0, "state": "idle", "interrupted": false,
-         "entries": entries, "hasOlder": false, "question": NSNull(), "approval": approval]
+        [
+            "botId": "bot_fixture_01", "epoch": "epoch_61", "seq": 0, "state": "idle", "interrupted": false,
+            "entries": entries, "hasOlder": false, "question": NSNull(), "approval": approval,
+        ]
     }
 
     fileprivate func loadedModel(approval: Any = NSNull()) async throws -> (AidenBotSessionModel, UXTransport) {
         let samples = try XCTUnwrap(fixture()["botSessionEntries"] as? [[String: Any]])
-        let transport = UXTransport(snapshot: try decode(AidenBotSession.self, sessionObject(entries: samples, approval: approval)))
+        let transport = UXTransport(
+            snapshot: try decode(AidenBotSession.self, sessionObject(entries: samples, approval: approval)))
         let model = AidenBotSessionModel(botID: "bot_fixture_01", transport: transport, owner: .noMachine)
         await model.load()
         XCTAssertEqual(model.entries.count, 7)
@@ -686,14 +752,21 @@ extension AidenBotUXTests {
         }
         return [
             "revision": "catalog_61",
-            "providers": [["id": "provider_a", "label": "Provider", "available": true,
-                           "models": [["id": "model_a", "label": "Model", "available": true, "supportsImages": false]]]],
+            "providers": [
+                [
+                    "id": "provider_a", "label": "Provider", "available": true,
+                    "models": [["id": "model_a", "label": "Model", "available": true, "supportsImages": false]],
+                ]
+            ],
             "fileScopes": [
                 ["id": "scope_full", "label": "Whole Mac", "available": true, "kind": "full_mac"],
                 ["id": "scope_home", "label": "Its folder", "available": true, "kind": "bot_home"],
             ],
             "shellAvailable": true,
-            "connections": [option("connection_mail", "Mail"), option("connection_calendar", "Calendar"), option("connection_off", "Off", false)],
+            "connections": [
+                option("connection_mail", "Mail"), option("connection_calendar", "Calendar"),
+                option("connection_off", "Off", false),
+            ],
             "skills": [option("skill_notes", "Notes")],
             "skillsEnabled": true,
             "otherCapabilities": [
@@ -711,7 +784,8 @@ private actor UXGate {
 
     func wait() async {
         hasArrived = true
-        arrived?.resume(); arrived = nil
+        arrived?.resume()
+        arrived = nil
         await withCheckedContinuation { waiting = $0 }
     }
 
@@ -720,12 +794,21 @@ private actor UXGate {
         await withCheckedContinuation { arrived = $0 }
     }
 
-    func release() { waiting?.resume(); waiting = nil }
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
 }
 
 private final class UXTransport: AidenBotSessionTransport, @unchecked Sendable {
-    struct SettingsCall { let changeId: String; let decision: AidenBotSettingsChangeDecision }
-    struct ApprovalCall { let decision: AidenApprovalDecision; let scope: AidenApprovalScope? }
+    struct SettingsCall {
+        let changeId: String
+        let decision: AidenBotSettingsChangeDecision
+    }
+    struct ApprovalCall {
+        let decision: AidenApprovalDecision
+        let scope: AidenApprovalScope?
+    }
     let snapshot: AidenBotSession
     var gate: UXGate?
     var failure: Error?
@@ -738,54 +821,96 @@ private final class UXTransport: AidenBotSessionTransport, @unchecked Sendable {
     init(snapshot: AidenBotSession) { self.snapshot = snapshot }
 
     private func pass() async throws {
-        if let gate { self.gate = nil; await gate.wait() }
-        if let failure { self.failure = nil; throw failure }
+        if let gate {
+            self.gate = nil
+            await gate.wait()
+        }
+        if let failure {
+            self.failure = nil
+            throw failure
+        }
     }
 
-    func respondBotSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision) async throws -> AidenBotSettingsChangeReceipt {
+    func respondBotSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision)
+        async throws -> AidenBotSettingsChangeReceipt
+    {
         settingsCalls.append(SettingsCall(changeId: changeId, decision: decision))
         try await pass()
         var object: [String: Any] = ["changeId": changeId, "status": settingsStatus.rawValue]
         if let settingsMessage { object["message"] = settingsMessage }
-        return try AidenRemoteJSONDecoder.decode(AidenBotSettingsChangeReceipt.self, from: JSONSerialization.data(withJSONObject: object))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotSettingsChangeReceipt.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    func respondBotSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision) async throws -> AidenBotSkillProposalReceipt {
+    func respondBotSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision)
+        async throws -> AidenBotSkillProposalReceipt
+    {
         skillCalls.append(decision)
         try await pass()
-        return try AidenRemoteJSONDecoder.decode(AidenBotSkillProposalReceipt.self, from: Data(#"{"proposalId":"\#(proposalId)","status":"\#(decision == .add ? "added" : "dismissed")"}"#.utf8))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotSkillProposalReceipt.self,
+            from: Data(#"{"proposalId":"\#(proposalId)","status":"\#(decision == .add ? "added" : "dismissed")"}"#.utf8)
+        )
     }
 
-    func respondBotLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) async throws -> AidenBotLessonReceipt {
+    func respondBotLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) async throws
+        -> AidenBotLessonReceipt
+    {
         try await pass()
-        return try AidenRemoteJSONDecoder.decode(AidenBotLessonReceipt.self, from: Data(#"{"lessonId":"\#(lessonId)","status":"\#(decision == .keep ? "active" : "dismissed")"}"#.utf8))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotLessonReceipt.self,
+            from: Data(#"{"lessonId":"\#(lessonId)","status":"\#(decision == .keep ? "active" : "dismissed")"}"#.utf8))
     }
 
     func removeBotLesson(botId: String, lessonId: String) async throws -> AidenBotLessonReceipt {
         try await pass()
-        return try AidenRemoteJSONDecoder.decode(AidenBotLessonReceipt.self, from: Data(#"{"lessonId":"\#(lessonId)","status":"retired"}"#.utf8))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotLessonReceipt.self, from: Data(#"{"lessonId":"\#(lessonId)","status":"retired"}"#.utf8))
     }
 
     func undoBotLearning(botId: String, changeId: String) async throws -> AidenBotLearningUndoReceipt {
         try await pass()
-        return try AidenRemoteJSONDecoder.decode(AidenBotLearningUndoReceipt.self, from: Data(#"{"changeId":"\#(changeId)","undone":true}"#.utf8))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotLearningUndoReceipt.self, from: Data(#"{"changeId":"\#(changeId)","undone":true}"#.utf8))
     }
 
-    func respondToApproval(id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID) async throws -> AidenApprovalResponse {
+    func respondToApproval(
+        id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID
+    ) async throws -> AidenApprovalResponse {
         approvals.append(ApprovalCall(decision: decision, scope: scope))
         try await pass()
-        return try AidenRemoteJSONDecoder.decode(AidenApprovalResponse.self, from: Data(#"{"approvalId":"\#(id)","decision":"\#(decision.rawValue)","resolvedAt":"2026-11-13T09:00:00.000Z"}"#.utf8))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenApprovalResponse.self,
+            from: Data(
+                #"{"approvalId":"\#(id)","decision":"\#(decision.rawValue)","resolvedAt":"2026-11-13T09:00:00.000Z"}"#
+                    .utf8))
     }
 
     func botSession(botId: String) async throws -> AidenBotSession { snapshot }
-    func botSessionEvents(botId: String) -> AsyncThrowingStream<AidenBotSessionEvent, Error> { AsyncThrowingStream { $0.finish() } }
-    func sendBotMessage(botId: String, request: AidenBotMessageRequest, idempotencyKey: UUID) async throws -> AidenBotMessageReceipt { throw URLError(.unsupportedURL) }
-    func resumeBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView { throw URLError(.unsupportedURL) }
-    func dismissBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView { throw URLError(.unsupportedURL) }
-    func stopBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView { throw URLError(.unsupportedURL) }
-    func answerBotQuestion(botId: String, waitId: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID) async throws -> AidenBotQuestionAnswerReceipt { throw URLError(.unsupportedURL) }
-    func requestBotConnection(botId: String, request: AidenBotConnectionRequest, idempotencyKey: UUID) async throws -> AidenBotConnectionRequestReceipt { throw URLError(.unsupportedURL) }
-    func respondToBotRoutineProposal(botId: String, proposalId: String, request: AidenBotRoutineProposalRespondRequest, idempotencyKey: UUID) async throws -> AidenBotRoutineProposalRespondResult { throw URLError(.unsupportedURL) }
+    func botSessionEvents(botId: String) -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func sendBotMessage(botId: String, request: AidenBotMessageRequest, idempotencyKey: UUID) async throws
+        -> AidenBotMessageReceipt
+    { throw URLError(.unsupportedURL) }
+    func resumeBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
+        throw URLError(.unsupportedURL)
+    }
+    func dismissBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
+        throw URLError(.unsupportedURL)
+    }
+    func stopBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
+        throw URLError(.unsupportedURL)
+    }
+    func answerBotQuestion(botId: String, waitId: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID)
+        async throws -> AidenBotQuestionAnswerReceipt
+    { throw URLError(.unsupportedURL) }
+    func requestBotConnection(botId: String, request: AidenBotConnectionRequest, idempotencyKey: UUID) async throws
+        -> AidenBotConnectionRequestReceipt
+    { throw URLError(.unsupportedURL) }
+    func respondToBotRoutineProposal(
+        botId: String, proposalId: String, request: AidenBotRoutineProposalRespondRequest, idempotencyKey: UUID
+    ) async throws -> AidenBotRoutineProposalRespondResult { throw URLError(.unsupportedURL) }
 }
 
 private final class ApprovalSettingsTransport: AidenApprovalSettingsTransport, @unchecked Sendable {
@@ -806,8 +931,14 @@ private final class ApprovalSettingsTransport: AidenApprovalSettingsTransport, @
     }
 
     private func pass() async throws {
-        if let gate { self.gate = nil; await gate.wait() }
-        if let failure { self.failure = nil; throw failure }
+        if let gate {
+            self.gate = nil
+            await gate.wait()
+        }
+        if let failure {
+            self.failure = nil
+            throw failure
+        }
     }
 
     func approvalMode() async throws -> AidenApprovalModeView { mode }
@@ -822,7 +953,9 @@ private final class ApprovalSettingsTransport: AidenApprovalSettingsTransport, @
         return rules
     }
     func approvalRulePicker() async throws -> AidenApprovalRulePicker { throw URLError(.unsupportedURL) }
-    func addApprovalRule(_ request: AidenApprovalRuleAddRequest) async throws -> AidenApprovalRulesView { throw URLError(.unsupportedURL) }
+    func addApprovalRule(_ request: AidenApprovalRuleAddRequest) async throws -> AidenApprovalRulesView {
+        throw URLError(.unsupportedURL)
+    }
     func changeApprovalRule(_ request: AidenApprovalRuleChangeRequest) async throws -> AidenApprovalRulesView {
         changes.append(request)
         if let gate = changeGates.removeValue(forKey: request.ref) { await gate.wait() }

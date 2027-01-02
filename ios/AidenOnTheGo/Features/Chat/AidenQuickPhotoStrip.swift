@@ -342,20 +342,22 @@ struct AidenAttachmentStageItem {
     let kind: AidenStagingAttachment.Kind
     let displayName: String
     let initialPreview: UIImage?
-    let prepare: @MainActor (
-        _ onProgressHandle: @escaping @MainActor (Progress) -> Void,
-        _ onPreview: @escaping @MainActor (UIImage) -> Void
-    ) async throws -> AidenAttachmentUpload
+    let prepare:
+        @MainActor (
+            _ onProgressHandle: @escaping @MainActor (Progress) -> Void,
+            _ onPreview: @escaping @MainActor (UIImage) -> Void
+        ) async throws -> AidenAttachmentUpload
 
     init(
         id: UUID = UUID(),
         kind: AidenStagingAttachment.Kind,
         displayName: String,
         initialPreview: UIImage? = nil,
-        prepare: @escaping @MainActor (
-            _ onProgressHandle: @escaping @MainActor (Progress) -> Void,
-            _ onPreview: @escaping @MainActor (UIImage) -> Void
-        ) async throws -> AidenAttachmentUpload
+        prepare:
+            @escaping @MainActor (
+                _ onProgressHandle: @escaping @MainActor (Progress) -> Void,
+                _ onPreview: @escaping @MainActor (UIImage) -> Void
+            ) async throws -> AidenAttachmentUpload
     ) {
         self.id = id
         self.kind = kind
@@ -409,14 +411,16 @@ struct AidenAttachmentStageItem {
         let accessed = url.startAccessingSecurityScopedResource()
         let contentType = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType
         if accessed { url.stopAccessingSecurityScopedResource() }
-        let isImage = contentType?.conforms(to: .image)
+        let isImage =
+            contentType?.conforms(to: .image)
             ?? UTType(filenameExtension: url.pathExtension)?.conforms(to: .image)
             ?? false
         let name = url.lastPathComponent.isEmpty ? "File" : url.lastPathComponent
         return Self(kind: isImage ? .image : .file, displayName: name, initialPreview: nil) { _, onPreview in
             let upload = try await AidenAttachmentPreparation.fileUploadAsync(url: url)
             if case .image(_, _, let data) = upload,
-               let preview = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data) {
+                let preview = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data)
+            {
                 onPreview(preview)
             }
             return upload
@@ -485,7 +489,8 @@ enum AidenPickedPhotoItemLoader {
     ) throws -> LoadedImage {
         if isCancelled() { throw CancellationError() }
         guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
-              CGImageSourceGetCount(source) > 0 else {
+            CGImageSourceGetCount(source) > 0
+        else {
             throw AidenAttachmentPreparationError.invalidImage
         }
 
@@ -508,10 +513,12 @@ enum AidenPickedPhotoItemLoader {
         }
 
         if isCancelled() { throw CancellationError() }
-        guard let boundedImage = makeThumbnail(
-            from: source,
-            maxPixelSize: maximumUploadPixelDimension
-        ) else {
+        guard
+            let boundedImage = makeThumbnail(
+                from: source,
+                maxPixelSize: maximumUploadPixelDimension
+            )
+        else {
             throw AidenAttachmentPreparationError.invalidImage
         }
         let upload = try encodedBoundedUpload(
@@ -543,7 +550,8 @@ enum AidenPickedPhotoItemLoader {
         maxPixelSize: CGFloat = AidenAttachmentCardMetrics.previewMaxPixelDimension
     ) -> UIImage? {
         guard !data.isEmpty,
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let source = CGImageSourceCreateWithData(data as CFData, nil)
+        else { return nil }
         return makeThumbnail(from: source, maxPixelSize: maxPixelSize)
     }
 
@@ -589,15 +597,18 @@ enum AidenPickedPhotoItemLoader {
             throw AidenAttachmentPreparationError.imageTooLarge
         }
 
-        let candidates: [UIImage] = [boundedImage] + [1_536.0, 1_024.0].compactMap {
-            isCancelled() ? nil : makeThumbnail(from: source, maxPixelSize: $0)
-        }
+        let candidates: [UIImage] =
+            [boundedImage]
+            + [1_536.0, 1_024.0].compactMap {
+                isCancelled() ? nil : makeThumbnail(from: source, maxPixelSize: $0)
+            }
         for candidate in candidates {
             for quality in [0.86, 0.72, 0.58] {
                 if isCancelled() { throw CancellationError() }
                 if let encoded = candidate.jpegData(compressionQuality: quality),
-                   !encoded.isEmpty,
-                   encoded.count <= AidenAttachmentPreparation.maximumImageBytes {
+                    !encoded.isEmpty,
+                    encoded.count <= AidenAttachmentPreparation.maximumImageBytes
+                {
                     return .image(
                         name: AidenAttachmentPreparation.safeImageName(suggestedName, extension: "jpg"),
                         mimeType: "image/jpeg",
@@ -625,7 +636,8 @@ enum AidenPickedPhotoItemLoader {
         let normalized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: target))
         }
-        guard let data = normalized.pngData(), !data.isEmpty, data.count <= AidenAttachmentPreparation.maximumImageBytes else {
+        guard let data = normalized.pngData(), !data.isEmpty, data.count <= AidenAttachmentPreparation.maximumImageBytes
+        else {
             return nil
         }
         return data
@@ -637,7 +649,8 @@ enum AidenPickedPhotoItemLoader {
         suggestedName: String
     ) throws -> AidenAttachmentUpload? {
         guard CGImageSourceGetCount(source) == 1,
-              let sourceType = CGImageSourceGetType(source) as String? else { return nil }
+            let sourceType = CGImageSourceGetType(source) as String?
+        else { return nil }
         let mimeType: String
         let ext: String
         if sourceType == UTType.png.identifier {
@@ -653,16 +666,18 @@ enum AidenPickedPhotoItemLoader {
         // Only pass through when orientation is standard (.up = 1 or absent) and
         // pixel dimensions and file size are already within Aiden's upload bounds.
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
-              let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
-              pixelWidth > 0, pixelHeight > 0,
-              pixelWidth <= Double(AidenAttachmentPreparation.maximumImageDimension),
-              pixelHeight <= Double(AidenAttachmentPreparation.maximumImageDimension),
-              pixelWidth * pixelHeight <= Double(AidenAttachmentPreparation.maximumImagePixels) else {
+            let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+            let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+            pixelWidth > 0, pixelHeight > 0,
+            pixelWidth <= Double(AidenAttachmentPreparation.maximumImageDimension),
+            pixelHeight <= Double(AidenAttachmentPreparation.maximumImageDimension),
+            pixelWidth * pixelHeight <= Double(AidenAttachmentPreparation.maximumImagePixels)
+        else {
             return nil
         }
         if let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue,
-           orientation != 1 {
+            orientation != 1
+        {
             return nil
         }
 
@@ -674,12 +689,13 @@ enum AidenPickedPhotoItemLoader {
         defer { try? handle.close() }
         let data = try handle.read(upToCount: AidenAttachmentPreparation.maximumImageBytes + 1) ?? Data()
         guard !data.isEmpty,
-              data.count <= AidenAttachmentPreparation.maximumImageBytes,
-              AidenAttachmentImageValidation.validatedData(
-                  data,
-                  mimeType: mimeType,
-                  declaredSize: data.count
-              ) != nil else {
+            data.count <= AidenAttachmentPreparation.maximumImageBytes,
+            AidenAttachmentImageValidation.validatedData(
+                data,
+                mimeType: mimeType,
+                declaredSize: data.count
+            ) != nil
+        else {
             return nil
         }
         return .image(
@@ -878,18 +894,22 @@ struct AidenQuickPhotoBackdropBlur: UIViewRepresentable {
         coordinator.lastActive = isActive
         coordinator.lastScheme = colorScheme
 
-        let target: UIVisualEffect? = isActive
+        let target: UIVisualEffect? =
+            isActive
             ? UIBlurEffect(style: colorScheme == .dark ? .systemThinMaterialDark : .systemThinMaterialLight)
             : nil
         if schemeOnlyChange {
             uiView.effect = target
             return
         }
-        let duration: TimeInterval = if reduceMotion {
-            isActive ? AidenQuickPhotoStripMotion.reducedMotionOpenDuration : AidenQuickPhotoStripMotion.reducedMotionCloseDuration
-        } else {
-            isActive ? 0.28 : 0.2
-        }
+        let duration: TimeInterval =
+            if reduceMotion {
+                isActive
+                    ? AidenQuickPhotoStripMotion.reducedMotionOpenDuration
+                    : AidenQuickPhotoStripMotion.reducedMotionCloseDuration
+            } else {
+                isActive ? 0.28 : 0.2
+            }
         let apply = {
             UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
                 uiView.effect = target
@@ -941,11 +961,12 @@ struct AidenAttachmentProgressRing: View {
 
     var body: some View {
         TimelineView(.animation(paused: !isPreparing || reduceMotion)) { context in
-            let spinOffset: Double = if isPreparing, !reduceMotion {
-                (context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9) * 360
-            } else {
-                0
-            }
+            let spinOffset: Double =
+                if isPreparing, !reduceMotion {
+                    (context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9) * 360
+                } else {
+                    0
+                }
             ZStack {
                 Circle()
                     .stroke(.white.opacity(0.28), lineWidth: lineWidth)

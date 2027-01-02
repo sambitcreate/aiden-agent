@@ -90,7 +90,8 @@ struct AidenHostConnectionLifecycle: Equatable {
     /// dropping out of `.connected`.
     var isRevalidating: Bool {
         guard !isRevoked, connectionState == .connected,
-              case .inFlight(let attempt, _, let settled) = attemptState else { return false }
+            case .inFlight(let attempt, _, let settled) = attemptState
+        else { return false }
         return attempt == connectionGeneration && !settled
     }
 
@@ -204,9 +205,10 @@ struct AidenHostConnectionLifecycle: Equatable {
     @discardableResult
     mutating func expireConnect(attempt: Int) -> Bool {
         guard isCurrent(attempt: attempt),
-              case .inFlight(let currentAttempt, _, let settled) = attemptState,
-              currentAttempt == attempt,
-              !settled else { return false }
+            case .inFlight(let currentAttempt, _, let settled) = attemptState,
+            currentAttempt == attempt,
+            !settled
+        else { return false }
         connectionGeneration &+= 1
         attemptState = .idle
         return true

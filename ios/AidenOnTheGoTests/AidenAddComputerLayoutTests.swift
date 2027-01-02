@@ -64,7 +64,8 @@ final class AidenAddComputerLayoutTests: XCTestCase {
         XCTAssertTrue(layout(pickedNearby: true).showsManualEntry, "Use fills the address and moves to the code")
         XCTAssertTrue(layout(typed: true).showsManualEntry, "typed text is never folded away")
         XCTAssertTrue(layout(entryError: true).showsManualEntry, "a refused field shows why")
-        XCTAssertTrue(layout(pairingFailed: true).showsManualEntry, "a failed attempt shows why, by the fields to retry with")
+        XCTAssertTrue(
+            layout(pairingFailed: true).showsManualEntry, "a failed attempt shows why, by the fields to retry with")
     }
 
     func testAFailedScanKeepsTheCameraLookingForAnotherCode() {

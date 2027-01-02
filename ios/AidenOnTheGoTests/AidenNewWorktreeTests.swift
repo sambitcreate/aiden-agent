@@ -17,7 +17,9 @@ final class AidenNewWorktreeTests: XCTestCase {
         revision: "workspace_revision_1"
     )
 
-    private func chat(workspaceId: String = "workspace_site", botId: String? = nil, messages: [AidenChatMessage] = []) -> AidenChat {
+    private func chat(workspaceId: String = "workspace_site", botId: String? = nil, messages: [AidenChatMessage] = [])
+        -> AidenChat
+    {
         AidenChat(
             id: "chat_new",
             workspaceId: workspaceId,
@@ -75,21 +77,35 @@ final class AidenNewWorktreeTests: XCTestCase {
         let cases: [(String, Bool)] = [
             ("chat has a message", offered(chat: chat(messages: [message]))),
             ("Bot chat", offered(chat: chat(botId: "bot_1"))),
-            ("no folder", offered(workspace: AidenWorkspace(
-                id: site.id, name: site.name, permission: .ask, hasFolder: false, isManagedWorktree: false,
-                branchName: nil, repositoryName: nil, git: nil, createdAt: site.createdAt, updatedAt: site.updatedAt,
-                revision: site.revision
-            ))),
-            ("already a worktree", offered(workspace: AidenWorkspace(
-                id: site.id, name: site.name, permission: .full, hasFolder: true, isManagedWorktree: true,
-                branchName: "aiden/x", repositoryName: "site", git: nil, createdAt: site.createdAt,
-                updatedAt: site.updatedAt, revision: site.revision
-            ))),
-            ("no folder access", offered(workspace: AidenWorkspace(
-                id: site.id, name: site.name, permission: .none, hasFolder: true, isManagedWorktree: false,
-                branchName: nil, repositoryName: nil, git: nil, createdAt: site.createdAt, updatedAt: site.updatedAt,
-                revision: site.revision
-            ))),
+            (
+                "no folder",
+                offered(
+                    workspace: AidenWorkspace(
+                        id: site.id, name: site.name, permission: .ask, hasFolder: false, isManagedWorktree: false,
+                        branchName: nil, repositoryName: nil, git: nil, createdAt: site.createdAt,
+                        updatedAt: site.updatedAt,
+                        revision: site.revision
+                    ))
+            ),
+            (
+                "already a worktree",
+                offered(
+                    workspace: AidenWorkspace(
+                        id: site.id, name: site.name, permission: .full, hasFolder: true, isManagedWorktree: true,
+                        branchName: "aiden/x", repositoryName: "site", git: nil, createdAt: site.createdAt,
+                        updatedAt: site.updatedAt, revision: site.revision
+                    ))
+            ),
+            (
+                "no folder access",
+                offered(
+                    workspace: AidenWorkspace(
+                        id: site.id, name: site.name, permission: .none, hasFolder: true, isManagedWorktree: false,
+                        branchName: nil, repositoryName: nil, git: nil, createdAt: site.createdAt,
+                        updatedAt: site.updatedAt,
+                        revision: site.revision
+                    ))
+            ),
             ("another chat's workspace", offered(chat: chat(workspaceId: "workspace_other"))),
             ("not a repository, or no commits", offered(hasCommits: false)),
             ("Mac on an earlier revision", offered(server: server(holds: [.chatWrite, .gitWrite], offers: []))),
@@ -100,24 +116,32 @@ final class AidenNewWorktreeTests: XCTestCase {
         for (name, isOffered) in cases {
             XCTAssertFalse(isOffered, name)
         }
-        XCTAssertFalse(AidenNewWorktreeAvailability.isOffered(chat: chat(), workspace: nil, server: server(), hasCommits: nil))
-        XCTAssertFalse(AidenNewWorktreeAvailability.isOffered(chat: chat(), workspace: site, server: nil, hasCommits: nil))
+        XCTAssertFalse(
+            AidenNewWorktreeAvailability.isOffered(chat: chat(), workspace: nil, server: server(), hasCommits: nil))
+        XCTAssertFalse(
+            AidenNewWorktreeAvailability.isOffered(chat: chat(), workspace: site, server: nil, hasCommits: nil))
     }
 
     func testABranchListTellsWhetherTheRepositoryHasCommits() throws {
         func result(_ json: String) throws -> AidenGitResult {
             try AidenRemoteJSONDecoder.decode(AidenGitResult.self, from: Data(json.utf8))
         }
-        XCTAssertEqual(AidenNewWorktreeAvailability.hasCommits(try result(
-            #"{"operationId":"op_1","status":"snapshot","snapshotId":"s1","capability":{"allowed":true},"result":{"kind":"branches","current":"main","branches":["main","fix"]}}"#
-        )), true)
-        XCTAssertEqual(AidenNewWorktreeAvailability.hasCommits(try result(
-            #"{"operationId":"op_2","status":"snapshot","snapshotId":"s2","capability":{"allowed":false,"reason":"This workspace is not a Git repository."},"result":{"kind":"branches","current":"HEAD","branches":[]}}"#
-        )), false)
+        XCTAssertEqual(
+            AidenNewWorktreeAvailability.hasCommits(
+                try result(
+                    #"{"operationId":"op_1","status":"snapshot","snapshotId":"s1","capability":{"allowed":true},"result":{"kind":"branches","current":"main","branches":["main","fix"]}}"#
+                )), true)
+        XCTAssertEqual(
+            AidenNewWorktreeAvailability.hasCommits(
+                try result(
+                    #"{"operationId":"op_2","status":"snapshot","snapshotId":"s2","capability":{"allowed":false,"reason":"This workspace is not a Git repository."},"result":{"kind":"branches","current":"HEAD","branches":[]}}"#
+                )), false)
         // A repository with no commits still names the branch its first commit will make.
-        XCTAssertEqual(AidenNewWorktreeAvailability.hasCommits(try result(
-            #"{"operationId":"op_4","status":"snapshot","snapshotId":"s4","capability":{"allowed":true},"result":{"kind":"branches","current":"main","branches":["main"],"unborn":true}}"#
-        )), false)
+        XCTAssertEqual(
+            AidenNewWorktreeAvailability.hasCommits(
+                try result(
+                    #"{"operationId":"op_4","status":"snapshot","snapshotId":"s4","capability":{"allowed":true},"result":{"kind":"branches","current":"main","branches":["main"],"unborn":true}}"#
+                )), false)
         XCTAssertNil(AidenNewWorktreeAvailability.hasCommits(try result(#"{"operationId":"op_3","status":"failed"}"#)))
     }
 
@@ -153,11 +177,20 @@ final class AidenNewWorktreeTests: XCTestCase {
             return .server(statusCode: status, body: body)
         }
         XCTAssertTrue(AidenNewWorktreeRetry.spendsKey(try refusal(409, "git_capability_denied")))
-        XCTAssertFalse(AidenNewWorktreeRetry.spendsKey(try refusal(500, "internal_error")), "a host failure may follow a committed worktree")
-        XCTAssertFalse(AidenNewWorktreeRetry.spendsKey(try refusal(503, "internal_error")), "the Mac may not have settled the request")
-        XCTAssertFalse(AidenNewWorktreeRetry.spendsKey(AidenRemoteClientError.unexpectedStatus(502)), "an unparsed HTTP status leaves the host ledger outcome unknown")
-        XCTAssertFalse(AidenNewWorktreeRetry.spendsKey(AidenRemoteClientError.invalidResponse), "a malformed/truncated response may follow a committed worktree")
-        XCTAssertFalse(AidenNewWorktreeRetry.spendsKey(try refusal(409, "idempotency_in_flight")), "the Mac is still on it")
+        XCTAssertFalse(
+            AidenNewWorktreeRetry.spendsKey(try refusal(500, "internal_error")),
+            "a host failure may follow a committed worktree")
+        XCTAssertFalse(
+            AidenNewWorktreeRetry.spendsKey(try refusal(503, "internal_error")),
+            "the Mac may not have settled the request")
+        XCTAssertFalse(
+            AidenNewWorktreeRetry.spendsKey(AidenRemoteClientError.unexpectedStatus(502)),
+            "an unparsed HTTP status leaves the host ledger outcome unknown")
+        XCTAssertFalse(
+            AidenNewWorktreeRetry.spendsKey(AidenRemoteClientError.invalidResponse),
+            "a malformed/truncated response may follow a committed worktree")
+        XCTAssertFalse(
+            AidenNewWorktreeRetry.spendsKey(try refusal(409, "idempotency_in_flight")), "the Mac is still on it")
         XCTAssertFalse(AidenNewWorktreeRetry.spendsKey(URLError(.timedOut)))
         XCTAssertFalse(AidenNewWorktreeRetry.spendsKey(CancellationError()))
         XCTAssertFalse(AidenNewWorktreeRetry.spendsKey(AidenRemoteClientError.missingCredential))

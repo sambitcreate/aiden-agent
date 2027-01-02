@@ -119,7 +119,8 @@ enum AidenAgentSliderResolver {
             stop.providerId == providerId && stop.modelId == modelId && stop.thinkingLevel == selection.thinkingLevel
         }
         if let chosenStopId, let index = slider.stops.firstIndex(where: { $0.id == chosenStopId }),
-           matches(slider.stops[index]) {
+            matches(slider.stops[index])
+        {
             return index
         }
         return slider.stops.firstIndex(where: matches)
@@ -135,7 +136,8 @@ enum AidenAgentSliderResolver {
     ) -> AidenAgentSliderPosition {
         let home = homeStopIndex(slider)
         guard let index = activeStopIndex(slider, selection: selection, chosenStopId: chosenStopId),
-              views.contains(where: \.isAvailable) else {
+            views.contains(where: \.isAvailable)
+        else {
             return AidenAgentSliderPosition(stopIndex: nil, thumbIndex: home)
         }
         return AidenAgentSliderPosition(stopIndex: index, thumbIndex: index)

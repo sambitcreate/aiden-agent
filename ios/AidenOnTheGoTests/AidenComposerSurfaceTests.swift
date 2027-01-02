@@ -25,11 +25,12 @@ final class AidenComposerSurfaceTests: XCTestCase {
             return try XCTUnwrap(renderer.uiImage?.pngData(), "The chip drew nothing")
         }
 
-        XCTAssertEqual(try drawn(nil, at: .xxxLarge), try drawn(.model, at: .xxxLarge), "At XXXL the chip cut the model short")
+        XCTAssertEqual(
+            try drawn(nil, at: .xxxLarge), try drawn(.model, at: .xxxLarge), "At XXXL the chip cut the model short")
         XCTAssertNotEqual(try drawn(.model, at: .xxxLarge), try drawn(.shortened, at: .xxxLarge))
-        XCTAssertEqual(try drawn(nil, at: .large), try drawn(.full, at: .large), "At the default size the level went missing")
+        XCTAssertEqual(
+            try drawn(nil, at: .large), try drawn(.full, at: .large), "At the default size the level went missing")
     }
-
 
     override func setUp() {
         super.setUp()
@@ -44,7 +45,8 @@ final class AidenComposerSurfaceTests: XCTestCase {
     private static func setAccessibilityAutomation(_ isEnabled: Bool) {
         typealias Setter = @convention(c) (Int32) -> Void
         guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
+            let symbol = dlsym(library, "_AXSSetAutomationEnabled")
+        else {
             XCTFail("_AXSSetAutomationEnabled is missing, so the accessibility tree can't be read")
             return
         }
@@ -338,14 +340,17 @@ final class AidenComposerSurfaceTests: XCTestCase {
             }
         )
 
-        let width: CGFloat = 366 // 390pt iPhone 13 Pro minus 12pt horizontal padding each side
+        let width: CGFloat = 366  // 390pt iPhone 13 Pro minus 12pt horizontal padding each side
         let plainHeight = UIHostingController(rootView: plain)
             .sizeThatFits(in: CGSize(width: width, height: 2_000)).height
         let conditionalHeight = UIHostingController(rootView: conditionalEmpty)
             .sizeThatFits(in: CGSize(width: width, height: 2_000)).height
 
-        XCTAssertEqual(conditionalHeight, plainHeight, accuracy: 0.5, "An empty conditional accessory must not inflate composer height")
-        XCTAssertLessThanOrEqual(plainHeight, 56, "Home's empty single-line composer must stay compact on 390pt screens")
+        XCTAssertEqual(
+            conditionalHeight, plainHeight, accuracy: 0.5,
+            "An empty conditional accessory must not inflate composer height")
+        XCTAssertLessThanOrEqual(
+            plainHeight, 56, "Home's empty single-line composer must stay compact on 390pt screens")
         XCTAssertEqual(AidenHomeComposerPlaceholder.prompt(at: 0), "Ask anything…")
         XCTAssertTrue(AidenHomeComposerPlaceholder.prompts.contains("Let’s build…"))
         XCTAssertEqual(
@@ -386,13 +391,16 @@ final class AidenComposerSurfaceTests: XCTestCase {
             for width: CGFloat in [390, 375] {
                 let context = "Bot at \(textSize), \(width)"
                 func surface(isBusy: Bool) throws -> CGRect {
-                    let host = AidenComposerBotFitHost(isBusy: isBusy, probe: AidenComposerFitProbe(), textSize: textSize)
+                    let host = AidenComposerBotFitHost(
+                        isBusy: isBusy, probe: AidenComposerFitProbe(), textSize: textSize)
                     let window = try show(host, width: width)
                     defer { close(window) }
                     XCTAssertTrue(runMainLoop(until: { host.probe.surface != .zero }), context)
                     drainMainLoop()
                     try assertControlsFit(
-                        isBusy ? ["Add attachment", "Queue message", "Stop"] : ["Add attachment", "Start voice input", "Send message"],
+                        isBusy
+                            ? ["Add attachment", "Queue message", "Stop"]
+                            : ["Add attachment", "Start voice input", "Send message"],
                         in: window,
                         surface: host.probe.surface,
                         width: width,
@@ -476,13 +484,16 @@ final class AidenComposerSurfaceTests: XCTestCase {
         for label in labels {
             let element = try XCTUnwrap(elements.first { $0.accessibilityLabel == label }, "No \(label): \(context)")
             let frame = element.accessibilityFrame
-            XCTAssertTrue(surface.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(label) \(frame) leaves \(surface): \(context)")
+            XCTAssertTrue(
+                surface.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(label) \(frame) leaves \(surface): \(context)")
             // In whole device pixels, as the screen draws it: a control on a
             // third-of-a-point origin comes back as 43.99999999999994 pt, a
             // conversion's floating-point error, not a smaller target.
             let scale = window.screen.scale
-            XCTAssertGreaterThanOrEqual((frame.height * scale).rounded(), 44 * scale, "\(label) is too short to tap: \(context)")
-            XCTAssertGreaterThanOrEqual((frame.width * scale).rounded(), 44 * scale, "\(label) is too narrow to tap: \(context)")
+            XCTAssertGreaterThanOrEqual(
+                (frame.height * scale).rounded(), 44 * scale, "\(label) is too short to tap: \(context)")
+            XCTAssertGreaterThanOrEqual(
+                (frame.width * scale).rounded(), 44 * scale, "\(label) is too narrow to tap: \(context)")
             for other in frames {
                 XCTAssertFalse(other.insetBy(dx: 1, dy: 1).intersects(frame), "\(label) overlaps a control: \(context)")
             }
@@ -536,10 +547,11 @@ final class AidenComposerSurfaceTests: XCTestCase {
         let session = AidenComposerSession(text: "Hello", voice: AidenComposerFakeVoice())
         let probe = AidenComposerFitProbe()
         let behind = AidenReadOnlyTextViewBox()
-        let window = try show(ZStack {
-            AidenReadOnlyTextViewRepresentable(box: behind)
-            AidenComposerFitHost(session: session, state: .idle, probe: probe, textSize: .large)
-        })
+        let window = try show(
+            ZStack {
+                AidenReadOnlyTextViewRepresentable(box: behind)
+                AidenComposerFitHost(session: session, state: .idle, probe: probe, textSize: .large)
+            })
         defer { close(window) }
         XCTAssertTrue(runMainLoop(until: { probe.surface != .zero && behind.view?.window != nil }))
         drainMainLoop()
@@ -719,7 +731,8 @@ final class AidenComposerSurfaceTests: XCTestCase {
         XCTAssertEqual(probe.followRuns, 0, "A follow scrolled a chat that fits")
 
         probe.composerHeight = 640
-        XCTAssertTrue(runMainLoop(until: { probe.followRuns > 0 }, timeout: 2), "The follow never saw the chat stop fitting")
+        XCTAssertTrue(
+            runMainLoop(until: { probe.followRuns > 0 }, timeout: 2), "The follow never saw the chat stop fitting")
     }
 
     func testAFollowOnAChatThatNeverMovedLeavesAShortOneAtTheTop() throws {
@@ -739,7 +752,8 @@ final class AidenComposerSurfaceTests: XCTestCase {
     /// to report: the first measurement has to count.
     func testALongChatReachesItsEndOnItsFirstFollow() throws {
         let probe = AidenFollowProbe()
-        let window = try show(AidenFollowingTranscriptHost(probe: probe, contentHeight: 1_500, startsAtTop: true, usesSizeAnchor: false))
+        let window = try show(
+            AidenFollowingTranscriptHost(probe: probe, contentHeight: 1_500, startsAtTop: true, usesSizeAnchor: false))
         defer { close(window) }
 
         XCTAssertTrue(
@@ -899,20 +913,24 @@ private struct AidenComposerInsetHost: View {
     @State private var session = AidenComposerSession(voice: AidenComposerFakeVoice())
 
     var body: some View {
-        AidenTranscriptScaffold(dock: AidenChatDock(
-            content: .composer(busy: false),
-            session: session,
-            config: .chat(model: nil),
-            actions: AidenDockActions(),
-            slots: AidenDockSlots(composer: { _ in
-                Color.clear.frame(height: probe.composerHeight)
-            })
-        )) {
+        AidenTranscriptScaffold(
+            dock: AidenChatDock(
+                content: .composer(busy: false),
+                session: session,
+                config: .chat(model: nil),
+                actions: AidenDockActions(),
+                slots: AidenDockSlots(composer: { _ in
+                    Color.clear.frame(height: probe.composerHeight)
+                })
+            )
+        ) {
             ScrollView {
                 Color.clear.frame(height: contentHeight)
             }
             .aidenOnComposerInsetChange { probe.follows += 1 }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { _, inset in
+            .onScrollGeometryChange(for: CGFloat.self) {
+                $0.contentInsets.bottom
+            } action: { _, inset in
                 probe.bottomInset = inset
             }
         }
@@ -943,15 +961,17 @@ private struct AidenFollowingTranscriptHost: View {
     @State private var session = AidenComposerSession(voice: AidenComposerFakeVoice())
 
     var body: some View {
-        AidenTranscriptScaffold(dock: AidenChatDock(
-            content: .composer(busy: false),
-            session: session,
-            config: .chat(model: nil),
-            actions: AidenDockActions(),
-            slots: AidenDockSlots(composer: { _ in
-                Color.clear.frame(height: probe.composerHeight)
-            })
-        )) {
+        AidenTranscriptScaffold(
+            dock: AidenChatDock(
+                content: .composer(busy: false),
+                session: session,
+                config: .chat(model: nil),
+                actions: AidenDockActions(),
+                slots: AidenDockSlots(composer: { _ in
+                    Color.clear.frame(height: probe.composerHeight)
+                })
+            )
+        ) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
@@ -976,7 +996,9 @@ private struct AidenFollowingTranscriptHost: View {
                 .aidenReportsTranscriptFit(to: follow)
                 .aidenOnComposerInsetChange { followLatest(proxy) }
                 .onChange(of: probe.followRequests) { followLatest(proxy) }
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { _, inset in
+                .onScrollGeometryChange(for: CGFloat.self) {
+                    $0.contentInsets.bottom
+                } action: { _, inset in
                     probe.bottomInset = inset
                 }
                 .onScrollGeometryChange(for: CGFloat.self) {
@@ -1039,7 +1061,10 @@ private struct AidenComposerFitHost: View {
             case .idle: ["Add attachment", "Model", "Start voice input", "Send message"]
             case .busy: ["Add attachment", "Model", "Queue message", "Choose message action", "Stop response"]
             case .busyWhileRecording:
-                ["Add attachment", "Model", "Stop voice input", "Queue message", "Choose message action", "Stop response"]
+                [
+                    "Add attachment", "Model", "Stop voice input", "Queue message", "Choose message action",
+                    "Stop response",
+                ]
             }
         }
     }
@@ -1200,7 +1225,8 @@ private struct AidenChatDetailHostView: View {
     var body: some View {
         NavigationStack {
             if host.showsChat {
-                AidenChatDetailView(coordinator: coordinator, chat: chat, owner: .noMachine, composerSession: host.session)
+                AidenChatDetailView(
+                    coordinator: coordinator, chat: chat, owner: .noMachine, composerSession: host.session)
             } else {
                 Text("Chats")
             }

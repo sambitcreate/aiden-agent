@@ -37,7 +37,11 @@ struct AidenLiveVoiceCallView: View {
         .padding(.horizontal, AidenSpacing.l)
         .padding(.bottom, AidenSpacing.l)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+        } action: {
+            height = $0
+        }
         .background(palette.canvas.ignoresSafeArea())
         .task {
             if model.phase == .idle { model.start() }
@@ -57,7 +61,8 @@ struct AidenLiveVoiceCallView: View {
         .onChange(of: model.isPausedBySystem) { _, paused in
             guard model.phase.isLive else { return }
             AccessibilityNotification.Announcement(
-                paused ? String(localized: "Call paused while another call uses audio") : String(localized: "Call resumed")
+                paused
+                    ? String(localized: "Call paused while another call uses audio") : String(localized: "Call resumed")
             ).post()
         }
         .onDisappear { model.end() }
@@ -135,13 +140,15 @@ struct AidenLiveVoiceCallView: View {
             }
             .accessibilityIdentifier("live.about")
             .popover(isPresented: $showsAbout) {
-                Text("Your computer holds this call with its own Google account. Your voice goes to it and its replies come back here. Nothing from the call is saved to a chat.")
-                    .aidenType(.rowValue)
-                    .foregroundStyle(palette.foreground)
-                    .padding(AidenSpacing.l)
-                    .frame(idealWidth: 300)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .presentationCompactAdaptation(.popover)
+                Text(
+                    "Your computer holds this call with its own Google account. Your voice goes to it and its replies come back here. Nothing from the call is saved to a chat."
+                )
+                .aidenType(.rowValue)
+                .foregroundStyle(palette.foreground)
+                .padding(AidenSpacing.l)
+                .frame(idealWidth: 300)
+                .fixedSize(horizontal: false, vertical: true)
+                .presentationCompactAdaptation(.popover)
             }
         }
         .buttonStyle(AidenChromeIconButtonStyle())
@@ -170,8 +177,10 @@ struct AidenLiveVoiceCallView: View {
     private var statusRow: some View {
         HStack(spacing: AidenSpacing.s) {
             if model.phase.isLive, !model.isMuted, !model.isPausedBySystem {
-                AidenAudioLevelMeter(levels: model.levels, barCount: 5, barWidth: 3, maxHeight: 14, tint: palette.foreground)
-                    .accessibilityHidden(true)
+                AidenAudioLevelMeter(
+                    levels: model.levels, barCount: 5, barWidth: 3, maxHeight: 14, tint: palette.foreground
+                )
+                .accessibilityHidden(true)
             }
             Text(statusText)
                 .aidenType(.rowValue)
@@ -187,10 +196,15 @@ struct AidenLiveVoiceCallView: View {
         switch model.phase {
         case .idle, .connecting: "Connecting…"
         case .listening, .speaking:
-            if model.isPausedBySystem { "Paused while another call uses audio" }
-            else if model.isMuted { "Muted" }
-            else if model.phase == .speaking { "Speaking" }
-            else { "Listening" }
+            if model.isPausedBySystem {
+                "Paused while another call uses audio"
+            } else if model.isMuted {
+                "Muted"
+            } else if model.phase == .speaking {
+                "Speaking"
+            } else {
+                "Listening"
+            }
         case .ended: "Call ended"
         }
     }
@@ -308,13 +322,20 @@ struct AidenLiveVoiceCaptionCard: View {
         if !shown.isEmpty {
             ScrollView {
                 lines(shown)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        contentHeight = $0
+                    }
             }
             .scrollBounceBehavior(.basedOnSize)
             .defaultScrollAnchor(.bottom)
             .frame(height: contentHeight > 0 ? min(contentHeight, maxHeight) : nil)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+            .background(
+                AidenSettingsTokens.cardFill(palette),
+                in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
+            )
             .clipShape(RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Captions")
@@ -404,7 +425,10 @@ struct AidenLiveVoiceCameraPicker: UIViewControllerRepresentable {
             self.onFinish = onFinish
         }
 
-        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
             guard let image = info[.originalImage] as? UIImage else { return onFinish(nil) }
             let onFinish = onFinish
             Task { @MainActor in
@@ -434,7 +458,8 @@ struct AidenLiveVoiceCameraPicker: UIViewControllerRepresentable {
             image.draw(in: CGRect(origin: .zero, size: size))
         }
         for quality in [0.7, 0.5, 0.3] {
-            if let data = resized.jpegData(compressionQuality: quality), data.count <= AidenLiveVoiceWire.maxFrameBytes {
+            if let data = resized.jpegData(compressionQuality: quality), data.count <= AidenLiveVoiceWire.maxFrameBytes
+            {
                 return data
             }
         }

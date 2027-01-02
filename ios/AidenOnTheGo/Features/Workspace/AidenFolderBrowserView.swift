@@ -26,16 +26,19 @@ struct AidenFolderBrowserView: View {
                     ContentUnavailableView(
                         "No Approved Folders",
                         systemImage: "folder.badge.questionmark",
-                        description: Text("Add an approved root in Aiden Agent → Settings → Connections, then try again.")
+                        description: Text(
+                            "Add an approved root in Aiden Agent → Settings → Connections, then try again.")
                     )
                 } else {
                     List(roots) { root in
                         if let context {
-                            NavigationLink(value: AidenFolderLocation(
-                                label: root.label,
-                                location: root.location,
-                                context: context
-                            )) {
+                            NavigationLink(
+                                value: AidenFolderLocation(
+                                    label: root.label,
+                                    location: root.location,
+                                    context: context
+                                )
+                            ) {
                                 Label(root.label, systemImage: "folder.fill")
                             }
                         }
@@ -57,10 +60,13 @@ struct AidenFolderBrowserView: View {
                 )
             }
             .task { await loadRoots() }
-            .alert("Couldn’t Browse Folders", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            )) {
+            .alert(
+                "Couldn’t Browse Folders",
+                isPresented: Binding(
+                    get: { errorMessage != nil },
+                    set: { if !$0 { errorMessage = nil } }
+                )
+            ) {
                 Button("Retry") { Task { await loadRoots() } }
                 Button("Cancel", role: .cancel) { errorMessage = nil }
             } message: {
@@ -118,11 +124,13 @@ private struct AidenFolderPageView: View {
                     }
                     Section("Folders") {
                         ForEach(page.entries) { entry in
-                            NavigationLink(value: AidenFolderLocation(
-                                label: entry.name,
-                                location: entry.location,
-                                context: location.context
-                            )) {
+                            NavigationLink(
+                                value: AidenFolderLocation(
+                                    label: entry.name,
+                                    location: entry.location,
+                                    context: location.context
+                                )
+                            ) {
                                 Label(entry.name, systemImage: "folder")
                             }
                         }
@@ -165,10 +173,13 @@ private struct AidenFolderPageView: View {
         .onAppear { coordinator.haptics.activate(scope: hapticScope) }
         .onDisappear { coordinator.haptics.deactivate(scope: hapticScope) }
         .task(id: location.location) { await load() }
-        .alert("Couldn’t Add Folder", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
+        .alert(
+            "Couldn’t Add Folder",
+            isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )
+        ) {
             Button("Retry") { Task { await load() } }
             Button("Cancel", role: .cancel) { errorMessage = nil }
         } message: {

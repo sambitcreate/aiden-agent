@@ -15,7 +15,7 @@ let package = Package(
         .executable(
             name: "AidenFoundationModelsHelper",
             targets: ["AidenFoundationModelsHelper"]
-        )
+        ),
     ],
     targets: [
         .target(
@@ -28,6 +28,6 @@ let package = Package(
         .testTarget(
             name: "AidenFoundationModelsCoreTests",
             dependencies: ["AidenFoundationModelsCore"]
-        )
+        ),
     ]
 )

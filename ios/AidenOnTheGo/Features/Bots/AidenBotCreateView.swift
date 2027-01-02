@@ -199,7 +199,8 @@ final class AidenBotCreateFlow {
         }
         let parked = failures[scope].flatMap { $0.isParked ? $0 : nil }
         let leavesParkedAskAlone = retrying != nil || (hasLooked(scope) && (parked == nil || parked?.input == input))
-        let ownMac = retrying.map { $0.instanceId == operations.instanceId && $0.deviceId == operations.deviceId } ?? true
+        let ownMac =
+            retrying.map { $0.instanceId == operations.instanceId && $0.deviceId == operations.deviceId } ?? true
         guard pending == nil, ownMac, leavesParkedAskAlone else {
             // Another Bot is still on its way (one is made at a time), or another Mac is the active
             // one now: nothing goes out. A Try Again's answers wait as they were, for their own Mac.
@@ -227,7 +228,8 @@ final class AidenBotCreateFlow {
         let scope = Self.scope(instanceId: instanceId, deviceId: deviceId)
         if failures[scope] == failure { failures[scope] = nil }
         guard let sent = failure.sent, let sentAt = failure.sentAt,
-              !AidenBotPendingCreate.canReplay(sentAt: sentAt, now: now()) else {
+            !AidenBotPendingCreate.canReplay(sentAt: sentAt, now: now())
+        else {
             // An earlier launch's create: the same request, on the same key.
             return failure.replays ? .send(failure.input) : .reopen(failure)
         }
@@ -283,10 +285,12 @@ final class AidenBotCreateFlow {
         // Past it, the same key could make a second Bot: this Create is a new request.
         if held != nil, replay == nil { retained[scope] = nil }
         // On disk before anything goes out, so a relaunch never loses it; nothing goes out when it can't be.
-        guard await persist(
-            AidenBotPendingCreate(input: input, frozen: replay?.frozen, createdAt: replay?.createdAt ?? now()),
-            operations
-        ).value else {
+        guard
+            await persist(
+                AidenBotPendingCreate(input: input, frozen: replay?.frozen, createdAt: replay?.createdAt ?? now()),
+                operations
+            ).value
+        else {
             failures[scope] = makeFailure(Self.notKept, input, operations)
             return
         }
@@ -385,7 +389,8 @@ final class AidenBotCreateFlow {
         restoredScopes.insert(scope)
         guard let saved, isFree(for: scope) else { return }
         if let frozen = saved.frozen {
-            retained[scope] = Attempt(scope: scope, input: saved.input, frozen: frozen, createdAt: saved.createdAt, restored: true)
+            retained[scope] = Attempt(
+                scope: scope, input: saved.input, frozen: frozen, createdAt: saved.createdAt, restored: true)
         }
         // What may have reached the Mac without an answer: past the replay window (now, or while
         // this prompt stays open) Try Again looks for its Bot rather than sending it again.
@@ -427,7 +432,9 @@ final class AidenBotCreateFlow {
     }
 
     /// A restored create that fails again keeps replaying its frozen request on Try Again.
-    private func makeFailure(_ message: String, _ input: AidenBotCreateInput, _ operations: AidenBotCreateOperations) -> Failure {
+    private func makeFailure(_ message: String, _ input: AidenBotCreateInput, _ operations: AidenBotCreateOperations)
+        -> Failure
+    {
         let attempt = retained[operations.scope].flatMap { Self.isSameAsk($0, input) ? $0 : nil }
         let unanswered = attempt.flatMap { $0.frozen.created == nil ? $0 : nil }
         return Failure(
@@ -446,7 +453,8 @@ final class AidenBotCreateFlow {
     }
 
     @discardableResult
-    private func persist(_ create: AidenBotPendingCreate?, _ operations: AidenBotCreateOperations) -> Task<Bool, Never> {
+    private func persist(_ create: AidenBotPendingCreate?, _ operations: AidenBotCreateOperations) -> Task<Bool, Never>
+    {
         persist(create, instanceId: operations.instanceId, deviceId: operations.deviceId)
     }
 
@@ -506,8 +514,11 @@ final class AidenBotCreateFlow {
         var draft = input.draft
         if draft == nil {
             do {
-                draft = try aidenBotEditorResolvedDraft(mode: .create(defaultAccess: .recommended), catalog: catalog, bot: nil)
-            } catch AidenBotContractError.invalidCombination("no available provider and model") where operations.usesDurableSession {
+                draft = try aidenBotEditorResolvedDraft(
+                    mode: .create(defaultAccess: .recommended), catalog: catalog, bot: nil)
+            } catch AidenBotContractError.invalidCombination("no available provider and model")
+                where operations.usesDurableSession
+            {
                 let request = try AidenBotCreateRequest(
                     name: name,
                     purpose: purpose,
@@ -532,7 +543,9 @@ final class AidenBotCreateFlow {
     private static func isSameAsk(_ attempt: Attempt, _ input: AidenBotCreateInput) -> Bool {
         if attempt.input == input { return true }
         guard attempt.input.name == input.name, attempt.input.purpose == input.purpose,
-              attempt.input.avatar == input.avatar, attempt.input.draft == nil, let made = attempt.frozen.draft, let draft = input.draft else { return false }
+            attempt.input.avatar == input.avatar, attempt.input.draft == nil, let made = attempt.frozen.draft,
+            let draft = input.draft
+        else { return false }
         return made.customAccess.providerID == draft.customAccess.providerID
             && made.customAccess.modelID == draft.customAccess.modelID
             && made.visionProviderID == draft.visionProviderID
@@ -636,7 +649,8 @@ struct AidenBotCreateView: View {
     private var settledOneField: Bool? {
         if isOneField { return true }
         guard let pickedConnection, pickedConnection.connectionState == .connected,
-              !pickedConnection.isConnectInFlight else { return nil }
+            !pickedConnection.isConnectInFlight
+        else { return nil }
         return false
     }
 
@@ -659,13 +673,14 @@ struct AidenBotCreateView: View {
     /// recommended one once it answers.
     private var canCreate: Bool {
         guard installation?.canWriteBots == true, picker.canStart,
-              (try? AidenBotCreateRequest(
-                  name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                  purpose: purpose.trimmingCharacters(in: .whitespacesAndNewlines),
-                  instructions: AidenBotEditorDraft.seededInstructions(helpWith: purpose),
-                  avatar: .recipe(AidenBotEditorDraft.defaultAvatar),
-                  access: nil
-              )) != nil else { return false }
+            (try? AidenBotCreateRequest(
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                purpose: purpose.trimmingCharacters(in: .whitespacesAndNewlines),
+                instructions: AidenBotEditorDraft.seededInstructions(helpWith: purpose),
+                avatar: .recipe(AidenBotEditorDraft.defaultAvatar),
+                access: nil
+            )) != nil
+        else { return false }
         if isOneField { return true }
         // Meet your Bot sends a one-field Bot, which this computer can't take.
         if showsHatch { return false }
@@ -874,8 +889,10 @@ struct AidenBotCreateView: View {
         let expected = loadID
         guard let context = try? requestContext() else { return }
         if catalog == nil,
-           let cached = await AidenBotCache.shared.load(instanceId: context.instanceId, deviceId: context.deviceId)?.catalog,
-           loadID == expected {
+            let cached = await AidenBotCache.shared.load(instanceId: context.instanceId, deviceId: context.deviceId)?
+                .catalog,
+            loadID == expected
+        {
             adopt(cached)
         }
         do {
@@ -895,7 +912,8 @@ struct AidenBotCreateView: View {
     private func adopt(_ loaded: AidenBotCapabilityCatalog) {
         let resolved: AidenBotEditorDraft?
         do {
-            resolved = try aidenBotEditorResolvedDraft(mode: .create(defaultAccess: .recommended), catalog: loaded, bot: nil)
+            resolved = try aidenBotEditorResolvedDraft(
+                mode: .create(defaultAccess: .recommended), catalog: loaded, bot: nil)
         } catch {
             resolved = nil
         }

@@ -191,11 +191,17 @@ final class AidenRemoteLiveActivityManager {
                 AgentRunActivityStateReducer.refreshedWaiting(state: $0)
             }
         case .done:
-            await finish(instanceID: instanceID, streamID: streamID, status: .complete, message: String(localized: "Response complete"))
+            await finish(
+                instanceID: instanceID, streamID: streamID, status: .complete,
+                message: String(localized: "Response complete"))
         case .error, .interrupted:
-            await finish(instanceID: instanceID, streamID: streamID, status: .failed, message: String(localized: "Response failed"))
+            await finish(
+                instanceID: instanceID, streamID: streamID, status: .failed,
+                message: String(localized: "Response failed"))
         case .cancelled:
-            await finish(instanceID: instanceID, streamID: streamID, status: .cancelled, message: String(localized: "Response cancelled"))
+            await finish(
+                instanceID: instanceID, streamID: streamID, status: .cancelled,
+                message: String(localized: "Response cancelled"))
         }
     }
 
@@ -267,8 +273,10 @@ final class AidenRemoteLiveActivityManager {
                 ? AgentRunActivityStateReducer.replied(state: state)
                 : AgentRunActivityStateReducer.answered(decision: nil, state: state)
         }
-        for activity in systemActivities where isLive(activity) && activity.attributes.instanceID == instanceID
-            && activity.attributes.sessionID == chatID && !mergingActivityIDs.contains(activity.id) {
+        for activity in systemActivities
+        where isLive(activity) && activity.attributes.instanceID == instanceID
+            && activity.attributes.sessionID == chatID && !mergingActivityIDs.contains(activity.id)
+        {
             let current = state(for: activity)
             guard current.status == .waitingForAnswer else { continue }
             let updated = next(current)
@@ -363,7 +371,8 @@ final class AidenRemoteLiveActivityManager {
         }
         stateByActivityID[activity.id] = state
         discardThrottle(for: activity.id)
-        let policy: ActivityUIDismissalPolicy = status == .complete
+        let policy: ActivityUIDismissalPolicy =
+            status == .complete
             ? .after(Date().addingTimeInterval(300))
             : .after(Date().addingTimeInterval(30))
         await activity.end(content(for: state), dismissalPolicy: policy)
@@ -384,7 +393,8 @@ final class AidenRemoteLiveActivityManager {
             guard isCurrent() else { return }
             // No stream to ask about, or a run from an older pairing of the machine.
             guard let streamID = activity.attributes.streamID,
-                  Self.isSamePairing(activity.attributes.deviceID, deviceID) else {
+                Self.isSamePairing(activity.attributes.deviceID, deviceID)
+            else {
                 discardThrottle(for: activity.id)
                 await activity.end(nil, dismissalPolicy: .immediate)
                 stateByActivityID[activity.id] = nil
@@ -449,7 +459,8 @@ final class AidenRemoteLiveActivityManager {
             for connection in reconcileTargets(of: coordinator)
             where instanceIDs?.contains(connection.instanceId) != false {
                 guard let owner = try? coordinator.ownerContext(for: connection.instanceId),
-                      let client = try? coordinator.remoteClient(for: owner) else { continue }
+                    let client = try? coordinator.remoteClient(for: owner)
+                else { continue }
                 group.addTask { @MainActor in
                     await self.reconcile(
                         instanceID: owner.instanceId,
@@ -512,7 +523,8 @@ final class AidenRemoteLiveActivityManager {
                 summaryThrottle(for: activity).markDelivered(summaryState)
             } catch {
                 summaryRuns[instanceID] = nil
-                AidenDiagnostics.record(.liveActivity, event: .liveActivityFailed, outcome: .degraded, code: .unavailable)
+                AidenDiagnostics.record(
+                    .liveActivity, event: .liveActivityFailed, outcome: .degraded, code: .unavailable)
                 return
             }
         }
@@ -668,9 +680,10 @@ final class AidenRemoteLiveActivityManager {
 
     private func activity(instanceID: String, streamID: String) -> Activity<AgentRunActivityAttributes>? {
         if let currentActivity,
-           Self.matches(currentActivity.attributes, instanceID: instanceID, streamID: streamID),
-           isLive(currentActivity),
-           !mergingActivityIDs.contains(currentActivity.id) {
+            Self.matches(currentActivity.attributes, instanceID: instanceID, streamID: streamID),
+            isLive(currentActivity),
+            !mergingActivityIDs.contains(currentActivity.id)
+        {
             return currentActivity
         }
         return systemActivities.first {
@@ -688,7 +701,9 @@ final class AidenRemoteLiveActivityManager {
         ActivityContent(state: state, staleDate: AidenRunsSummaryPolicy.staleDate(state))
     }
 
-    private func content(for state: AgentRunActivityAttributes.ContentState) -> ActivityContent<AgentRunActivityAttributes.ContentState> {
+    private func content(for state: AgentRunActivityAttributes.ContentState) -> ActivityContent<
+        AgentRunActivityAttributes.ContentState
+    > {
         ActivityContent(state: state, staleDate: AgentRunFreshness.staleDate(for: state))
     }
 }

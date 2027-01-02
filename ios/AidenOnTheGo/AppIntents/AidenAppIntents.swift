@@ -38,7 +38,8 @@ struct AidenIntentCatalogStore: @unchecked Sendable {
         if let defaults {
             self.defaults = defaults
         } else {
-            let identifier = Bundle.main.object(forInfoDictionaryKey: "AidenAppGroupIdentifier") as? String
+            let identifier =
+                Bundle.main.object(forInfoDictionaryKey: "AidenAppGroupIdentifier") as? String
                 ?? "group.sbtbiswas.AidenOnTheGo"
             self.defaults = UserDefaults(suiteName: identifier)
         }
@@ -46,17 +47,20 @@ struct AidenIntentCatalogStore: @unchecked Sendable {
 
     func load() -> AidenIntentCatalogSnapshot {
         guard let data = defaults?.data(forKey: Self.key), data.count <= 1_048_576,
-              let value = try? JSONDecoder().decode(AidenIntentCatalogSnapshot.self, from: data) else {
+            let value = try? JSONDecoder().decode(AidenIntentCatalogSnapshot.self, from: data)
+        else {
             return AidenIntentCatalogSnapshot(installations: [], workspaces: [], activeInstallationId: nil)
         }
-        let installations = unique(value.installations.filter {
-            Self.safeID($0.id) && Self.safeName($0.name)
-        }, id: \.id)
+        let installations = unique(
+            value.installations.filter {
+                Self.safeID($0.id) && Self.safeName($0.name)
+            }, id: \.id)
         let installationIDs = Set(installations.map(\.id))
-        let workspaces = uniqueWorkspaces(value.workspaces.filter {
-            Self.safeID($0.id) && Self.safeID($0.instanceId)
-                && Self.safeName($0.name) && installationIDs.contains($0.instanceId)
-        })
+        let workspaces = uniqueWorkspaces(
+            value.workspaces.filter {
+                Self.safeID($0.id) && Self.safeID($0.instanceId)
+                    && Self.safeName($0.name) && installationIDs.contains($0.instanceId)
+            })
         let active = value.activeInstallationId.flatMap { installationIDs.contains($0) ? $0 : nil }
         return AidenIntentCatalogSnapshot(
             installations: installations,
@@ -72,17 +76,19 @@ struct AidenIntentCatalogStore: @unchecked Sendable {
         for instanceId: String?
     ) throws {
         let existing = load()
-        let sanitizedInstallations = unique(installations.filter {
-            Self.safeID($0.id) && Self.safeName($0.name)
-        }, id: \.id)
+        let sanitizedInstallations = unique(
+            installations.filter {
+                Self.safeID($0.id) && Self.safeName($0.name)
+            }, id: \.id)
         let installationIDs = Set(sanitizedInstallations.map(\.id))
         var retained = existing.workspaces.filter {
             installationIDs.contains($0.instanceId) && $0.instanceId != instanceId
         }
-        retained.append(contentsOf: workspaces.filter {
-            Self.safeID($0.id) && Self.safeID($0.instanceId)
-                && Self.safeName($0.name) && installationIDs.contains($0.instanceId)
-        })
+        retained.append(
+            contentsOf: workspaces.filter {
+                Self.safeID($0.id) && Self.safeID($0.instanceId)
+                    && Self.safeName($0.name) && installationIDs.contains($0.instanceId)
+            })
         let snapshot = AidenIntentCatalogSnapshot(
             installations: sanitizedInstallations,
             workspaces: uniqueWorkspaces(retained),
@@ -242,7 +248,8 @@ final class AidenForegroundIntentRouter {
         now: Date = Date()
     ) {
         pendingTab = nil
-        actions.append(Action(instanceID: instanceID, workspaceID: workspaceID, launchAction: launchAction, createdAt: now))
+        actions.append(
+            Action(instanceID: instanceID, workspaceID: workspaceID, launchAction: launchAction, createdAt: now))
     }
 
     /// A newer Home Screen request for a tab root supersedes waiting chat
@@ -370,7 +377,8 @@ final class AidenForegroundIntentRouter {
         // Someone asked and is still here, so a chat that never comes needs saying.
         for action in actions where !Self.isFresh(action.createdAt, now: now) {
             if let name = machine(for: action, on: coordinator)?.installation.name {
-                coordinator.presentedError = String(localized: "\(name) didn’t connect in time, so the chat wasn’t started.")
+                coordinator.presentedError = String(
+                    localized: "\(name) didn’t connect in time, so the chat wasn’t started.")
             }
         }
         actions.removeAll { !Self.isFresh($0.createdAt, now: now) || machine(for: $0, on: coordinator) == nil }
@@ -386,8 +394,9 @@ final class AidenForegroundIntentRouter {
     /// Nil once the intent's machine has been forgotten or revoked.
     private func machine(for action: Action, on coordinator: AidenRemoteCoordinator) -> AidenHostConnection? {
         guard let instanceID = action.instanceID ?? coordinator.defaultInstanceId,
-              let connection = coordinator.hosts.connection(for: instanceID),
-              !connection.isRevoked else { return nil }
+            let connection = coordinator.hosts.connection(for: instanceID),
+            !connection.isRevoked
+        else { return nil }
         return connection
     }
 
@@ -397,9 +406,11 @@ final class AidenForegroundIntentRouter {
         coordinator: AidenRemoteCoordinator
     ) async {
         guard connection.installation.hasNegotiatedAccess(to: .chatWrite),
-              let owner = try? coordinator.ownerContext(for: connection.instanceId) else { return }
+            let owner = try? coordinator.ownerContext(for: connection.instanceId)
+        else { return }
         guard let workspace = Self.workspace(for: action, on: connection, coordinator: coordinator) else {
-            coordinator.presentedError = String(localized: "Open this installation and choose an available workspace before starting a chat.")
+            coordinator.presentedError = String(
+                localized: "Open this installation and choose an available workspace before starting a chat.")
             return
         }
         let generation = captureGeneration
@@ -407,7 +418,8 @@ final class AidenForegroundIntentRouter {
             let client = try coordinator.remoteClient(for: owner)
             let chat = try await client.createChat(workspaceId: workspace.id, noWorkspace: workspace.noWorkspace)
             guard coordinator.isLive(owner), !chat.isBotChat,
-                  chat.workspaceId == workspace.id || workspace.noWorkspace else { return }
+                chat.workspaceId == workspace.id || workspace.noWorkspace
+            else { return }
             // A No workspace chat can land in a fresh hidden workspace the phone hasn't listed yet.
             if !connection.workspaces.contains(where: { $0.id == chat.workspaceId }) {
                 await refreshWorkspaces(of: connection, client: client, owner: owner, coordinator: coordinator)
@@ -418,13 +430,14 @@ final class AidenForegroundIntentRouter {
                 }
             }
             submit(
-                route: .chat(AidenHostObjectID(instanceId: owner.instanceId, deviceId: owner.deviceId, objectId: chat.id)),
+                route: .chat(
+                    AidenHostObjectID(instanceId: owner.instanceId, deviceId: owner.deviceId, objectId: chat.id)),
                 // Something newer took the foreground while the chat was made:
                 // it still opens, but never with the microphone or camera.
                 launchAction: generation == captureGeneration ? action.launchAction : .none,
                 requestedAt: action.createdAt
             )
-        } catch where aidenIsCancellation(error) {
+        } catch  where aidenIsCancellation(error) {
             return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: owner) { return }
@@ -479,7 +492,8 @@ struct NewChatIntent: AppIntent {
     static var openAppWhenRun: Bool { true }
 
     @MainActor func perform() async throws -> some IntentResult {
-        AidenForegroundIntentRouter.shared.submit(instanceID: AidenIntentCatalogStore.shared.load().activeInstallationId,
+        AidenForegroundIntentRouter.shared.submit(
+            instanceID: AidenIntentCatalogStore.shared.load().activeInstallationId,
             workspaceID: nil, startsVoice: false)
         return .result()
     }
@@ -491,7 +505,8 @@ struct NewChatVoiceIntent: AppIntent {
     static var openAppWhenRun: Bool { true }
 
     @MainActor func perform() async throws -> some IntentResult {
-        AidenForegroundIntentRouter.shared.submit(instanceID: AidenIntentCatalogStore.shared.load().activeInstallationId,
+        AidenForegroundIntentRouter.shared.submit(
+            instanceID: AidenIntentCatalogStore.shared.load().activeInstallationId,
             workspaceID: nil, startsVoice: true)
         return .result()
     }
@@ -505,7 +520,8 @@ struct NewChatInWorkspaceIntent: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("New chat in \(\.$workspace)") }
 
     @MainActor func perform() async throws -> some IntentResult {
-        AidenForegroundIntentRouter.shared.submit(instanceID: workspace.instanceId, workspaceID: workspace.workspaceId,
+        AidenForegroundIntentRouter.shared.submit(
+            instanceID: workspace.instanceId, workspaceID: workspace.workspaceId,
             startsVoice: false)
         return .result()
     }

@@ -22,7 +22,8 @@ final class AidenStreamingPerformanceTests: XCTestCase {
         await throttle.submit("token-3")
         XCTAssertEqual(harness.delivered, ["token-1"], "Updates inside the window must wait.")
         try await harness.waitForSleepRequests(1)
-        XCTAssertEqual(harness.sleeper.requested, [.milliseconds(800)], "The trailing write lands when the window closes.")
+        XCTAssertEqual(
+            harness.sleeper.requested, [.milliseconds(800)], "The trailing write lands when the window closes.")
 
         harness.advance(by: .milliseconds(600))
         harness.sleeper.resumeAll()
@@ -276,7 +277,8 @@ final class AidenStreamingPerformanceTests: XCTestCase {
         let entriesBefore = cache.entryCount
         let parsedBefore = cache.parsedCharacterCount
         let tail = cache.chunks(for: streamed, streaming: true).last?.text ?? ""
-        XCTAssertEqual(cache.parsedCharacterCount - parsedBefore, tail.utf8.count, "A streaming tail is parsed on every render")
+        XCTAssertEqual(
+            cache.parsedCharacterCount - parsedBefore, tail.utf8.count, "A streaming tail is parsed on every render")
         XCTAssertEqual(cache.entryCount, entriesBefore, "A streaming tail is never kept")
     }
 
@@ -285,7 +287,8 @@ final class AidenStreamingPerformanceTests: XCTestCase {
         let cache = AidenMarkdownContentCache()
         let shown = "Intro paragraph.\n\nSecond paragraph strea"
         // The first render fades nothing.
-        XCTAssertEqual(AidenMarkdownChunkReveal.newChunkIndices(cache.chunks(for: shown), previouslyRenderedUTF8Count: nil), [])
+        XCTAssertEqual(
+            AidenMarkdownChunkReveal.newChunkIndices(cache.chunks(for: shown), previouslyRenderedUTF8Count: nil), [])
 
         // The second paragraph's first line completes and moves into its own
         // chunk; its text was already on screen in the tail, so it must not flash.
@@ -681,14 +684,14 @@ final class AidenStreamingPerformanceTests: XCTestCase {
 
     func testSSELineDecoderFeedsTheParserMultiLineDataFrames() async throws {
         let frame = """
-        : keep-alive\r
-        id: 3\r
-        event: heartbeat\r
-        data: {"protocolVersion":1,"streamId":"stream-1","sequence":3,\r
-        data: "timestamp":"2026-08-19T07:00:00.000Z","type":"heartbeat","terminal":false,"payload":{}}\r
-        \r
+            : keep-alive\r
+            id: 3\r
+            event: heartbeat\r
+            data: {"protocolVersion":1,"streamId":"stream-1","sequence":3,\r
+            data: "timestamp":"2026-08-19T07:00:00.000Z","type":"heartbeat","terminal":false,"payload":{}}\r
+            \r
 
-        """
+            """
         var parser = AidenSSEParser()
         var events: [AidenRemoteStreamEvent] = []
         try await AidenSSELineDecoder.forEachLine(

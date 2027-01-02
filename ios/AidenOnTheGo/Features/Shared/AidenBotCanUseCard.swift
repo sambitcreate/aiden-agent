@@ -56,7 +56,8 @@ struct AidenBotCanUseCard: View {
             }
             ForEach(shown) { item in
                 if let access = item.access, let tone = access.tone {
-                    AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .chip(access.title, tone: tone))
+                    AidenSettingsRow(
+                        icon: item.symbol, title: "\(item.title)", accessory: .chip(access.title, tone: tone))
                 } else if let access = item.access {
                     AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .value(access.title))
                 } else {
@@ -83,7 +84,8 @@ struct AidenBotCanUseCard: View {
                 AidenBotCapabilityItem(id: "files", symbol: "folder", title: "Files", access: .asksFirst),
                 AidenBotCapabilityItem(id: "web", symbol: "globe", title: "Web", access: .allowed),
                 AidenBotCapabilityItem(id: "mail", symbol: "envelope", title: "Mail", access: .off),
-                AidenBotCapabilityItem(id: "computer", symbol: "desktopcomputer", title: "Computer", access: .asksFirst),
+                AidenBotCapabilityItem(
+                    id: "computer", symbol: "desktopcomputer", title: "Computer", access: .asksFirst),
             ],
             onManage: {}
         )

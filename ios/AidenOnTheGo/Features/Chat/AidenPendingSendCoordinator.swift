@@ -113,7 +113,8 @@ final class AidenPendingSendCoordinator {
         do {
             pendingSend = try await draftStore.loadPendingSend(session: session, deviceId: deviceId)
         } catch {
-            sendRecoveryError = "The saved send could not be read. Check the conversation on your computer before dismissing it and sending again."
+            sendRecoveryError =
+                "The saved send could not be read. Check the conversation on your computer before dismissing it and sending again."
         }
     }
 
@@ -263,7 +264,8 @@ final class AidenPendingSendCoordinator {
             rateLimitRetryState = .refusedBecauseBusy
             return true
         }
-        let delay: Duration = error.serverRetryAfterSeconds.map { .seconds($0) }
+        let delay: Duration =
+            error.serverRetryAfterSeconds.map { .seconds($0) }
             ?? .milliseconds(AidenTerminalReconciliation.retryDelayMilliseconds(attempt: rateLimitedSendRetries))
         rateLimitedSendRetries += 1
         rateLimitedSendRetryTask?.cancel()

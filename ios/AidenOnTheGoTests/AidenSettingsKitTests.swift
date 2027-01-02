@@ -8,7 +8,9 @@ final class AidenSettingsKitTests: XCTestCase {
 
     private var everyPalette: [(String, AidenPalette)] {
         AidenThemePresetID.allCases.flatMap { preset in
-            [ColorScheme.light, .dark].map { ("\(preset)/\($0)", AidenThemeCatalog.palette(preset: preset, scheme: $0)) }
+            [ColorScheme.light, .dark].map {
+                ("\(preset)/\($0)", AidenThemeCatalog.palette(preset: preset, scheme: $0))
+            }
         }
     }
 
@@ -34,7 +36,9 @@ final class AidenSettingsKitTests: XCTestCase {
             var box: Box?
             for y in 0..<height {
                 for x in 0..<width where test(x, y) {
-                    box = (min(box?.minX ?? x, x), max(box?.maxX ?? x, x), min(box?.minY ?? y, y), max(box?.maxY ?? y, y))
+                    box = (
+                        min(box?.minX ?? x, x), max(box?.maxX ?? x, x), min(box?.minY ?? y, y), max(box?.maxY ?? y, y)
+                    )
                 }
             }
             return box
@@ -47,17 +51,20 @@ final class AidenSettingsKitTests: XCTestCase {
     }
 
     private func draw<V: View>(_ view: V, palette: AidenPalette? = nil, scale: CGFloat = 1) throws -> Bitmap {
-        let renderer = ImageRenderer(content: view
-            .environment(\.aidenPalette, palette ?? self.palette)
-            .environment(\.displayScale, scale))
+        let renderer = ImageRenderer(
+            content:
+                view
+                .environment(\.aidenPalette, palette ?? self.palette)
+                .environment(\.displayScale, scale))
         renderer.scale = scale
         let image = try XCTUnwrap(renderer.cgImage, "drew nothing")
         var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
-        let context = try XCTUnwrap(CGContext(
-            data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8,
-            bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
+        let context = try XCTUnwrap(
+            CGContext(
+                data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         return Bitmap(width: image.width, height: image.height, bytes: bytes)
     }
@@ -65,7 +72,8 @@ final class AidenSettingsKitTests: XCTestCase {
     /// Draws `view` in an on-screen window at 1x, for views (a scroll view)
     /// that an `ImageRenderer` does not draw.
     private func drawInWindow<V: View>(_ view: V, size: CGSize) throws -> Bitmap {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first, "no window scene")
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first, "no window scene")
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: size)
         let host = UIHostingController(rootView: view)
@@ -81,11 +89,12 @@ final class AidenSettingsKitTests: XCTestCase {
         }
         let cgImage = try XCTUnwrap(image.cgImage)
         var bytes = [UInt8](repeating: 0, count: cgImage.width * cgImage.height * 4)
-        let context = try XCTUnwrap(CGContext(
-            data: &bytes, width: cgImage.width, height: cgImage.height, bitsPerComponent: 8,
-            bytesPerRow: cgImage.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
+        let context = try XCTUnwrap(
+            CGContext(
+                data: &bytes, width: cgImage.width, height: cgImage.height, bitsPerComponent: 8,
+                bytesPerRow: cgImage.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
         return Bitmap(width: cgImage.width, height: cgImage.height, bytes: bytes)
     }
@@ -96,7 +105,8 @@ final class AidenSettingsKitTests: XCTestCase {
     /// order at every size.
     func testEveryTypeStepFollowsTheInAppTextSizeAndKeepsItsOrder() {
         for size in 12...18 {
-            let sizes = Dictionary(uniqueKeysWithValues: AidenTypeScale.allCases.map { ($0, $0.pointSize(uiFontSize: size)) })
+            let sizes = Dictionary(
+                uniqueKeysWithValues: AidenTypeScale.allCases.map { ($0, $0.pointSize(uiFontSize: size)) })
             XCTAssertEqual(sizes[.rowTitle], CGFloat(size), "a row title is the app's body text")
             XCTAssertGreaterThan(sizes[.statHero]!, sizes[.rowTitle]!)
             XCTAssertLessThan(sizes[.sectionCaption]!, sizes[.rowTitle]!)
@@ -104,7 +114,8 @@ final class AidenSettingsKitTests: XCTestCase {
             XCTAssertLessThanOrEqual(sizes[.footnote]!, sizes[.rowValue]!)
             if size > 12 {
                 for step in AidenTypeScale.allCases {
-                    XCTAssertGreaterThanOrEqual(step.pointSize(uiFontSize: size), step.pointSize(uiFontSize: size - 1), "\(step)")
+                    XCTAssertGreaterThanOrEqual(
+                        step.pointSize(uiFontSize: size), step.pointSize(uiFontSize: size - 1), "\(step)")
                 }
             }
         }
@@ -132,12 +143,13 @@ final class AidenSettingsKitTests: XCTestCase {
     /// the system face, not twice over.
     func testTheHumanistFaceScalesOnceAtTheLargestTextSize() throws {
         func height(_ font: AidenUIFontID) throws -> Double {
-            Double(try draw(
-                Text("Settings").aidenType(.rowTitle)
-                    .fixedSize()
-                    .environment(\.dynamicTypeSize, .accessibility5)
-                    .environment(\.aidenUIFont, font)
-            ).height)
+            Double(
+                try draw(
+                    Text("Settings").aidenType(.rowTitle)
+                        .fixedSize()
+                        .environment(\.dynamicTypeSize, .accessibility5)
+                        .environment(\.aidenUIFont, font)
+                ).height)
         }
         let system = try height(.system)
         let humanist = try height(.humanist)
@@ -159,7 +171,8 @@ final class AidenSettingsKitTests: XCTestCase {
             }
             let large = try height(.large)
             let accessibility = try height(.accessibility5)
-            XCTAssertLessThanOrEqual(abs(large - accessibility), 1, "\(font): \(large) at Large, \(accessibility) at AX5")
+            XCTAssertLessThanOrEqual(
+                abs(large - accessibility), 1, "\(font): \(large) at Large, \(accessibility) at AX5")
         }
     }
 
@@ -169,7 +182,8 @@ final class AidenSettingsKitTests: XCTestCase {
     /// every theme, with no outline to carry it.
     func testACardStandsOffItsPageInEveryTheme() {
         for (name, p) in everyPalette {
-            let ratio = Color.contrastRatio(AidenSettingsTokens.cardFillHex(p), AidenSettingsTokens.pageBackgroundHex(p))
+            let ratio = Color.contrastRatio(
+                AidenSettingsTokens.cardFillHex(p), AidenSettingsTokens.pageBackgroundHex(p))
             XCTAssertGreaterThanOrEqual(ratio, AidenSettingsTokens.cardToPageContrast, name)
         }
     }
@@ -190,9 +204,12 @@ final class AidenSettingsKitTests: XCTestCase {
         // Wherever the safe area puts it, some line holds the card in the
         // middle and the page at the edge, outside the page padding.
         let cardLines = (0..<bitmap.height).filter { bitmap.matches(160, $0, AidenSettingsTokens.cardFillHex(p)) }
-        XCTAssertGreaterThanOrEqual(cardLines.count, 50, "a 60pt card; the middle column reads \(bitmap.rgb(160, bitmap.height / 2))")
+        XCTAssertGreaterThanOrEqual(
+            cardLines.count, 50, "a 60pt card; the middle column reads \(bitmap.rgb(160, bitmap.height / 2))")
         for y in cardLines {
-            XCTAssertTrue(bitmap.matches(4, y, AidenSettingsTokens.pageBackgroundHex(p)), "page beside the card at \(y): \(bitmap.rgb(4, y))")
+            XCTAssertTrue(
+                bitmap.matches(4, y, AidenSettingsTokens.pageBackgroundHex(p)),
+                "page beside the card at \(y): \(bitmap.rgb(4, y))")
         }
     }
 
@@ -200,7 +217,8 @@ final class AidenSettingsKitTests: XCTestCase {
     /// holds 3:1 on a card in every theme.
     func testSecondaryMarksHoldThreeToOneOnACardInEveryTheme() {
         for (name, p) in everyPalette {
-            XCTAssertGreaterThanOrEqual(Color.contrastRatio(p.secondaryHex, AidenSettingsTokens.cardFillHex(p)), 3, name)
+            XCTAssertGreaterThanOrEqual(
+                Color.contrastRatio(p.secondaryHex, AidenSettingsTokens.cardFillHex(p)), 3, name)
         }
     }
 
@@ -281,10 +299,11 @@ final class AidenSettingsKitTests: XCTestCase {
             let titleOnly = try row(.none)
             let withValue = try row(.value("Slate"))
             let title = try XCTUnwrap(titleOnly.bounds { !titleOnly.matches($0, $1, palette.raisedHex, tolerance: 8) })
-            let value = try XCTUnwrap(withValue.bounds { x, y in
-                !withValue.matches(x, y, palette.raisedHex, tolerance: 8)
-                    && (y >= titleOnly.height || titleOnly.matches(x, y, palette.raisedHex, tolerance: 8))
-            })
+            let value = try XCTUnwrap(
+                withValue.bounds { x, y in
+                    !withValue.matches(x, y, palette.raisedHex, tolerance: 8)
+                        && (y >= titleOnly.height || titleOnly.matches(x, y, palette.raisedHex, tolerance: 8))
+                })
             return (title, value)
         }
         let large = try boxes(.large)
@@ -319,10 +338,15 @@ final class AidenSettingsKitTests: XCTestCase {
                     let midX = bitmap.width / 2
                     let midY = bitmap.height / 2
                     for y in [20, 21] {
-                        XCTAssertTrue(bitmap.matches(midX, y, fill, tolerance: 4), "\(name): top edge row \(y) \(bitmap.rgb(midX, y)) vs \(fill)")
+                        XCTAssertTrue(
+                            bitmap.matches(midX, y, fill, tolerance: 4),
+                            "\(name): top edge row \(y) \(bitmap.rgb(midX, y)) vs \(fill)")
                     }
-                    XCTAssertTrue(bitmap.matches(midX, 19, p.canvasHex, tolerance: 4), "\(name): just above the top edge")
-                    XCTAssertTrue(bitmap.matches(21, midY, fill, tolerance: 4), "\(name): left end \(bitmap.rgb(21, midY)) vs \(fill)")
+                    XCTAssertTrue(
+                        bitmap.matches(midX, 19, p.canvasHex, tolerance: 4), "\(name): just above the top edge")
+                    XCTAssertTrue(
+                        bitmap.matches(21, midY, fill, tolerance: 4),
+                        "\(name): left end \(bitmap.rgb(21, midY)) vs \(fill)")
                     XCTAssertTrue(bitmap.matches(19, midY, p.canvasHex, tolerance: 4), "\(name): just left of the end")
                 }
             }
@@ -335,8 +359,10 @@ final class AidenSettingsKitTests: XCTestCase {
     func testANeutralChipLabelReadsOnItsFillInEveryTheme() {
         for (name, p) in everyPalette {
             for ground in [AidenSettingsTokens.pageBackgroundHex(p), AidenSettingsTokens.cardFillHex(p)] {
-                let fill = Color.mixHex(ground, AidenStatusTone.neutral.fillHex(p), fraction: AidenPalette.statusChipFillOpacity)
-                XCTAssertGreaterThanOrEqual(Color.contrastRatio(AidenStatusTone.neutral.textHex(p), fill), 4.5, "\(name) on \(ground)")
+                let fill = Color.mixHex(
+                    ground, AidenStatusTone.neutral.fillHex(p), fraction: AidenPalette.statusChipFillOpacity)
+                XCTAssertGreaterThanOrEqual(
+                    Color.contrastRatio(AidenStatusTone.neutral.textHex(p), fill), 4.5, "\(name) on \(ground)")
             }
         }
     }
@@ -351,7 +377,8 @@ final class AidenSettingsKitTests: XCTestCase {
         XCTAssertEqual(Pill.step(from: "Monthly", by: 1, in: options), "Monthly")
         XCTAssertEqual(Pill.step(from: "Daily", by: -1, in: options), "Daily")
         XCTAssertEqual(Pill.step(from: "Weekly", by: -1, in: options), "Daily")
-        XCTAssertEqual(Pill.step(from: "Yearly", by: 1, in: options), "Weekly", "an unknown choice starts from the first")
+        XCTAssertEqual(
+            Pill.step(from: "Yearly", by: 1, in: options), "Weekly", "an unknown choice starts from the first")
         XCTAssertNil(Pill.step(from: "Daily", by: 1, in: []))
     }
 
@@ -361,7 +388,12 @@ final class AidenSettingsKitTests: XCTestCase {
         var stored = "Daily"
         var writes = 0
         let pill = AidenPillSegmentedControl(
-            selection: Binding(get: { stored }, set: { stored = $0; writes += 1 }),
+            selection: Binding(
+                get: { stored },
+                set: {
+                    stored = $0
+                    writes += 1
+                }),
             options: ["Daily", "Weekly", "Monthly"],
             accessibilityLabel: "Period"
         ) { "\($0)" }
@@ -429,7 +461,8 @@ final class AidenSettingsKitTests: XCTestCase {
         )
         // The first square spans (300 - 9 * 4) / 10 = 26.4pt; its centre is 13.2pt in.
         let centre = Int(13.2 * 2)
-        XCTAssertTrue(bitmap.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(bitmap.rgb(centre, centre))")
+        XCTAssertTrue(
+            bitmap.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(bitmap.rgb(centre, centre))")
     }
 
     /// While loading, a square is a whole skeleton square, never the empty
@@ -438,9 +471,12 @@ final class AidenSettingsKitTests: XCTestCase {
         let days = (1...10).map { AidenUsageHeatmapDay(date: "2026-11-\($0)", tokens: 0) }
         func drawn(isPlaceholder: Bool) throws -> Bitmap {
             try draw(
-                AidenHeatmap(days: days, isPlaceholder: isPlaceholder, value: { Double($0.tokens) }, accessibilitySummary: "Loading")
-                    .frame(width: 300)
-                    .background(palette.raised),
+                AidenHeatmap(
+                    days: days, isPlaceholder: isPlaceholder, value: { Double($0.tokens) },
+                    accessibilitySummary: "Loading"
+                )
+                .frame(width: 300)
+                .background(palette.raised),
                 scale: 2
             )
         }
@@ -452,7 +488,8 @@ final class AidenSettingsKitTests: XCTestCase {
         XCTAssertNotEqual(empty.rgb(edge, centre), empty.rgb(centre, centre), "An empty day is a dot")
 
         let loading = try drawn(isPlaceholder: true)
-        XCTAssertFalse(loading.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(loading.rgb(centre, centre))")
+        XCTAssertFalse(
+            loading.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(loading.rgb(centre, centre))")
         XCTAssertEqual(loading.rgb(edge, centre), loading.rgb(centre, centre), "A loading day is a filled square")
         XCTAssertFalse(loading.matches(centre, centre, palette.raisedHex, tolerance: 2), "The square shows on the card")
     }

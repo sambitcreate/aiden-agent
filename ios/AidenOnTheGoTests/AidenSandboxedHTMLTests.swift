@@ -59,7 +59,8 @@ final class AidenSandboxedHTMLTests: XCTestCase {
         XCTAssertEqual(decide("about:blank", mainFrame: false), .allow)
         XCTAssertEqual(decide("https://example.com/frame", mainFrame: false), .cancel)
         XCTAssertEqual(decide("data:text/html,hi", mainFrame: false), .cancel)
-        XCTAssertEqual(AidenPreviewNavigation.decision(url: nil, isMainFrame: true, isLinkTap: false, hasLoaded: false), .cancel)
+        XCTAssertEqual(
+            AidenPreviewNavigation.decision(url: nil, isMainFrame: true, isLinkTap: false, hasLoaded: false), .cancel)
     }
 
     // MARK: Network rules
@@ -126,7 +127,9 @@ final class AidenSandboxedHTMLTests: XCTestCase {
         control.stopLoading()
         controlListener.stop()
         guard controlResult == .completed else {
-            throw XCTSkip("\(name): a plain web view on this simulator never reached a loopback listener, so there is no control to compare the preview against")
+            throw XCTSkip(
+                "\(name): a plain web view on this simulator never reached a loopback listener, so there is no control to compare the preview against"
+            )
         }
 
         // Sandboxed: nothing connects, for as long as the control needed and more.
@@ -137,13 +140,15 @@ final class AidenSandboxedHTMLTests: XCTestCase {
         listener.onAccept = { connected.fulfill() }
 
         let finished = expectation(description: "\(name): sandboxed page finishes loading")
-        let (webView, _) = try showSandboxed(Self.page(body(listener.port)), allowsScripts: true, onFinish: { finished.fulfill() })
+        let (webView, _) = try showSandboxed(
+            Self.page(body(listener.port)), allowsScripts: true, onFinish: { finished.fulfill() })
         await fulfillment(of: [finished], timeout: Self.pageLoadTimeout)
         // The page's scripts did run; they were stopped at the network, not before it.
-        let ran = try await webView.callAsyncJavaScript(
-            "return document.documentElement.dataset.ran ?? null",
-            contentWorld: .page
-        ) as? String
+        let ran =
+            try await webView.callAsyncJavaScript(
+                "return document.documentElement.dataset.ran ?? null",
+                contentWorld: .page
+            ) as? String
         XCTAssertEqual(ran, "1", name)
 
         let wait = Double(controlTook.components.seconds) + Double(controlTook.components.attoseconds) / 1e18 + 2
@@ -156,19 +161,19 @@ final class AidenSandboxedHTMLTests: XCTestCase {
 
     func testPreviewPagesCannotOpenWebRTCConnections() async throws {
         let page = """
-        <!doctype html><html><body><p>main</p>\
-        <iframe srcdoc="<p>child</p>"></iframe></body></html>
-        """
+            <!doctype html><html><body><p>main</p>\
+            <iframe srcdoc="<p>child</p>"></iframe></body></html>
+            """
         // The main frame, the srcdoc iframe, and a frame the page creates
         // itself afterwards to fetch a fresh copy of the constructor.
         let probe = """
-        const made = document.createElement('iframe');
-        document.body.appendChild(made);
-        return [typeof RTCPeerConnection, typeof webkitRTCPeerConnection, typeof RTCDataChannel,
-                typeof frames[0].RTCPeerConnection, typeof frames[0].webkitRTCPeerConnection,
-                typeof frames[0].RTCDataChannel, typeof made.contentWindow.RTCPeerConnection,
-                typeof WebTransport, typeof made.contentWindow.WebTransport]
-        """
+            const made = document.createElement('iframe');
+            document.body.appendChild(made);
+            return [typeof RTCPeerConnection, typeof webkitRTCPeerConnection, typeof RTCDataChannel,
+                    typeof frames[0].RTCPeerConnection, typeof frames[0].webkitRTCPeerConnection,
+                    typeof frames[0].RTCDataChannel, typeof made.contentWindow.RTCPeerConnection,
+                    typeof WebTransport, typeof made.contentWindow.WebTransport]
+            """
 
         // Control: WebRTC exists in a plain web view, so "undefined" below is the sandbox's doing.
         let controlConfiguration = WKWebViewConfiguration()
@@ -189,7 +194,6 @@ final class AidenSandboxedHTMLTests: XCTestCase {
         let types = try await webView.callAsyncJavaScript(probe, contentWorld: .page) as? [String]
         XCTAssertEqual(types, Array(repeating: "undefined", count: 9))
     }
-
 
     // MARK: Link offers
 
@@ -256,11 +260,11 @@ final class AidenSandboxedHTMLTests: XCTestCase {
 
     func testScriptedLinkClicksOfferNothingWithoutATouch() async throws {
         let page = """
-        <!doctype html><html><body>\
-        <a id="same" href="https://example.com/same">same</a>\
-        <a id="blank" target="_blank" href="https://example.com/blank">blank</a>\
-        </body></html>
-        """
+            <!doctype html><html><body>\
+            <a id="same" href="https://example.com/same">same</a>\
+            <a id="blank" target="_blank" href="https://example.com/blank">blank</a>\
+            </body></html>
+            """
         let clicks = "for (let i = 0; i < 5; i++) { same.click(); blank.click(); }"
         var offers: [URL] = []
         let finished = expectation(description: "page finishes loading")
@@ -365,13 +369,13 @@ final class AidenSandboxedHTMLTests: XCTestCase {
             bodySize: 16
         )
         let probe = """
-        const style = (element) => getComputedStyle(element);
-        const p = document.querySelector('p');
-        return [style(document.documentElement).backgroundColor, style(document.body).backgroundColor,
-                style(document.body).color, style(p).color, style(document.body).fontSize,
-                style(document.body).paddingTop, style(document.querySelector('a')).color,
-                style(document.querySelector('a')).textDecorationLine]
-        """
+            const style = (element) => getComputedStyle(element);
+            const p = document.querySelector('p');
+            return [style(document.documentElement).backgroundColor, style(document.body).backgroundColor,
+                    style(document.body).color, style(p).color, style(document.body).fontSize,
+                    style(document.body).paddingTop, style(document.querySelector('a')).color,
+                    style(document.querySelector('a')).textDecorationLine]
+            """
         let page = "<!doctype html><html><body><p>plain</p><a href=\"#x\">link</a></body></html>"
 
         // Unstyled: the canvas behind the page, the palette's text, Aiden's body size,
@@ -380,25 +384,30 @@ final class AidenSandboxedHTMLTests: XCTestCase {
         let (plain, _) = try showSandboxed(page, allowsScripts: false, themeCSS: css, onFinish: { finished.fulfill() })
         await fulfillment(of: [finished], timeout: Self.pageLoadTimeout)
         let plainStyles = try await plain.callAsyncJavaScript(probe, contentWorld: .defaultClient) as? [String]
-        XCTAssertEqual(plainStyles, [
-            "rgb(246, 247, 249)", "rgba(0, 0, 0, 0)", "rgb(61, 63, 65)", "rgb(61, 63, 65)",
-            "16px", "16px", "rgb(31, 34, 40)", "underline",
-        ])
+        XCTAssertEqual(
+            plainStyles,
+            [
+                "rgb(246, 247, 249)", "rgba(0, 0, 0, 0)", "rgb(61, 63, 65)", "rgb(61, 63, 65)",
+                "16px", "16px", "rgb(31, 34, 40)", "underline",
+            ])
 
         // The page's own rules, even bare element selectors, beat the theme.
         let styled = """
-        <!doctype html><html><head><style>html{background:rgb(9, 9, 9)}\
-        body{background:rgb(1, 2, 3);padding:0;font-size:10px}p{color:rgb(4, 5, 6)}a{color:rgb(7, 8, 9);text-decoration:none}</style>\
-        </head><body><p>plain</p><a href="#x">link</a></body></html>
-        """
+            <!doctype html><html><head><style>html{background:rgb(9, 9, 9)}\
+            body{background:rgb(1, 2, 3);padding:0;font-size:10px}p{color:rgb(4, 5, 6)}a{color:rgb(7, 8, 9);text-decoration:none}</style>\
+            </head><body><p>plain</p><a href="#x">link</a></body></html>
+            """
         let styledFinished = expectation(description: "styled page finishes")
-        let (own, _) = try showSandboxed(styled, allowsScripts: false, themeCSS: css, onFinish: { styledFinished.fulfill() })
+        let (own, _) = try showSandboxed(
+            styled, allowsScripts: false, themeCSS: css, onFinish: { styledFinished.fulfill() })
         await fulfillment(of: [styledFinished], timeout: Self.pageLoadTimeout)
         let ownStyles = try await own.callAsyncJavaScript(probe, contentWorld: .defaultClient) as? [String]
-        XCTAssertEqual(ownStyles, [
-            "rgb(9, 9, 9)", "rgb(1, 2, 3)", "rgb(61, 63, 65)", "rgb(4, 5, 6)",
-            "10px", "0px", "rgb(7, 8, 9)", "none",
-        ])
+        XCTAssertEqual(
+            ownStyles,
+            [
+                "rgb(9, 9, 9)", "rgb(1, 2, 3)", "rgb(61, 63, 65)", "rgb(4, 5, 6)",
+                "10px", "0px", "rgb(7, 8, 9)", "none",
+            ])
     }
 
     // MARK: Workspace files
@@ -463,29 +472,44 @@ final class AidenSandboxedHTMLTests: XCTestCase {
 
     /// Every way a page can name a remote resource, each pointing at the listener.
     private static let networkVectors: [(name: String, body: (UInt16) -> String)] = [
-        ("img and stylesheet", { port in
-            "<link rel=\"stylesheet\" href=\"http://localhost:\(port)/s.css\"><img src=\"http://localhost:\(port)/i.png\">"
-        }),
+        (
+            "img and stylesheet",
+            { port in
+                "<link rel=\"stylesheet\" href=\"http://localhost:\(port)/s.css\"><img src=\"http://localhost:\(port)/i.png\">"
+            }
+        ),
         // dns-prefetch cannot be seen by a TCP listener and WebTransport is
         // not exposed on this iOS; they ride along with fetch and WebSocket.
-        ("fetch, WebSocket, WebTransport, dns-prefetch", { port in
-            """
-            <link rel="dns-prefetch" href="//localhost">
-            <script>fetch('http://localhost:\(port)/f');new WebSocket('ws://localhost:\(port)/w');
-            try { new WebTransport('https://localhost:\(port)/wt') } catch (_) {}</script>
-            """
-        }),
+        (
+            "fetch, WebSocket, WebTransport, dns-prefetch",
+            { port in
+                """
+                <link rel="dns-prefetch" href="//localhost">
+                <script>fetch('http://localhost:\(port)/f');new WebSocket('ws://localhost:\(port)/w');
+                try { new WebTransport('https://localhost:\(port)/wt') } catch (_) {}</script>
+                """
+            }
+        ),
         ("meta refresh", { port in "<meta http-equiv=\"refresh\" content=\"0;url=http://localhost:\(port)/r\">" }),
         ("preconnect http", { port in "<link rel=\"preconnect\" href=\"http://localhost:\(port)\">" }),
         ("preconnect https", { port in "<link rel=\"preconnect\" href=\"https://localhost:\(port)\">" }),
-        ("video", { port in "<video preload=\"auto\" src=\"http://localhost:\(port)/v.mp4\" muted playsinline></video>" }),
+        (
+            "video",
+            { port in "<video preload=\"auto\" src=\"http://localhost:\(port)/v.mp4\" muted playsinline></video>" }
+        ),
         ("audio", { port in "<audio preload=\"auto\" src=\"http://localhost:\(port)/a.mp3\"></audio>" }),
-        ("inline SVG image http", { port in
-            "<svg width=\"10\" height=\"10\"><image href=\"http://localhost:\(port)/i.svg\" width=\"10\" height=\"10\"/></svg>"
-        }),
-        ("inline SVG image https", { port in
-            "<svg width=\"10\" height=\"10\"><image href=\"https://localhost:\(port)/i.svg\" width=\"10\" height=\"10\"/></svg>"
-        }),
+        (
+            "inline SVG image http",
+            { port in
+                "<svg width=\"10\" height=\"10\"><image href=\"http://localhost:\(port)/i.svg\" width=\"10\" height=\"10\"/></svg>"
+            }
+        ),
+        (
+            "inline SVG image https",
+            { port in
+                "<svg width=\"10\" height=\"10\"><image href=\"https://localhost:\(port)/i.svg\" width=\"10\" height=\"10\"/></svg>"
+            }
+        ),
         ("iframe", { port in "<iframe src=\"http://localhost:\(port)/\"></iframe>" }),
         ("sendBeacon", { port in "<script>navigator.sendBeacon('http://localhost:\(port)/b', 'x')</script>" }),
         ("EventSource", { port in "<script>new EventSource('http://localhost:\(port)/e')</script>" }),
@@ -595,7 +619,7 @@ private final class LoopbackListener {
                 switch state {
                 case .ready:
                     if once.claim() { continuation.resume() }
-                case let .failed(error):
+                case .failed(let error):
                     if once.claim() { continuation.resume(throwing: error) }
                 default:
                     break

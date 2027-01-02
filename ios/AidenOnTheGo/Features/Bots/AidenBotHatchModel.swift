@@ -82,13 +82,15 @@ struct AidenBotHatchFlow: Equatable, Sendable {
 /// What Meet your Bot says and shows.
 enum AidenBotHatchCopy {
     static let bubble = "What can I take off your plate?"
-    static let intro = "Bots are always-on helpers that run on your computer. They remember what matters, follow routines, and ask before they act."
+    static let intro =
+        "Bots are always-on helpers that run on your computer. They remember what matters, follow routines, and ask before they act."
     static let namePrompt = "Name your Bot"
     static let nameFooter = "It asks what you want help with in its first message."
     static let computerTitle = "Where it lives"
     static let computerFooter = "It works on this computer, even while your phone is away."
     static let connectionsTitle = "What it can use"
-    static let fullAccess = "It can use everything your computer allows. You can change this later in the Bot’s settings."
+    static let fullAccess =
+        "It can use everything your computer allows. You can change this later in the Bot’s settings."
     static let needsModel = "It needs an AI model before it can reply. Choose one on your computer."
     static let connectLater = "To connect more, like Gmail or Slack, ask it in chat."
     static let nothingYet = "Nothing is connected on this computer yet. Ask it in chat to connect something."
@@ -117,20 +119,30 @@ enum AidenBotHatchCopy {
     static func canUseItems(_ catalog: AidenBotCapabilityCatalog) -> [AidenBotCapabilityItem] {
         var items: [AidenBotCapabilityItem] = []
         for option in catalog.connections where option.available {
-            items.append(AidenBotCapabilityItem(id: option.id, symbol: symbol(for: option, fallback: "link"), title: option.label, access: .allowed))
+            items.append(
+                AidenBotCapabilityItem(
+                    id: option.id, symbol: symbol(for: option, fallback: "link"), title: option.label, access: .allowed)
+            )
         }
         for option in catalog.otherCapabilities where option.available {
-            items.append(AidenBotCapabilityItem(id: option.id, symbol: symbol(for: option, fallback: "sparkles"), title: option.label, access: .allowed))
+            items.append(
+                AidenBotCapabilityItem(
+                    id: option.id, symbol: symbol(for: option, fallback: "sparkles"), title: option.label,
+                    access: .allowed))
         }
         if catalog.fileScopes.contains(where: \.available) {
             items.append(AidenBotCapabilityItem(id: "aiden-files", symbol: "folder", title: "Files", access: .allowed))
         }
         if catalog.shellAvailable {
-            items.append(AidenBotCapabilityItem(id: "aiden-terminal", symbol: "terminal", title: "Terminal", access: .allowed))
+            items.append(
+                AidenBotCapabilityItem(id: "aiden-terminal", symbol: "terminal", title: "Terminal", access: .allowed))
         }
         if catalog.skillsEnabled {
             for option in catalog.skills where option.available {
-                items.append(AidenBotCapabilityItem(id: option.id, symbol: symbol(for: option, fallback: "puzzlepiece.extension"), title: option.label, access: .allowed))
+                items.append(
+                    AidenBotCapabilityItem(
+                        id: option.id, symbol: symbol(for: option, fallback: "puzzlepiece.extension"),
+                        title: option.label, access: .allowed))
             }
         }
         return items

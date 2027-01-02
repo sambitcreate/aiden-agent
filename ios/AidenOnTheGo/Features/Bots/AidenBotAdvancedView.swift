@@ -3,7 +3,8 @@ import SwiftUI
 /// Copy for an Advanced Save that didn't stick, shown by the screen behind it.
 enum AidenBotAdvancedCopy {
     static let unreachable = "Aiden couldn’t reach your computer, so Advanced wasn’t saved. Open it to try again."
-    static let changedOnMac = "Something changed on your computer, so Advanced wasn’t saved. Open it to check and save again."
+    static let changedOnMac =
+        "Something changed on your computer, so Advanced wasn’t saved. Open it to check and save again."
     static let couldNotCheck = "Aiden couldn’t check what Advanced saved. Open it again to see."
 }
 
@@ -43,7 +44,9 @@ func aidenBotAdvancedSave(
         return try await aidenBotWithin(requestLimit) { try await call.call() }
     }
     do {
-        guard await operations.waitForConnection(connectionHold) else { return .failed(AidenBotAdvancedCopy.unreachable) }
+        guard await operations.waitForConnection(connectionHold) else {
+            return .failed(AidenBotAdvancedCopy.unreachable)
+        }
         var latest = baseline
         if let patch = try draft.identityPatch(comparedTo: baseline) {
             latest = try await bounded { try await operations.updateIdentity(baseline.revision, patch) }
@@ -175,7 +178,7 @@ struct AidenBotAdvancedView: View {
                 titleVisibility: .visible
             ) {
                 Button("Discard Changes", role: .destructive) { dismiss() }
-                Button("Keep Editing", role: .cancel) { }
+                Button("Keep Editing", role: .cancel) {}
             }
     }
 
@@ -262,14 +265,18 @@ struct AidenBotAdvancedView: View {
     @ViewBuilder
     private var messagingSection: some View {
         if let bot = baselineBot,
-           coordinator.botInstallation(on: machine)?.hasNegotiatedAccess(to: .botMessaging) == true,
-           bot.botMessaging != nil {
-            AidenBotMessagingSection(coordinator: coordinator, machine: machine, bot: bot, locked: isDirty || !canWrite) { saved in
+            coordinator.botInstallation(on: machine)?.hasNegotiatedAccess(to: .botMessaging) == true,
+            bot.botMessaging != nil
+        {
+            AidenBotMessagingSection(coordinator: coordinator, machine: machine, bot: bot, locked: isDirty || !canWrite)
+            { saved in
                 if let catalog, let draft, let baselineBot {
                     if let rebased = try? aidenBotEditorRebasedDraft(
                         draft, baseline: baselineBot, baselineCatalog: catalog,
                         authoritative: saved, authoritativeCatalog: catalog
-                    ) { self.draft = rebased }
+                    ) {
+                        self.draft = rebased
+                    }
                 }
                 baselineBot = saved
                 if let context = try? coordinator.botContext(on: machine) { cacheDetail(saved, for: context) }
@@ -360,7 +367,9 @@ struct AidenBotAdvancedView: View {
                     openChatActivity(baselineBot)
                 } label: {
                     HStack {
-                        LabeledContent(AidenBotChatActivityCopy.title, value: AidenBotChatActivityCopy.summary(baselineBot.chatActivity))
+                        LabeledContent(
+                            AidenBotChatActivityCopy.title,
+                            value: AidenBotChatActivityCopy.summary(baselineBot.chatActivity))
                         Image(systemName: "chevron.right")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(palette.secondary.opacity(0.6))
@@ -371,7 +380,11 @@ struct AidenBotAdvancedView: View {
                 .buttonStyle(.plain)
                 .disabled(isDirty)
             } footer: {
-                Text(isDirty ? "Save or cancel your changes first." : "How its status line reads while it works. Each computer’s Show tool activity switch decides whether to show the steps.")
+                Text(
+                    isDirty
+                        ? "Save or cancel your changes first."
+                        : "How its status line reads while it works. Each computer’s Show tool activity switch decides whether to show the steps."
+                )
             }
         }
     }
@@ -436,7 +449,7 @@ struct AidenBotAdvancedView: View {
                 Toggle(isOn: optionBinding(id: option.id, available: option.available, keyPath: \.fileScopeIDs)) {
                     Text(optionTitle(option.label, available: option.available))
                 }
-                    .aidenSwitchStyle()
+                .aidenSwitchStyle()
             }
             Toggle("Run commands", isOn: shellBinding(catalog))
                 .aidenSwitchStyle()
@@ -460,7 +473,7 @@ struct AidenBotAdvancedView: View {
                     Toggle(isOn: optionBinding(id: option.id, available: option.available, keyPath: keyPath)) {
                         Text(aidenBotCapabilityOptionTitle(option, isSelected: selected.contains(option.id)))
                     }
-                        .aidenSwitchStyle()
+                    .aidenSwitchStyle()
                 }
             } header: {
                 Text(title)
@@ -490,7 +503,8 @@ struct AidenBotAdvancedView: View {
 
     private func recommendedDraft(_ catalog: AidenBotCapabilityCatalog) -> AidenBotEditorDraft? {
         guard var next = draft,
-              let recommended = AidenBotCustomAccessDraft(catalog: catalog) else { return nil }
+            let recommended = AidenBotCustomAccessDraft(catalog: catalog)
+        else { return nil }
         next.customAccess.providerID = recommended.providerID
         next.customAccess.modelID = recommended.modelID
         next.visionProviderID = nil
@@ -577,12 +591,14 @@ struct AidenBotAdvancedView: View {
             let context = try coordinator.botContext(on: machine)
             requestContext = context
             guard coordinator.holds(context), sessionIdentity.pairing == expectedSession.pairing else { return }
-            if draft == nil, let cached = await AidenBotCache.shared.load(
-                instanceId: context.instanceId,
-                deviceId: context.deviceId
-            ), let cachedCatalog = cached.catalog(forBotID: botID),
-               let cachedBot = cached.details.first(where: { $0.id == botID }),
-               let cachedDraft = AidenBotEditorDraft(detail: cachedBot, catalog: cachedCatalog) {
+            if draft == nil,
+                let cached = await AidenBotCache.shared.load(
+                    instanceId: context.instanceId,
+                    deviceId: context.deviceId
+                ), let cachedCatalog = cached.catalog(forBotID: botID),
+                let cachedBot = cached.details.first(where: { $0.id == botID }),
+                let cachedDraft = AidenBotEditorDraft(detail: cachedBot, catalog: cachedCatalog)
+            {
                 guard coordinator.holds(context), sessionIdentity.pairing == expectedSession.pairing else { return }
                 catalog = cachedCatalog
                 baselineBot = cachedBot
@@ -596,7 +612,8 @@ struct AidenBotAdvancedView: View {
             async let detailRequest = client.bot(id: botID)
             let (loadedCatalog, loadedBot) = try await (catalogRequest, detailRequest)
             guard coordinator.holds(context), sessionIdentity.pairing == expectedSession.pairing,
-                  !Task.isCancelled else { return }
+                !Task.isCancelled
+            else { return }
             let loadedDraft: AidenBotEditorDraft
             if isDirty, let draft, let baselineBot, let catalog {
                 // Edits made before the Mac answered stay, on top of what it holds now.
@@ -631,13 +648,17 @@ struct AidenBotAdvancedView: View {
                 )
             }
             guard coordinator.holds(context), sessionIdentity.pairing == expectedSession.pairing,
-                  !Task.isCancelled else { return }
+                !Task.isCancelled
+            else { return }
             isLoading = false
         } catch is CancellationError {
             return
         } catch {
             if let context = requestContext,
-               await coordinator.handleCredentialRevocation(error, context: context) { return }
+                await coordinator.handleCredentialRevocation(error, context: context)
+            {
+                return
+            }
             guard sessionIdentity.pairing == expectedSession.pairing else { return }
             // Saved settings stay editable offline; with none, there is nothing to edit.
             if draft == nil {
@@ -653,7 +674,8 @@ struct AidenBotAdvancedView: View {
     @MainActor
     private func save() {
         guard canSave, let context = capturedContext, coordinator.holds(context),
-              let catalog, let draft, let baselineBot else { return }
+            let catalog, let draft, let baselineBot
+        else { return }
         let botID = baselineBot.id
         let coordinator = coordinator
         let report = chatActivityReport
@@ -662,20 +684,23 @@ struct AidenBotAdvancedView: View {
         let operations = AidenBotAdvancedSaveOperations(
             waitForConnection: { hold in await coordinator.waitForBotConnection(on: machine, hold: hold) },
             updateIdentity: { revision, patch in
-                try await coordinator.remoteClient(for: context).updateBotIdentity(id: botID, revision: revision, patch: patch)
+                try await coordinator.remoteClient(for: context).updateBotIdentity(
+                    id: botID, revision: revision, patch: patch)
             },
             updateAccess: { revision, update in
-                _ = try await coordinator.remoteClient(for: context).updateBotAccess(botId: botID, revision: revision, update: update)
+                _ = try await coordinator.remoteClient(for: context).updateBotAccess(
+                    botId: botID, revision: revision, update: update)
             },
             readBot: { try await coordinator.remoteClient(for: context).bot(id: botID) },
             readCatalog: { try await coordinator.remoteClient(for: context).botCapabilityCatalog(botId: botID) },
             handleRevocation: { error in await coordinator.handleCredentialRevocation(error, context: context) }
         )
         Task { @MainActor in
-            let outcome = await aidenBotAdvancedSave(draft: draft, baseline: baselineBot, catalog: catalog, operations: operations)
+            let outcome = await aidenBotAdvancedSave(
+                draft: draft, baseline: baselineBot, catalog: catalog, operations: operations)
             guard coordinator.holds(context) else { return }
             switch outcome {
-            case let .saved(latest):
+            case .saved(let latest):
                 report.reportedByAdvanced()
                 _ = await coordinator.withRetainedInstallationData(for: context) {
                     _ = try? await AidenBotCache.shared.upsertDetailAndStore(
@@ -685,7 +710,7 @@ struct AidenBotAdvancedView: View {
                     )
                 }
                 onSaved(latest)
-            case let .failed(message):
+            case .failed(let message):
                 onSaveFailed(message)
             case .stopped:
                 break
@@ -744,7 +769,8 @@ struct AidenBotModelRow: View {
 
     private var current: (provider: AidenBotProviderOption, model: AidenBotModelOption)? {
         guard let provider = catalog.providers.first(where: { $0.id == providerID }),
-              let model = provider.models.first(where: { $0.id == modelID }) else { return nil }
+            let model = provider.models.first(where: { $0.id == modelID })
+        else { return nil }
         return (provider, model)
     }
 
@@ -788,9 +814,10 @@ struct AidenBotModelListView: View {
     var body: some View {
         List {
             if query.isEmpty, let recommended,
-               let provider = catalog.providers.first(where: { $0.id == recommended.providerId }),
-               let model = provider.models.first(where: { $0.id == recommended.modelId }),
-               !imagesOnly || model.supportsImages {
+                let provider = catalog.providers.first(where: { $0.id == recommended.providerId }),
+                let model = provider.models.first(where: { $0.id == recommended.modelId }),
+                !imagesOnly || model.supportsImages
+            {
                 Section("Recommended") { row(provider, model) }
             }
             ForEach(aidenBotModelListSections(catalog: catalog, imagesOnly: imagesOnly, query: query)) { section in
@@ -798,8 +825,11 @@ struct AidenBotModelListView: View {
                     ForEach(section.models) { model in row(section.provider, model) }
                 } header: {
                     HStack(spacing: 6) {
-                        AidenProviderIcon(providerID: section.provider.id, providerLabel: section.provider.label, size: 14)
-                        Text(section.provider.available ? section.provider.label : "\(section.provider.label) · Not set up")
+                        AidenProviderIcon(
+                            providerID: section.provider.id, providerLabel: section.provider.label, size: 14)
+                        Text(
+                            section.provider.available
+                                ? section.provider.label : "\(section.provider.label) · Not set up")
                     }
                 }
             }
@@ -842,12 +872,13 @@ struct AidenBotModelListView: View {
 /// pairing's last-known capabilities decide (R21).
 func aidenBotShowsChatActivity(server: AidenServer?, installation: AidenInstallation?, hasBaseline: Bool) -> Bool {
     // Revision 61: Settings → Show tool activity replaces the per-Bot page on this phone.
-    hasBaseline && installation?.offersBotUX != true && aidenBotActivitySupported(server: server, installation: installation)
+    hasBaseline && installation?.offersBotUX != true
+        && aidenBotActivitySupported(server: server, installation: installation)
 }
 
 /// The Bot changed on the Mac since this phone read it (a stale `If-Match`).
 func aidenBotIsRevisionConflict(_ error: Error) -> Bool {
-    guard case let AidenRemoteClientError.server(status, body) = error else { return false }
+    guard case AidenRemoteClientError.server(let status, let body) = error else { return false }
     return status == 409 || body.code == AidenRemoteErrorCode(rawValue: "revision_conflict")
 }
 
@@ -884,7 +915,6 @@ func aidenBotWaitForConnection(
 func aidenBotWaitForConnection(_ coordinator: AidenRemoteCoordinator, hold: Duration) async -> Bool {
     await aidenBotWaitForConnection(hold: hold) { coordinator.connectionState }
 }
-
 
 /// Copy shared with the desktop page (`bot-chat-activity-page.tsx`) and Android
 /// (spec section 11).
@@ -1176,8 +1206,9 @@ final class AidenBotChatActivityModel {
             }
             let conflict = aidenBotIsRevisionConflict(error)
             if conflict || aidenBotChatActivityTransportFailure(error),
-               let fresh = await adoptTheMacsChoice(),
-               (fresh.chatActivity ?? .standard) == target {
+                let fresh = await adoptTheMacsChoice(),
+                (fresh.chatActivity ?? .standard) == target
+            {
                 // The Mac holds this pick after all: one made meanwhile goes out next, on the fresh revision.
                 return true
             }
@@ -1212,7 +1243,8 @@ final class AidenBotChatActivityModel {
         guard isCurrent() else { return nil }
         let refresh = AidenBotMainActorCall(refresh)
         guard let fresh = try? await aidenBotWithin(requestLimit, { try await refresh.call() }),
-              isCurrent() else { return nil }
+            isCurrent()
+        else { return nil }
         revision = fresh.revision
         saved = fresh.chatActivity ?? .standard
         onSaved(fresh)
@@ -1370,7 +1402,8 @@ struct AidenBotChatActivityPreviewView: View {
     var body: some View {
         // One shared clock, so every preview on the page is on the same step of the turn.
         TimelineView(.animation(minimumInterval: 0.2, paused: paused)) { context in
-            let index = still
+            let index =
+                still
                 ? AidenBotChatActivityPreview.stillIndex(for: level)
                 : AidenBotChatActivityPreview.frameIndex(elapsed: context.date.timeIntervalSinceReferenceDate)
             content(AidenBotChatActivityPreview.frame(index: index, level: level))
@@ -1456,7 +1489,8 @@ final class AidenBotMessagingModel {
 
     private func state(for context: AidenRemoteRequestContext?) -> MachineState? {
         guard let context, let state = machines[context.instanceId],
-              state.pairing == Pairing(context) else { return nil }
+            state.pairing == Pairing(context)
+        else { return nil }
         return state
     }
 
@@ -1482,7 +1516,8 @@ final class AidenBotMessagingModel {
             // A machine read for the first time, or paired again.
             let previous = machines[context.instanceId]?.generation ?? 0
             if let generation, generation != 0, generation != previous { return }
-            machines[context.instanceId] = MachineState(pairing: Pairing(context), settings: value, generation: previous &+ 1)
+            machines[context.instanceId] = MachineState(
+                pairing: Pairing(context), settings: value, generation: previous &+ 1)
             return
         }
         if let generation, generation != state.generation { return }
@@ -1498,7 +1533,9 @@ final class AidenBotMessagingModel {
         read: @escaping @MainActor () async throws -> AidenBotMessagingSettings?,
         isCurrent: @MainActor () -> Bool
     ) async {
-        guard var state = state(for: context), let previous = state.settings, !state.isSaving, isCurrent() else { return }
+        guard var state = state(for: context), let previous = state.settings, !state.isSaving, isCurrent() else {
+            return
+        }
         state.isSaving = true
         state.generation &+= 1
         state.error = nil
@@ -1550,36 +1587,53 @@ struct AidenBotMessagingSection: View {
                 if coordinator.botInstallation(on: machine)?.offersBotUX == true {
                     // Revision 61: one switch, as on the Mac. It reads on only when
                     // both stored directions are on, and writes both.
-                    Toggle("Can message other Bots", isOn: Binding(
-                        get: { aidenBotMessagingSingleSwitch(value) }, set: { save(receive: $0, send: $0) }
-                    ))
-                        .aidenSwitchStyle()
+                    Toggle(
+                        "Can message other Bots",
+                        isOn: Binding(
+                            get: { aidenBotMessagingSingleSwitch(value) }, set: { save(receive: $0, send: $0) }
+                        )
+                    )
+                    .aidenSwitchStyle()
                 } else {
-                    Toggle("Other Bots can message \(bot.name)", isOn: Binding(
-                        get: { value.receive }, set: { save(receive: $0) }
-                    ))
-                        .aidenSwitchStyle()
-                    Toggle("\(bot.name) can message other Bots", isOn: Binding(
-                        get: { value.send }, set: { save(send: $0) }
-                    ))
-                        .aidenSwitchStyle()
+                    Toggle(
+                        "Other Bots can message \(bot.name)",
+                        isOn: Binding(
+                            get: { value.receive }, set: { save(receive: $0) }
+                        )
+                    )
+                    .aidenSwitchStyle()
+                    Toggle(
+                        "\(bot.name) can message other Bots",
+                        isOn: Binding(
+                            get: { value.send }, set: { save(send: $0) }
+                        )
+                    )
+                    .aidenSwitchStyle()
                 }
             }
             if let saveError { Text(saveError).foregroundStyle(.secondary) }
         } header: {
             Text("Other Bots")
         } footer: {
-            if coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine))?.enabled == false { Text("Turned off for all Bots") }
-            else if !enabled { Text("Connect to check Bot messaging.") }
-            else if locked { Text("Save or cancel your changes first.") }
+            if coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine))?.enabled == false {
+                Text("Turned off for all Bots")
+            } else if !enabled {
+                Text("Connect to check Bot messaging.")
+            } else if locked {
+                Text("Save or cancel your changes first.")
+            }
         }
-        .disabled(!aidenBotMessagingControlsEnabled(
-            settings: coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine)),
-            canWrite: !locked, saving: isSaving || coordinator.botMessaging.isSaving(for: try? coordinator.botContext(on: machine))
-        ))
+        .disabled(
+            !aidenBotMessagingControlsEnabled(
+                settings: coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine)),
+                canWrite: !locked,
+                saving: isSaving || coordinator.botMessaging.isSaving(for: try? coordinator.botContext(on: machine))
+            )
+        )
         .task(id: try? coordinator.botContext(on: machine)) {
             guard let context = try? coordinator.botContext(on: machine),
-                  let client = try? coordinator.remoteClient(for: context) else { return }
+                let client = try? coordinator.remoteClient(for: context)
+            else { return }
             let generation = coordinator.botMessaging.generation(for: context)
             do {
                 let list = try await client.bots()
@@ -1591,15 +1645,18 @@ struct AidenBotMessagingSection: View {
 
     private func save(receive: Bool? = nil, send: Bool? = nil) {
         guard !locked, enabled, !isSaving, let previous = bot.botMessaging,
-              let context = try? coordinator.botContext(on: machine),
-              let client = try? coordinator.remoteClient(for: context),
-              let patch = try? AidenBotIdentityPatch(botMessaging: AidenBotMessagingPatch(receive: receive, send: send)) else { return }
+            let context = try? coordinator.botContext(on: machine),
+            let client = try? coordinator.remoteClient(for: context),
+            let patch = try? AidenBotIdentityPatch(botMessaging: AidenBotMessagingPatch(receive: receive, send: send))
+        else { return }
         optimistic = patch.botMessaging?.applying(to: previous)
         isSaving = true
         saveError = nil
         Task { @MainActor in
             let saver = AidenBotIdentitySaver(
-                send: { patch, revision in try await client.updateBotIdentity(id: bot.id, revision: revision, patch: patch) },
+                send: { patch, revision in
+                    try await client.updateBotIdentity(id: bot.id, revision: revision, patch: patch)
+                },
                 refresh: { try await client.bot(id: bot.id) }
             )
             saver.adopt(bot)

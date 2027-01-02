@@ -60,7 +60,7 @@ struct AidenBotMemorySummaryCard: View {
     private func rowAccessory(_ status: AidenBotProfileGlance.MemoryStatus) -> AidenSettingsAccessory {
         switch status {
         case .unreadable: .valueChevron(LocalizedStringKey(AidenBotMemoryCopy.unreadableCount))
-        case let .remembers(more) where more > 0: .valueChevron("\(more) more")
+        case .remembers(let more) where more > 0: .valueChevron("\(more) more")
         case .unknown, .empty, .remembers: .chevron
         }
     }
@@ -140,7 +140,8 @@ struct AidenBotProfileMoreCard: View {
 
     var body: some View {
         if onAllowed != nil || server?.supportsBotOpenWork == true || server?.supportsBotPeers == true
-            || server?.supportsBotRoutineModels == true || server?.supportsBotWatches == true {
+            || server?.supportsBotRoutineModels == true || server?.supportsBotWatches == true
+        {
             AidenSettingsSection("More") {
                 if let onAllowed {
                     AidenSettingsRow(
@@ -157,7 +158,8 @@ struct AidenBotProfileMoreCard: View {
                 }
                 if server?.supportsBotPeers == true {
                     link("Bot peers", icon: "bubble.left.and.bubble.right") {
-                        AidenBotPeersView(coordinator: coordinator, machine: machine, botID: detail.id, botName: detail.name)
+                        AidenBotPeersView(
+                            coordinator: coordinator, machine: machine, botID: detail.id, botName: detail.name)
                     }
                 }
                 if server?.supportsBotRoutineModels == true {
@@ -184,9 +186,10 @@ struct AidenBotProfileMoreCard: View {
         }
         .buttonStyle(AidenSettingsRowButtonStyle())
         // The link, not the row inside it, is the card's row.
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(
-            iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
-        ))
+        .aidenSeparatorInset(
+            AidenSettingsTokens.separatorInset(
+                iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
+            ))
     }
 }
 

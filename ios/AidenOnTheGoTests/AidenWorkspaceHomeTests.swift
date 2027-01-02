@@ -19,12 +19,13 @@ final class AidenWorkspaceHomeTests: XCTestCase {
     // MARK: Row states
 
     func testOnlyTheWorkspacesBusyChatsAreListed() {
-        let states = AidenWorkspaceChatRowStates.states(summaries: [
-            summary("running", activity: .active, rowState: .working),
-            summary("waiting", activity: .active, rowState: .needsApproval),
-            summary("quiet"),
-            summary("elsewhere", workspaceId: "workspace_notes", activity: .active, rowState: .working),
-        ], workspaceId: "workspace_app")
+        let states = AidenWorkspaceChatRowStates.states(
+            summaries: [
+                summary("running", activity: .active, rowState: .working),
+                summary("waiting", activity: .active, rowState: .needsApproval),
+                summary("quiet"),
+                summary("elsewhere", workspaceId: "workspace_notes", activity: .active, rowState: .working),
+            ], workspaceId: "workspace_app")
 
         XCTAssertEqual(states, ["running": .working, "waiting": .needsApproval])
     }
@@ -116,7 +117,10 @@ final class AidenWorkspaceHomeTests: XCTestCase {
     func testConfirmingTheSavedChoiceSavesNothing() async {
         let access = AidenWorkspaceAccessModel(saved: .ask)
         var calls = 0
-        let result = await access.confirm(.ask) { _ in calls += 1; return true }
+        let result = await access.confirm(.ask) { _ in
+            calls += 1
+            return true
+        }
         XCTAssertNil(result)
         XCTAssertEqual(calls, 0)
     }
@@ -128,7 +132,10 @@ final class AidenWorkspaceHomeTests: XCTestCase {
         access.request(.full)
         access.cancel()
         var sent: AidenWorkspacePermission?
-        let accepted = await access.confirm(.full) { permission in sent = permission; return true }
+        let accepted = await access.confirm(.full) { permission in
+            sent = permission
+            return true
+        }
         XCTAssertEqual(accepted, true)
         XCTAssertEqual(sent, .full)
         XCTAssertEqual(access.displayed, .full)
@@ -145,7 +152,8 @@ final class AidenWorkspaceHomeTests: XCTestCase {
         access.request(.none)
         access.adopt(.ask)
         XCTAssertEqual(access.displayed, .ask)
-        XCTAssertEqual(access.pending, AidenWorkspacePermission.none, "A choice that still changes access keeps its dialog")
+        XCTAssertEqual(
+            access.pending, AidenWorkspacePermission.none, "A choice that still changes access keeps its dialog")
     }
 
     func testAChangeFromTheMacWaitsForAChoiceThatIsSaving() async {

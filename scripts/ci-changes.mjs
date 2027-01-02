@@ -69,6 +69,7 @@ const TEST_REGISTRY_PATH = "scripts/ci-test-registry.json";
 const ROOT_MANIFEST_PATH = "package.json";
 // npm scripts the Apple and iOS jobs run. Android runs none.
 const NATIVE_JOB_NPM_SCRIPTS = Object.freeze([
+  "lint:swift",
   "test:native",
   "test:form-fill:native",
   "test:ios-release",
@@ -257,6 +258,11 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
     path.startsWith("native/cua-s1-forms/")
   ) {
     return scoped("native", ["desktop", "apple"], path, { promoteLinux: false });
+  }
+  // imcp-launcher is Swift and part of `npm run lint:swift`; route it to the
+  // Apple job that runs the strict formatter gate while keeping its host checks.
+  if (path.startsWith("native/imcp-launcher/")) {
+    return scoped("native", [...HOST_AREAS, "apple"], path);
   }
   if (path.startsWith("native/")) {
     return scoped("native", HOST_AREAS, path);

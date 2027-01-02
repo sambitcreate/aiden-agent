@@ -98,13 +98,15 @@ struct AidenChatReadableLayout {
         windowSize: CGSize? = nil,
         widthIsRegular: Bool
     ) -> Bool {
-        let referenceSize = if let windowSize,
-                               windowSize.width > 0,
-                               windowSize.height > 0 {
-            windowSize
-        } else {
-            containerSize
-        }
+        let referenceSize =
+            if let windowSize,
+                windowSize.width > 0,
+                windowSize.height > 0
+            {
+                windowSize
+            } else {
+                containerSize
+            }
         return widthIsRegular && referenceSize.width >= 760 && referenceSize.width > referenceSize.height
     }
 
@@ -114,20 +116,24 @@ struct AidenChatReadableLayout {
         widthIsRegular: Bool
     ) -> CGFloat {
         let width = max(1, containerSize.width)
-        guard usesCenteredLandscapeColumn(
-            containerSize: containerSize,
-            windowSize: windowSize,
-            widthIsRegular: widthIsRegular
-        ) else {
+        guard
+            usesCenteredLandscapeColumn(
+                containerSize: containerSize,
+                windowSize: windowSize,
+                widthIsRegular: widthIsRegular
+            )
+        else {
             return width
         }
-        let referenceWidth = if let windowSize,
-                                windowSize.width > 0,
-                                windowSize.height > 0 {
-            windowSize.width
-        } else {
-            width
-        }
+        let referenceWidth =
+            if let windowSize,
+                windowSize.width > 0,
+                windowSize.height > 0
+            {
+                windowSize.width
+            } else {
+                width
+            }
         return min(width, floor(referenceWidth * landscapeWidthFraction))
     }
 
@@ -136,13 +142,12 @@ struct AidenChatReadableLayout {
         windowSize: CGSize? = nil,
         widthIsRegular: Bool
     ) -> CGFloat {
-        (
-            max(1, containerSize.width) - contentWidth(
+        (max(1, containerSize.width)
+            - contentWidth(
                 containerSize: containerSize,
                 windowSize: windowSize,
                 widthIsRegular: widthIsRegular
-            )
-        ) / 2
+            )) / 2
     }
 }
 
@@ -244,18 +249,20 @@ struct AidenAttachmentPickerLayout {
                 panelWidth = min(expandedMaximumWidth, max(1, containerWidth - 24))
                 leadingPadding = max(12, (containerWidth - panelWidth) / 2)
             }
-            let rawBottomPadding: CGFloat = if let composerTopY, composerTopY.isFinite, composerTopY > 0 {
-                max(
-                    AidenQuickPhotoStripMotion.minimumBottomPadding,
-                    containerHeight - composerTopY + AidenQuickPhotoStripMotion.composerGap
-                )
-            } else {
-                max(
-                    AidenQuickPhotoStripMotion.minimumBottomPadding,
-                    containerHeight - buttonCenter.y + 36
-                )
-            }
-            let maxBottomPadding = max(12, containerHeight - 12 - min(AidenQuickPhotoStripMotion.stripHeight, max(1, containerHeight - 24)))
+            let rawBottomPadding: CGFloat =
+                if let composerTopY, composerTopY.isFinite, composerTopY > 0 {
+                    max(
+                        AidenQuickPhotoStripMotion.minimumBottomPadding,
+                        containerHeight - composerTopY + AidenQuickPhotoStripMotion.composerGap
+                    )
+                } else {
+                    max(
+                        AidenQuickPhotoStripMotion.minimumBottomPadding,
+                        containerHeight - buttonCenter.y + 36
+                    )
+                }
+            let maxBottomPadding = max(
+                12, containerHeight - 12 - min(AidenQuickPhotoStripMotion.stripHeight, max(1, containerHeight - 24)))
             let bottomPadding = min(rawBottomPadding, maxBottomPadding)
             let availableHeight = max(1, containerHeight - bottomPadding - 12)
             let panelHeight = min(AidenQuickPhotoStripMotion.stripHeight, availableHeight)
@@ -289,7 +296,8 @@ struct AidenAttachmentPickerLayout {
         let bottomPadding: CGFloat = expanded ? (usesWidePresentation ? 18 : 8) : 74
         let availableHeight = max(1, containerHeight - bottomPadding - 12)
         let preferredExpandedHeight = max(460, containerHeight * 0.66)
-        let panelHeight = expanded
+        let panelHeight =
+            expanded
             ? min(expandedMaximumHeight, min(preferredExpandedHeight, availableHeight))
             : min(222, availableHeight)
         let panelOriginY = containerHeight - bottomPadding - panelHeight
@@ -505,7 +513,8 @@ enum AidenPhotoLibraryImageLoader {
     }
 
     static func encodedData(from image: UIImage) throws -> Data {
-        let data = AidenAttachmentPreparation.hasAlpha(image)
+        let data =
+            AidenAttachmentPreparation.hasAlpha(image)
             ? image.pngData()
             : image.jpegData(compressionQuality: 0.86)
         guard let data, !data.isEmpty else { throw AidenAttachmentPreparationError.invalidImage }
@@ -656,10 +665,12 @@ struct AidenAttachmentPickerOverlay: View {
                 composerTopY: composerTopY,
                 widthIsRegular: horizontalSizeClass == .regular
             )
-            let hiddenScale = isQuickPhotosPresentation
+            let hiddenScale =
+                isQuickPhotosPresentation
                 ? (reduceMotion ? 1 : AidenQuickPhotoStripMotion.hiddenScale)
                 : AidenAttachmentPickerPresentationMotion.hiddenScale
-            let hiddenVerticalOffset = isQuickPhotosPresentation
+            let hiddenVerticalOffset =
+                isQuickPhotosPresentation
                 ? 0
                 : AidenAttachmentPickerPresentationMotion.hiddenVerticalOffset
 
@@ -751,13 +762,14 @@ struct AidenAttachmentPickerOverlay: View {
         }
         .task(id: picker.mode) {
             guard picker.mode == .closed, renderedMode != .closed else { return }
-            let delay: TimeInterval = if renderedMode == .quickPhotos {
-                reduceMotion
-                    ? AidenQuickPhotoStripMotion.reducedMotionCloseDuration
-                    : AidenQuickPhotoStripMotion.closeDuration
-            } else {
-                reduceMotion ? 0 : AidenAttachmentPickerPresentationMotion.exitDuration
-            }
+            let delay: TimeInterval =
+                if renderedMode == .quickPhotos {
+                    reduceMotion
+                        ? AidenQuickPhotoStripMotion.reducedMotionCloseDuration
+                        : AidenQuickPhotoStripMotion.closeDuration
+                } else {
+                    reduceMotion ? 0 : AidenAttachmentPickerPresentationMotion.exitDuration
+                }
             if delay > 0 {
                 try? await Task.sleep(for: .seconds(delay + 0.04))
             }
@@ -802,7 +814,8 @@ struct AidenAttachmentPickerOverlay: View {
     }
 
     private func panel(size: CGSize) -> some View {
-        let cornerRadius: CGFloat = isQuickPhotosPresentation
+        let cornerRadius: CGFloat =
+            isQuickPhotosPresentation
             ? AidenQuickPhotoStripMotion.stripCornerRadius
             : 46
 
@@ -830,10 +843,12 @@ struct AidenAttachmentPickerOverlay: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .modifier(AidenAttachmentPanelSurface(
-            cornerRadius: cornerRadius,
-            reduceTransparency: reduceTransparency
-        ))
+        .modifier(
+            AidenAttachmentPanelSurface(
+                cornerRadius: cornerRadius,
+                reduceTransparency: reduceTransparency
+            )
+        )
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
@@ -916,7 +931,9 @@ struct AidenAttachmentPickerOverlay: View {
             .allowsHitTesting(false)
 
             HStack(spacing: 12) {
-                Button { animate { picker.backToMenu() } } label: {
+                Button {
+                    animate { picker.backToMenu() }
+                } label: {
                     Image(systemName: "chevron.left")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)

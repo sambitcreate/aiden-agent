@@ -17,21 +17,24 @@ final class AidenForeignRunObserverTests: XCTestCase {
     }
 
     private func startedEvent(runId: String, sequence: Int = 1) throws -> AidenRemoteRunEvent {
-        try decodeEvent("""
-        {"protocolVersion":1,"streamId":"\(runId)","sequence":\(sequence),"timestamp":"2026-11-24T00:00:00Z","type":"run.started","terminal":false,"payload":{"runId":"\(runId)","chatId":"chat-1","origin":"desktop"}}
-        """)
+        try decodeEvent(
+            """
+            {"protocolVersion":1,"streamId":"\(runId)","sequence":\(sequence),"timestamp":"2026-11-24T00:00:00Z","type":"run.started","terminal":false,"payload":{"runId":"\(runId)","chatId":"chat-1","origin":"desktop"}}
+            """)
     }
 
     private func textDeltaEvent(runId: String, sequence: Int, text: String) throws -> AidenRemoteRunEvent {
-        try decodeEvent("""
-        {"protocolVersion":1,"streamId":"\(runId)","sequence":\(sequence),"timestamp":"2026-11-24T00:00:01Z","type":"text_delta","terminal":false,"payload":{"text":"\(text)"}}
-        """)
+        try decodeEvent(
+            """
+            {"protocolVersion":1,"streamId":"\(runId)","sequence":\(sequence),"timestamp":"2026-11-24T00:00:01Z","type":"text_delta","terminal":false,"payload":{"text":"\(text)"}}
+            """)
     }
 
     private func endedEvent(runId: String, sequence: Int, state: String = "done") throws -> AidenRemoteRunEvent {
-        try decodeEvent("""
-        {"protocolVersion":1,"streamId":"\(runId)","sequence":\(sequence),"timestamp":"2026-11-24T00:00:02Z","type":"run.ended","terminal":true,"payload":{"runId":"\(runId)","chatId":"chat-1","state":"\(state)"}}
-        """)
+        try decodeEvent(
+            """
+            {"protocolVersion":1,"streamId":"\(runId)","sequence":\(sequence),"timestamp":"2026-11-24T00:00:02Z","type":"run.ended","terminal":true,"payload":{"runId":"\(runId)","chatId":"chat-1","state":"\(state)"}}
+            """)
     }
 
     private func serverError(_ status: Int, code: String) throws -> AidenRemoteClientError {
@@ -47,15 +50,25 @@ final class AidenForeignRunObserverTests: XCTestCase {
         isContextLive: @escaping @MainActor (AidenRemoteRequestContext) -> Bool = { _ in true },
         hasActiveStream: @escaping @MainActor () -> Bool = { false },
         isStarting: @escaping @MainActor () -> Bool = { false },
-        openEventStream: @escaping @MainActor (AidenRemoteRequestContext, AidenForeignRunProjection?) throws -> AsyncThrowingStream<AidenRemoteRunEvent, Error>,
-        handleCredentialRevocation: @escaping @MainActor (Error, AidenRemoteRequestContext) async -> Bool = { _, _ in false },
-        reconcileChat: @escaping @MainActor (AidenRemoteRequestContext) async -> Bool = { _ in true },
-        onGoLive: @escaping @MainActor (AidenForeignRunProjection, AidenRemoteRequestContext) async -> Void = { _, _ in },
-        onPublishUpdate: @escaping @MainActor (AidenForeignRunProjection, Bool, AidenRemoteRequestContext) -> Void = { _, _, _ in },
-        onPerformEffect: @escaping @MainActor (AidenForeignRunProjection.Effect, String, AidenRemoteRequestContext) async -> Bool = { effect, _, _ in
-            if case .ended = effect { return true }
-            return false
+        openEventStream:
+            @escaping @MainActor (AidenRemoteRequestContext, AidenForeignRunProjection?) throws -> AsyncThrowingStream<
+                AidenRemoteRunEvent, Error
+            >,
+        handleCredentialRevocation: @escaping @MainActor (Error, AidenRemoteRequestContext) async -> Bool = { _, _ in
+            false
         },
+        reconcileChat: @escaping @MainActor (AidenRemoteRequestContext) async -> Bool = { _ in true },
+        onGoLive: @escaping @MainActor (AidenForeignRunProjection, AidenRemoteRequestContext) async -> Void = { _, _ in
+        },
+        onPublishUpdate: @escaping @MainActor (AidenForeignRunProjection, Bool, AidenRemoteRequestContext) -> Void = {
+            _, _, _ in
+        },
+        onPerformEffect:
+            @escaping @MainActor (AidenForeignRunProjection.Effect, String, AidenRemoteRequestContext) async -> Bool = {
+                effect, _, _ in
+                if case .ended = effect { return true }
+                return false
+            },
         onReconnectExhaustedLive: @escaping @MainActor (String, AidenRemoteRequestContext) async -> Void = { _, _ in },
         onFlushBeforeQuietEnd: @escaping @MainActor () -> Void = {},
         onEndedQuietlyLive: @escaping @MainActor (AidenRemoteRunEndState?, Bool) -> Void = { _, _ in },
@@ -108,33 +121,59 @@ final class AidenForeignRunObserverTests: XCTestCase {
         // 1. Wrong generation
         XCTAssertFalse(observer.isCurrent(generation: currentGen &+ 1, inputs: baseline))
         // 2. Task cancelled
-        XCTAssertFalse(observer.isCurrent(generation: currentGen, inputs: .init(
-            isTaskCancelled: true, isRemoved: false, isContextLive: true, hasActiveStream: false, isStarting: false
-        )))
+        XCTAssertFalse(
+            observer.isCurrent(
+                generation: currentGen,
+                inputs: .init(
+                    isTaskCancelled: true, isRemoved: false, isContextLive: true, hasActiveStream: false,
+                    isStarting: false
+                )))
         // 3. Chat removed
-        XCTAssertFalse(observer.isCurrent(generation: currentGen, inputs: .init(
-            isTaskCancelled: false, isRemoved: true, isContextLive: true, hasActiveStream: false, isStarting: false
-        )))
+        XCTAssertFalse(
+            observer.isCurrent(
+                generation: currentGen,
+                inputs: .init(
+                    isTaskCancelled: false, isRemoved: true, isContextLive: true, hasActiveStream: false,
+                    isStarting: false
+                )))
         // 4. Context not live
-        XCTAssertFalse(observer.isCurrent(generation: currentGen, inputs: .init(
-            isTaskCancelled: false, isRemoved: false, isContextLive: false, hasActiveStream: false, isStarting: false
-        )))
+        XCTAssertFalse(
+            observer.isCurrent(
+                generation: currentGen,
+                inputs: .init(
+                    isTaskCancelled: false, isRemoved: false, isContextLive: false, hasActiveStream: false,
+                    isStarting: false
+                )))
         // 5. Active owned stream
-        XCTAssertFalse(observer.isCurrent(generation: currentGen, inputs: .init(
-            isTaskCancelled: false, isRemoved: false, isContextLive: true, hasActiveStream: true, isStarting: false
-        )))
+        XCTAssertFalse(
+            observer.isCurrent(
+                generation: currentGen,
+                inputs: .init(
+                    isTaskCancelled: false, isRemoved: false, isContextLive: true, hasActiveStream: true,
+                    isStarting: false
+                )))
         // 6. Starting a local send
-        XCTAssertFalse(observer.isCurrent(generation: currentGen, inputs: .init(
-            isTaskCancelled: false, isRemoved: false, isContextLive: true, hasActiveStream: false, isStarting: true
-        )))
+        XCTAssertFalse(
+            observer.isCurrent(
+                generation: currentGen,
+                inputs: .init(
+                    isTaskCancelled: false, isRemoved: false, isContextLive: true, hasActiveStream: false,
+                    isStarting: true
+                )))
 
         // Recovery fence trips on active stream, starting, removed, cancelled, or dead context.
-        XCTAssertTrue(observer.isRecoveryFenced(inputs: .init(
-            isTaskCancelled: false, isRemoved: false, isContextLive: true, hasActiveStream: true, isStarting: false
-        )))
-        XCTAssertTrue(observer.isRecoveryFenced(inputs: .init(
-            isTaskCancelled: false, isRemoved: false, isContextLive: true, hasActiveStream: false, isStarting: true
-        )))
+        XCTAssertTrue(
+            observer.isRecoveryFenced(
+                inputs: .init(
+                    isTaskCancelled: false, isRemoved: false, isContextLive: true, hasActiveStream: true,
+                    isStarting: false
+                )))
+        XCTAssertTrue(
+            observer.isRecoveryFenced(
+                inputs: .init(
+                    isTaskCancelled: false, isRemoved: false, isContextLive: true, hasActiveStream: false,
+                    isStarting: true
+                )))
     }
 
     func testProbeBackoffFollows5s10s20s30sCapAndResetsWhenBusyOrLive() {

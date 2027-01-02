@@ -2,15 +2,16 @@ import Foundation
 
 actor AidenChatCache {
     static let shared: AidenChatCache = {
-#if DEBUG
-        // A demo run starts with an empty cache and keeps its chats and running
-        // streams out of the person's real ones, so one run's turn is never
-        // restored into the next run's chat of the same id.
-        if AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) != nil {
-            return AidenChatCache(root: FileManager.default.temporaryDirectory
-                .appending(path: "AidenDemoChatCache-\(UUID().uuidString)", directoryHint: .isDirectory))
-        }
-#endif
+        #if DEBUG
+            // A demo run starts with an empty cache and keeps its chats and running
+            // streams out of the person's real ones, so one run's turn is never
+            // restored into the next run's chat of the same id.
+            if AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) != nil {
+                return AidenChatCache(
+                    root: FileManager.default.temporaryDirectory
+                        .appending(path: "AidenDemoChatCache-\(UUID().uuidString)", directoryHint: .isDirectory))
+            }
+        #endif
         return AidenChatCache()
     }()
 
@@ -69,9 +70,11 @@ actor AidenChatCache {
         func remove(instanceId: String, chatId: String? = nil) -> [Cleanup] {
             for entry in entries {
                 guard let value = entry.value, value.instanceId == instanceId,
-                      chatId == nil || value.chatId == chatId else { continue }
+                    chatId == nil || value.chatId == chatId
+                else { continue }
                 if let cleanup = value.remove() {
-                    pendingCleanups.append(Cleanup(instanceId: value.instanceId, chatId: value.chatId, task: Task { await cleanup() }))
+                    pendingCleanups.append(
+                        Cleanup(instanceId: value.instanceId, chatId: value.chatId, task: Task { await cleanup() }))
                 }
             }
             entries.removeAll { $0.value == nil || $0.value?.isRemoved == true }
@@ -90,8 +93,11 @@ actor AidenChatCache {
 
     @MainActor func registerLifetime(instanceId: String, chatId: String) -> ChatLifetime {
         let lifetime = ChatLifetime(instanceId: instanceId, chatId: chatId)
-        if chatWriteClock.isPending(instanceId: instanceId, chatId: chatId) { lifetime.remove() }
-        else { lifetimes.register(lifetime) }
+        if chatWriteClock.isPending(instanceId: instanceId, chatId: chatId) {
+            lifetime.remove()
+        } else {
+            lifetimes.register(lifetime)
+        }
         return lifetime
     }
 
@@ -215,8 +221,12 @@ actor AidenChatCache {
             value += 1
             pending[value] = (instanceId, chatId)
             metadataRemovalStarts[instanceId] = value
-            if let chatId { removed[instanceId, default: [:]][chatId] = value }
-            else { purged[instanceId] = value; removed.removeValue(forKey: instanceId) }
+            if let chatId {
+                removed[instanceId, default: [:]][chatId] = value
+            } else {
+                purged[instanceId] = value
+                removed.removeValue(forKey: instanceId)
+            }
             return value
         }
 
@@ -228,8 +238,11 @@ actor AidenChatCache {
             // Reservations made while cleanup was suspended cannot gain fresh
             // authority merely because the pending marker has disappeared.
             value += 1
-            if let chatId = removal.chatId { removed[removal.instanceId, default: [:]][chatId] = value }
-            else { purged[removal.instanceId] = value }
+            if let chatId = removal.chatId {
+                removed[removal.instanceId, default: [:]][chatId] = value
+            } else {
+                purged[removal.instanceId] = value
+            }
             return value
         }
 
@@ -361,28 +374,34 @@ actor AidenChatCache {
             self.root = root
             self.legacyRoots = legacyRoots ?? []
         } else {
-            let applicationSupport = fileManager.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first ?? fileManager.temporaryDirectory
-            let namespaceRoot = applicationSupport
+            let applicationSupport =
+                fileManager.urls(
+                    for: .applicationSupportDirectory,
+                    in: .userDomainMask
+                ).first ?? fileManager.temporaryDirectory
+            let namespaceRoot =
+                applicationSupport
                 .appending(path: "AidenOnTheGo", directoryHint: .isDirectory)
-            self.root = namespaceRoot
+            self.root =
+                namespaceRoot
                 // v1 could not distinguish Bot chats from Workspace chats.
                 // Use a fresh namespace so ambiguous offline entries are never
                 // admitted after the wire gained an authoritative botId.
                 .appending(path: "RemoteChatCache-v2", directoryHint: .isDirectory)
-            self.legacyRoots = legacyRoots ?? [
-                namespaceRoot.appending(path: "RemoteChatCache-v1", directoryHint: .isDirectory),
-            ]
+            self.legacyRoots =
+                legacyRoots ?? [
+                    namespaceRoot.appending(path: "RemoteChatCache-v1", directoryHint: .isDirectory)
+                ]
         }
     }
 
     func loadChats(instanceId: String, workspaceId: String) -> [AidenChat]? {
-        guard let envelope: ChatListEnvelope = load(
-            ChatListEnvelope.self,
-            from: fileURL(kind: "lists", instanceId, workspaceId)
-        ), envelope.instanceId == instanceId, envelope.workspaceId == workspaceId else {
+        guard
+            let envelope: ChatListEnvelope = load(
+                ChatListEnvelope.self,
+                from: fileURL(kind: "lists", instanceId, workspaceId)
+            ), envelope.instanceId == instanceId, envelope.workspaceId == workspaceId
+        else {
             return nil
         }
         return envelope.chats.filter { !isChatHidden(instanceId: instanceId, chatId: $0.id) }
@@ -401,32 +420,43 @@ actor AidenChatCache {
     // Read the admitted list, including newer detail owners, even when disk IO failed.
     func admittedWorkspaceChats(instanceId: String, workspaceId: String) -> [AidenChat]? {
         guard let rows = admittedWorkspaceListRows(instanceId: instanceId, workspaceId: workspaceId) else { return nil }
-        return mergingWorkspaceDetails(rows, instanceId: instanceId, workspaceId: workspaceId,
-                                       writeToken: workspaceWriteTokens[instanceId]?[workspaceId] ?? 0)
+        return mergingWorkspaceDetails(
+            rows, instanceId: instanceId, workspaceId: workspaceId,
+            writeToken: workspaceWriteTokens[instanceId]?[workspaceId] ?? 0)
     }
 
     func presentedWorkspaceChat(instanceId: String, workspaceId: String, chatId: String) -> AidenChat? {
-        guard let row = admittedWorkspaceChats(instanceId: instanceId, workspaceId: workspaceId)?.first(where: { $0.id == chatId }) else { return nil }
+        guard
+            let row = admittedWorkspaceChats(instanceId: instanceId, workspaceId: workspaceId)?.first(where: {
+                $0.id == chatId
+            })
+        else { return nil }
         let listToken = workspaceWriteTokens[instanceId]?[workspaceId] ?? 0
         if let pending = pendingRename(instanceId: instanceId, chatId: chatId),
-           (workspaceFetchTokens[instanceId]?[workspaceId] ?? 0) > pending.cutoff, listToken > (chatWriteGenerations[instanceId]?[chatId] ?? 0) {
+            (workspaceFetchTokens[instanceId]?[workspaceId] ?? 0) > pending.cutoff,
+            listToken > (chatWriteGenerations[instanceId]?[chatId] ?? 0)
+        {
             return row
         }
         return presenting(row, instanceId: instanceId)
     }
 
-    private func mergingWorkspaceDetails(_ rows: [AidenChat], instanceId: String, workspaceId: String, writeToken: UInt64) -> [AidenChat] {
-        var byID = Dictionary(rows.filter {
-            !isChatHidden(instanceId: instanceId, chatId: $0.id)
-        }.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+    private func mergingWorkspaceDetails(
+        _ rows: [AidenChat], instanceId: String, workspaceId: String, writeToken: UInt64
+    ) -> [AidenChat] {
+        var byID = Dictionary(
+            rows.filter {
+                !isChatHidden(instanceId: instanceId, chatId: $0.id)
+            }.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         for (id, chat) in admittedChats[instanceId] ?? [:] {
             guard chat.workspaceId == workspaceId, !chat.isBotChat,
-                  (chatWriteGenerations[instanceId]?[id] ?? 0) > writeToken,
-                  // A list reserved before this chat's removal cannot carry
-                  // its later detail-only re-admission into the list.
-                  isChatWriteRetained(writeToken, instanceId: instanceId, chatId: id),
-                  !isChatHidden(instanceId: instanceId, chatId: id),
-                  let current = admittedChat(instanceId: instanceId, chatId: id) else { continue }
+                (chatWriteGenerations[instanceId]?[id] ?? 0) > writeToken,
+                // A list reserved before this chat's removal cannot carry
+                // its later detail-only re-admission into the list.
+                isChatWriteRetained(writeToken, instanceId: instanceId, chatId: id),
+                !isChatHidden(instanceId: instanceId, chatId: id),
+                let current = admittedChat(instanceId: instanceId, chatId: id)
+            else { continue }
             byID[id] = current
         }
         return byID.values.sorted {
@@ -435,28 +465,37 @@ actor AidenChatCache {
     }
 
     @discardableResult
-    func saveChats(_ chats: [AidenChat], instanceId: String, workspaceId: String, writeToken: UInt64, isAuthoritativeFetch: Bool = false) async throws -> Bool {
+    func saveChats(
+        _ chats: [AidenChat], instanceId: String, workspaceId: String, writeToken: UInt64,
+        isAuthoritativeFetch: Bool = false
+    ) async throws -> Bool {
         await beforeMetadataWrite?()
         guard metadataWriteIsRetained(writeToken, instanceId: instanceId) else { return false }
         let latestListToken = workspaceWriteTokens[instanceId]?[workspaceId] ?? 0
         let isOlderList = writeToken < latestListToken
         let partial = isOlderList || metadataWriteIsPartial(writeToken, instanceId: instanceId)
-        var retained = isOlderList ? [] : chats.filter {
-            !isChatHidden(instanceId: instanceId, chatId: $0.id) &&
-            isChatWriteRetained(writeToken, instanceId: instanceId, chatId: $0.id)
-        }
+        var retained =
+            isOlderList
+            ? []
+            : chats.filter {
+                !isChatHidden(instanceId: instanceId, chatId: $0.id)
+                    && isChatWriteRetained(writeToken, instanceId: instanceId, chatId: $0.id)
+            }
         // Detail and list delivery can cross in either direction. An older
         // companion may add only a detail committed after the current list;
         // an old replay must not undo a later authoritative list omission.
         for (chatId, commit) in committedChatWrites[instanceId] ?? [:] {
-            let ownsRow = isOlderList
+            let ownsRow =
+                isOlderList
                 ? commit.token > latestListToken || (commit.token == writeToken && commit.listToken == latestListToken)
                 : commit.token >= writeToken
             guard ownsRow,
-                  isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chatId) else { continue }
+                isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chatId)
+            else { continue }
             retained.removeAll { $0.id == chatId }
             if let current = loadChat(instanceId: instanceId, chatId: chatId),
-               current.workspaceId == workspaceId, !current.isBotChat {
+                current.workspaceId == workspaceId, !current.isBotChat
+            {
                 retained.append(current)
             }
         }
@@ -464,22 +503,28 @@ actor AidenChatCache {
             // Extend the last admitted list itself, not its merged memory view:
             // a detail whose disk write failed must not become a durable row.
             let ids = Set(retained.map(\.id))
-            retained += (admittedWorkspaceListRows(instanceId: instanceId, workspaceId: workspaceId) ?? []).filter { !ids.contains($0.id) }
+            retained += (admittedWorkspaceListRows(instanceId: instanceId, workspaceId: workspaceId) ?? []).filter {
+                !ids.contains($0.id)
+            }
         }
-        retained = Dictionary(retained.filter {
-            !isChatHidden(instanceId: instanceId, chatId: $0.id)
-        }.map { row -> (String, AidenChat) in
-            var canonical = row
-            canonical.localTitleOverride = nil
-            return (row.id, canonical)
-        }, uniquingKeysWith: { _, latest in latest }).values.sorted {
+        retained = Dictionary(
+            retained.filter {
+                !isChatHidden(instanceId: instanceId, chatId: $0.id)
+            }.map { row -> (String, AidenChat) in
+                var canonical = row
+                canonical.localTitleOverride = nil
+                return (row.id, canonical)
+            }, uniquingKeysWith: { _, latest in latest }
+        ).values.sorted {
             $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt
         }
         admittedWorkspaceLists[instanceId, default: [:]][workspaceId] = retained
         if isAuthoritativeFetch, !isOlderList {
             workspaceFetchTokens[instanceId, default: [:]][workspaceId] = writeToken
             let retainedIDs = Set(retained.map(\.id))
-            workspaceFetchedTitles[instanceId, default: [:]][workspaceId] = Dictionary(chats.filter { retainedIDs.contains($0.id) }.map { ($0.id, $0.title) }, uniquingKeysWith: { _, latest in latest })
+            workspaceFetchedTitles[instanceId, default: [:]][workspaceId] = Dictionary(
+                chats.filter { retainedIDs.contains($0.id) }.map { ($0.id, $0.title) },
+                uniquingKeysWith: { _, latest in latest })
         }
         defer {
             // A list row supersedes the old receipt title even if list IO fails.
@@ -487,10 +532,12 @@ actor AidenChatCache {
             // up; generic detail hydration may still have an older canonical row.
             for row in chats where isAuthoritativeFetch && !isOlderList {
                 if retained.contains(where: { $0.id == row.id }),
-                   let pending = pendingRename(instanceId: instanceId, chatId: row.id), writeToken > pending.cutoff,
-                   (fetchedChatTokens[instanceId]?[row.id] ?? 0) <= writeToken {
+                    let pending = pendingRename(instanceId: instanceId, chatId: row.id), writeToken > pending.cutoff,
+                    (fetchedChatTokens[instanceId]?[row.id] ?? 0) <= writeToken
+                {
                     let value = RenameTitle(instanceId: instanceId, chatId: row.id, title: row.title)
-                    renameTitles[instanceId, default: [:]][row.id] = PendingRename(value: value, origin: pending.origin, cutoff: writeToken)
+                    renameTitles[instanceId, default: [:]][row.id] = PendingRename(
+                        value: value, origin: pending.origin, cutoff: writeToken)
                     retiredRenameTitles[instanceId]?.remove(row.id)
                     try? save(value, to: fileURL(kind: "rename-titles", instanceId, row.id))
                 }
@@ -510,17 +557,21 @@ actor AidenChatCache {
     /// so only the created row is added; the list token is not advanced, and
     /// removal, purge, and newer detail owners still win.
     @discardableResult
-    func admitCreatedWorkspaceChat(chatId: String, instanceId: String, workspaceId: String, writeToken: UInt64) async -> Bool {
+    func admitCreatedWorkspaceChat(chatId: String, instanceId: String, workspaceId: String, writeToken: UInt64) async
+        -> Bool
+    {
         await beforeMetadataWrite?()
         let owner = chatWriteGenerations[instanceId]?[chatId] ?? 0
         guard metadataWriteIsRetained(writeToken, instanceId: instanceId),
-              isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chatId),
-              !isChatHidden(instanceId: instanceId, chatId: chatId),
-              // The create owns the detail, or a newer detail winner superseded
-              // it and no list admitted after that winner omitted the chat.
-              owner == writeToken || (owner > writeToken && owner > (workspaceWriteTokens[instanceId]?[workspaceId] ?? 0)),
-              var current = admittedChat(instanceId: instanceId, chatId: chatId),
-              current.workspaceId == workspaceId, !current.isBotChat else { return false }
+            isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chatId),
+            !isChatHidden(instanceId: instanceId, chatId: chatId),
+            // The create owns the detail, or a newer detail winner superseded
+            // it and no list admitted after that winner omitted the chat.
+            owner == writeToken
+                || (owner > writeToken && owner > (workspaceWriteTokens[instanceId]?[workspaceId] ?? 0)),
+            var current = admittedChat(instanceId: instanceId, chatId: chatId),
+            current.workspaceId == workspaceId, !current.isBotChat
+        else { return false }
         current.localTitleOverride = nil
         // Extend the admitted list itself (#242): other chats' memory-only
         // detail winners must not become durable rows through this create.
@@ -529,16 +580,20 @@ actor AidenChatCache {
         rows.append(current)
         rows.sort { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
         admittedWorkspaceLists[instanceId, default: [:]][workspaceId] = rows
-        try? save(ChatListEnvelope(instanceId: instanceId, workspaceId: workspaceId, chats: rows), to: fileURL(kind: "lists", instanceId, workspaceId))
+        try? save(
+            ChatListEnvelope(instanceId: instanceId, workspaceId: workspaceId, chats: rows),
+            to: fileURL(kind: "lists", instanceId, workspaceId))
         return true
     }
 
     @discardableResult
-    func reconcileWorkspaceChat(_ chat: AidenChat, instanceId: String, authority: UInt64, cutoff: UInt64) async -> Bool {
+    func reconcileWorkspaceChat(_ chat: AidenChat, instanceId: String, authority: UInt64, cutoff: UInt64) async -> Bool
+    {
         await beforeMetadataWrite?()
         guard isChatWriteRetained(authority, instanceId: instanceId, chatId: chat.id),
-              !isChatHidden(instanceId: instanceId, chatId: chat.id),
-              let current = admittedChat(instanceId: instanceId, chatId: chat.id) else { return false }
+            !isChatHidden(instanceId: instanceId, chatId: chat.id),
+            let current = admittedChat(instanceId: instanceId, chatId: chat.id)
+        else { return false }
         // Read after suspension, and never revive a row omitted by a list that
         // was requested after this receipt arrived.
         var rows = admittedWorkspaceChats(instanceId: instanceId, workspaceId: chat.workspaceId) ?? []
@@ -550,7 +605,9 @@ actor AidenChatCache {
                 rows.append(current)
                 admittedWorkspaceLists[instanceId, default: [:]][chat.workspaceId] = rows
                 workspaceWriteTokens[instanceId, default: [:]][chat.workspaceId] = max(authority, listToken)
-                try? save(ChatListEnvelope(instanceId: instanceId, workspaceId: chat.workspaceId, chats: rows), to: fileURL(kind: "lists", instanceId, chat.workspaceId))
+                try? save(
+                    ChatListEnvelope(instanceId: instanceId, workspaceId: chat.workspaceId, chats: rows),
+                    to: fileURL(kind: "lists", instanceId, chat.workspaceId))
             }
         }
         let cached = loadChatSummaries(instanceId: instanceId)
@@ -558,17 +615,25 @@ actor AidenChatCache {
         let existing = cached?.summaries.first { $0.id == chat.id }
         let winnerToken = max(listToken, chatWriteGenerations[instanceId]?[chat.id] ?? 0)
         if let winner = presentedWorkspaceChat(instanceId: instanceId, workspaceId: chat.workspaceId, chatId: chat.id),
-           summaryToken <= cutoff || (existing != nil && ((summaryFullTokens[instanceId] ?? 0) <= cutoff || winnerToken >= summaryToken)) {
-            let summaries = AidenChatSummaryPage.merged(current: cached?.summaries ?? [], appending: [AidenChatSummary(chat: winner, preservingActivity: existing?.activity ?? .idle)])
-            try? persistChatSummaries(SummarySnapshot(summaries: summaries, nextCursor: cached?.nextCursor), instanceId: instanceId, writeToken: max(cutoff, max(summaryToken, winnerToken)), updatedRows: [chat.id: max(summaryToken, max(cutoff, winnerToken))])
+            summaryToken <= cutoff
+                || (existing != nil && ((summaryFullTokens[instanceId] ?? 0) <= cutoff || winnerToken >= summaryToken))
+        {
+            let summaries = AidenChatSummaryPage.merged(
+                current: cached?.summaries ?? [],
+                appending: [AidenChatSummary(chat: winner, preservingActivity: existing?.activity ?? .idle)])
+            _ = try? persistChatSummaries(
+                SummarySnapshot(summaries: summaries, nextCursor: cached?.nextCursor), instanceId: instanceId,
+                writeToken: max(cutoff, max(summaryToken, winnerToken)),
+                updatedRows: [chat.id: max(summaryToken, max(cutoff, winnerToken))])
         }
         return mayPublish
     }
 
     private func metadataWriteIsRetained(_ token: UInt64, instanceId: String) -> Bool {
-        token > max(metadataDeletionTokens[instanceId] ?? 0, chatWriteClock.metadataRemovalStart(instanceId: instanceId)) &&
-        !chatWriteClock.isPending(instanceId: instanceId, chatId: "") &&
-        isChatWriteRetained(token, instanceId: instanceId, chatId: "")
+        token
+            > max(metadataDeletionTokens[instanceId] ?? 0, chatWriteClock.metadataRemovalStart(instanceId: instanceId))
+            && !chatWriteClock.isPending(instanceId: instanceId, chatId: "")
+            && isChatWriteRetained(token, instanceId: instanceId, chatId: "")
     }
 
     private func metadataWriteIsPartial(_ token: UInt64, instanceId: String) -> Bool {
@@ -576,15 +641,18 @@ actor AidenChatCache {
     }
 
     private func isChatHidden(instanceId: String, chatId: String) -> Bool {
-        chatWriteClock.isPending(instanceId: instanceId, chatId: chatId) || removedChatIDs[instanceId]?.contains(chatId) == true
+        chatWriteClock.isPending(instanceId: instanceId, chatId: chatId)
+            || removedChatIDs[instanceId]?.contains(chatId) == true
     }
 
     func loadChat(instanceId: String, chatId: String) -> AidenChat? {
         guard !isChatHidden(instanceId: instanceId, chatId: chatId) else { return nil }
-        guard let envelope: ChatEnvelope = load(
-            ChatEnvelope.self,
-            from: fileURL(kind: "chats", instanceId, chatId)
-        ), envelope.instanceId == instanceId, envelope.chat.id == chatId else {
+        guard
+            let envelope: ChatEnvelope = load(
+                ChatEnvelope.self,
+                from: fileURL(kind: "chats", instanceId, chatId)
+            ), envelope.instanceId == instanceId, envelope.chat.id == chatId
+        else {
             return nil
         }
         return envelope.chat
@@ -602,13 +670,15 @@ actor AidenChatCache {
 
     private func pendingRename(instanceId: String, chatId: String) -> PendingRename? {
         guard !isChatHidden(instanceId: instanceId, chatId: chatId),
-              !chatWriteClock.isPending(instanceId: instanceId, chatId: chatId) else { return nil }
+            !chatWriteClock.isPending(instanceId: instanceId, chatId: chatId)
+        else { return nil }
         if let pending = renameTitles[instanceId]?[chatId] { return pending }
         guard chatPurgeGenerations[instanceId] == nil,
-              retiredRenameTitles[instanceId]?.contains(chatId) != true,
-              let value: RenameTitle = load(RenameTitle.self, from: fileURL(kind: "rename-titles", instanceId, chatId)),
-              value.instanceId == instanceId, value.chatId == chatId,
-              !(value.retired ?? value.title.isEmpty), value.title.unicodeScalars.count <= 1_024 else { return nil }
+            retiredRenameTitles[instanceId]?.contains(chatId) != true,
+            let value: RenameTitle = load(RenameTitle.self, from: fileURL(kind: "rename-titles", instanceId, chatId)),
+            value.instanceId == instanceId, value.chatId == chatId,
+            !(value.retired ?? value.title.isEmpty), value.title.unicodeScalars.count <= 1_024
+        else { return nil }
         let pending = PendingRename(value: value, origin: 0, cutoff: 0)
         renameTitles[instanceId, default: [:]][chatId] = pending
         return pending
@@ -627,82 +697,114 @@ actor AidenChatCache {
     // A successful PATCH owns its title field, not another owner's full transcript/revision.
     func acceptRename(_ receipt: AidenChat, instanceId: String, origin: UInt64, cutoff: UInt64) async -> AidenChat? {
         guard isChatWriteRetained(origin, instanceId: instanceId, chatId: receipt.id),
-              !chatWriteClock.isPending(instanceId: instanceId, chatId: receipt.id) else { return nil }
+            !chatWriteClock.isPending(instanceId: instanceId, chatId: receipt.id)
+        else { return nil }
         // Install receipt authority before the cache-write suspension so a later
         // requested GET can retire it while that write is queued.
         let newestReceipt = origin > (renameOrigins[instanceId]?[receipt.id] ?? 0)
         if newestReceipt { renameOrigins[instanceId, default: [:]][receipt.id] = origin }
         let listToken = workspaceFetchTokens[instanceId]?[receipt.workspaceId] ?? 0
-        let newerListTitle = listToken > cutoff ? workspaceFetchedTitles[instanceId]?[receipt.workspaceId]?[receipt.id] : nil
+        let newerListTitle =
+            listToken > cutoff ? workspaceFetchedTitles[instanceId]?[receipt.workspaceId]?[receipt.id] : nil
         let titleCutoff = newerListTitle == nil ? cutoff : listToken
         if newestReceipt, (fetchedChatTokens[instanceId]?[receipt.id] ?? 0) <= titleCutoff {
             let value = RenameTitle(instanceId: instanceId, chatId: receipt.id, title: newerListTitle ?? receipt.title)
-            renameTitles[instanceId, default: [:]][receipt.id] = PendingRename(value: value, origin: origin, cutoff: titleCutoff)
+            renameTitles[instanceId, default: [:]][receipt.id] = PendingRename(
+                value: value, origin: origin, cutoff: titleCutoff)
             retiredRenameTitles[instanceId]?.remove(receipt.id)
             try? save(value, to: fileURL(kind: "rename-titles", instanceId, receipt.id))
         }
         _ = try? await saveChat(receipt, instanceId: instanceId, writeToken: origin)
         guard isChatWriteRetained(origin, instanceId: instanceId, chatId: receipt.id),
-              !chatWriteClock.isPending(instanceId: instanceId, chatId: receipt.id),
-              let canonical = admittedChat(instanceId: instanceId, chatId: receipt.id) else { return nil }
+            !chatWriteClock.isPending(instanceId: instanceId, chatId: receipt.id),
+            let canonical = admittedChat(instanceId: instanceId, chatId: receipt.id)
+        else { return nil }
         return presenting(canonical, instanceId: instanceId)
     }
 
     @discardableResult
-    func saveFetchedChat(_ chat: AidenChat, instanceId: String, writeToken: UInt64, updatesSummary: Bool = true) async throws -> Bool {
+    func saveFetchedChat(_ chat: AidenChat, instanceId: String, writeToken: UInt64, updatesSummary: Bool = true)
+        async throws -> Bool
+    {
         // Check receipt authority after the write as well: an overlay can be
         // installed while this actor is suspended at the IO boundary.
         let accepted: Bool
-        do { accepted = try await saveChat(chat, instanceId: instanceId, writeToken: writeToken, updatesSummary: updatesSummary) }
-        catch {
+        do {
+            accepted = try await saveChat(
+                chat, instanceId: instanceId, writeToken: writeToken, updatesSummary: updatesSummary)
+        } catch {
             if chatWriteGenerations[instanceId]?[chat.id] == writeToken {
-                fetchedChatTokens[instanceId, default: [:]][chat.id] = max(writeToken, fetchedChatTokens[instanceId]?[chat.id] ?? 0)
+                fetchedChatTokens[instanceId, default: [:]][chat.id] = max(
+                    writeToken, fetchedChatTokens[instanceId]?[chat.id] ?? 0)
             }
-            retireRenameAfterFetch(instanceId: instanceId, chatId: chat.id, writeToken: writeToken, pending: pendingRename(instanceId: instanceId, chatId: chat.id), persisted: false)
+            retireRenameAfterFetch(
+                instanceId: instanceId, chatId: chat.id, writeToken: writeToken,
+                pending: pendingRename(instanceId: instanceId, chatId: chat.id), persisted: false)
             throw error
         }
         if accepted {
-            fetchedChatTokens[instanceId, default: [:]][chat.id] = max(writeToken, fetchedChatTokens[instanceId]?[chat.id] ?? 0)
-            retireRenameAfterFetch(instanceId: instanceId, chatId: chat.id, writeToken: writeToken, pending: pendingRename(instanceId: instanceId, chatId: chat.id))
+            fetchedChatTokens[instanceId, default: [:]][chat.id] = max(
+                writeToken, fetchedChatTokens[instanceId]?[chat.id] ?? 0)
+            retireRenameAfterFetch(
+                instanceId: instanceId, chatId: chat.id, writeToken: writeToken,
+                pending: pendingRename(instanceId: instanceId, chatId: chat.id))
         }
         return accepted
     }
 
-    private func retireRenameAfterFetch(instanceId: String, chatId: String, writeToken: UInt64, pending: PendingRename?, persisted: Bool = true) {
+    private func retireRenameAfterFetch(
+        instanceId: String, chatId: String, writeToken: UInt64, pending: PendingRename?, persisted: Bool = true
+    ) {
         guard let pending, writeToken > pending.cutoff,
-              chatWriteGenerations[instanceId]?[chatId] == writeToken,
-              renameTitles[instanceId]?[chatId]?.cutoff == pending.cutoff else { return }
+            chatWriteGenerations[instanceId]?[chatId] == writeToken,
+            renameTitles[instanceId]?[chatId]?.cutoff == pending.cutoff
+        else { return }
         renameTitles[instanceId]?.removeValue(forKey: chatId)
         retiredRenameTitles[instanceId, default: []].insert(chatId)
         if persisted {
             // Persist retirement atomically; a failed unlink cannot resurrect
             // an older receipt when a new cache actor opens the directory.
-            try? save(RenameTitle(instanceId: instanceId, chatId: chatId, title: "", retired: true), to: fileURL(kind: "rename-titles", instanceId, chatId))
+            try? save(
+                RenameTitle(instanceId: instanceId, chatId: chatId, title: "", retired: true),
+                to: fileURL(kind: "rename-titles", instanceId, chatId))
         } else if let canonical = admittedChats[instanceId]?[chatId] {
             // Keep a separate durable title for restart if the canonical file
             // could not be updated, without hiding the current memory winner.
-            try? save(RenameTitle(instanceId: instanceId, chatId: chatId, title: canonical.title), to: fileURL(kind: "rename-titles", instanceId, chatId))
+            try? save(
+                RenameTitle(instanceId: instanceId, chatId: chatId, title: canonical.title),
+                to: fileURL(kind: "rename-titles", instanceId, chatId))
         }
     }
 
     @discardableResult
-    func saveChat(_ chat: AidenChat, instanceId: String, writeToken: UInt64, updatesSummary: Bool = true) async throws -> Bool {
+    func saveChat(_ chat: AidenChat, instanceId: String, writeToken: UInt64, updatesSummary: Bool = true) async throws
+        -> Bool
+    {
         await beforeChatWrite?()
         guard !chatWriteClock.isPending(instanceId: instanceId, chatId: chat.id),
-              isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chat.id),
-              writeToken > (chatPurgeGenerations[instanceId] ?? 0),
-              writeToken > (chatWriteGenerations[instanceId]?[chat.id] ?? 0) else { return false }
+            isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chat.id),
+            writeToken > (chatPurgeGenerations[instanceId] ?? 0),
+            writeToken > (chatWriteGenerations[instanceId]?[chat.id] ?? 0)
+        else { return false }
         // Advance even if persistence fails: an older queued snapshot must not
         // become authoritative merely because the newest disk write failed.
         chatWriteGenerations[instanceId, default: [:]][chat.id] = writeToken
         var canonical = chat
         canonical.localTitleOverride = nil
         admittedChats[instanceId, default: [:]][chat.id] = canonical
-        if updatesSummary, !canonical.isBotChat, writeToken >= summaryRowAuthority(instanceId: instanceId, chatId: chat.id) {
+        if updatesSummary, !canonical.isBotChat,
+            writeToken >= summaryRowAuthority(instanceId: instanceId, chatId: chat.id)
+        {
             let cached = loadChatSummaries(instanceId: instanceId)
             let activity = cached?.summaries.first(where: { $0.id == chat.id })?.activity ?? .idle
-            let rows = AidenChatSummaryPage.merged(current: cached?.summaries ?? [], appending: [AidenChatSummary(chat: presenting(canonical, instanceId: instanceId), preservingActivity: activity)])
-            try? persistChatSummaries(.init(summaries: rows, nextCursor: cached?.nextCursor), instanceId: instanceId, writeToken: writeToken, updatedRows: [chat.id: writeToken])
+            let rows = AidenChatSummaryPage.merged(
+                current: cached?.summaries ?? [],
+                appending: [
+                    AidenChatSummary(chat: presenting(canonical, instanceId: instanceId), preservingActivity: activity)
+                ])
+            _ = try? persistChatSummaries(
+                .init(summaries: rows, nextCursor: cached?.nextCursor), instanceId: instanceId, writeToken: writeToken,
+                updatedRows: [chat.id: writeToken])
         }
         try save(
             ChatEnvelope(instanceId: instanceId, chat: canonical),
@@ -717,27 +819,37 @@ actor AidenChatCache {
 
     func loadChatSummaries(instanceId: String, includingRemoved: Bool = false) -> SummarySnapshot? {
         if let snapshot = admittedSummaries[instanceId] {
-            return .init(summaries: includingRemoved ? snapshot.summaries : snapshot.summaries.filter { !isChatHidden(instanceId: instanceId, chatId: $0.id) }, nextCursor: snapshot.nextCursor)
+            return .init(
+                summaries: includingRemoved
+                    ? snapshot.summaries
+                    : snapshot.summaries.filter { !isChatHidden(instanceId: instanceId, chatId: $0.id) },
+                nextCursor: snapshot.nextCursor)
         }
         guard (chatPurgeGenerations[instanceId] ?? 0) == 0 else { return nil }
-        guard let envelope: ChatSummaryEnvelope = load(
-            ChatSummaryEnvelope.self,
-            from: fileURL(kind: "summaries", instanceId),
-            maximumBytes: maxSummaryCacheFileBytes
-        ), envelope.instanceId == instanceId else {
+        guard
+            let envelope: ChatSummaryEnvelope = load(
+                ChatSummaryEnvelope.self,
+                from: fileURL(kind: "summaries", instanceId),
+                maximumBytes: maxSummaryCacheFileBytes
+            ), envelope.instanceId == instanceId
+        else {
             return nil
         }
         let summaries = envelope.snapshot.summaries.map(\.summary)
         guard summaries.count <= maxSummaryCacheItems,
-              summaries.allSatisfy(AidenChatSummary.isValidCachedProjection),
-              Set(summaries.map(\.id)).count == summaries.count,
-              zip(summaries, summaries.dropFirst()).allSatisfy({ pair in
-                  AidenChatSummaryPage.areInCanonicalOrder(pair.0, pair.1)
-              }),
-              envelope.snapshot.nextCursor.map(AidenChatSummaryPage.isValidCursor) ?? true else {
+            summaries.allSatisfy(AidenChatSummary.isValidCachedProjection),
+            Set(summaries.map(\.id)).count == summaries.count,
+            zip(summaries, summaries.dropFirst()).allSatisfy({ pair in
+                AidenChatSummaryPage.areInCanonicalOrder(pair.0, pair.1)
+            }),
+            envelope.snapshot.nextCursor.map(AidenChatSummaryPage.isValidCursor) ?? true
+        else {
             return nil
         }
-        return SummarySnapshot(summaries: includingRemoved ? summaries : summaries.filter { !isChatHidden(instanceId: instanceId, chatId: $0.id) }, nextCursor: envelope.snapshot.nextCursor)
+        return SummarySnapshot(
+            summaries: includingRemoved
+                ? summaries : summaries.filter { !isChatHidden(instanceId: instanceId, chatId: $0.id) },
+            nextCursor: envelope.snapshot.nextCursor)
     }
 
     /// Last authoritative `GET /workspaces` answer for one paired Mac, so Home
@@ -745,11 +857,13 @@ actor AidenChatCache {
     func loadWorkspaces(instanceId: String) -> [AidenWorkspace]? {
         if let admitted = admittedWorkspaceListSnapshots[instanceId] { return admitted }
         guard (chatPurgeGenerations[instanceId] ?? 0) == 0 else { return nil }
-        guard let envelope: WorkspaceListEnvelope = load(
-            WorkspaceListEnvelope.self,
-            from: fileURL(kind: "workspaces", instanceId)
-        ), envelope.instanceId == instanceId,
-              Set(envelope.workspaces.map(\.id)).count == envelope.workspaces.count else {
+        guard
+            let envelope: WorkspaceListEnvelope = load(
+                WorkspaceListEnvelope.self,
+                from: fileURL(kind: "workspaces", instanceId)
+            ), envelope.instanceId == instanceId,
+            Set(envelope.workspaces.map(\.id)).count == envelope.workspaces.count
+        else {
             return nil
         }
         return envelope.workspaces
@@ -760,7 +874,8 @@ actor AidenChatCache {
     @discardableResult
     func saveWorkspaces(_ workspaces: [AidenWorkspace], instanceId: String, writeToken: UInt64) -> Bool {
         guard chatWriteClock.retainsInstance(writeToken, instanceId: instanceId),
-              writeToken > (workspaceListTokens[instanceId] ?? 0) else { return false }
+            writeToken > (workspaceListTokens[instanceId] ?? 0)
+        else { return false }
         workspaceListTokens[instanceId] = writeToken
         admittedWorkspaceListSnapshots[instanceId] = workspaces
         do {
@@ -776,8 +891,13 @@ actor AidenChatCache {
         return true
     }
 
-    func summaryState(instanceId: String) -> (snapshot: SummarySnapshot?, fullToken: UInt64, rowTokens: [String: UInt64]) {
-        (loadChatSummaries(instanceId: instanceId), summaryFullTokens[instanceId] ?? 0, summaryRowTokens[instanceId] ?? [:])
+    func summaryState(instanceId: String) -> (
+        snapshot: SummarySnapshot?, fullToken: UInt64, rowTokens: [String: UInt64]
+    ) {
+        (
+            loadChatSummaries(instanceId: instanceId), summaryFullTokens[instanceId] ?? 0,
+            summaryRowTokens[instanceId] ?? [:]
+        )
     }
 
     @discardableResult
@@ -794,11 +914,14 @@ actor AidenChatCache {
         await beforeMetadataWrite?()
         guard metadataWriteIsRetained(writeToken, instanceId: instanceId) else { return false }
         var retained = snapshot.summaries.filter {
-            !isChatHidden(instanceId: instanceId, chatId: $0.id) && isChatWriteRetained(writeToken, instanceId: instanceId, chatId: $0.id)
+            !isChatHidden(instanceId: instanceId, chatId: $0.id)
+                && isChatWriteRetained(writeToken, instanceId: instanceId, chatId: $0.id)
         }
         var updatedRows: [String: UInt64]?
         if let changedIDs {
-            let changedIDs = changedIDs.filter { (editTokens?[$0] ?? writeToken) >= summaryRowAuthority(instanceId: instanceId, chatId: $0) }
+            let changedIDs = changedIDs.filter {
+                (editTokens?[$0] ?? writeToken) >= summaryRowAuthority(instanceId: instanceId, chatId: $0)
+            }
             updatedRows = Dictionary(uniqueKeysWithValues: changedIDs.map { ($0, editTokens?[$0] ?? writeToken) })
             let existing = loadChatSummaries(instanceId: instanceId)?.summaries ?? []
             let changes = retained.filter { changedIDs.contains($0.id) }.compactMap { row -> AidenChatSummary? in
@@ -807,9 +930,12 @@ actor AidenChatCache {
                 current.activity = row.activity
                 return current
             }
-            retained = AidenChatSummaryPage.merged(current: existing.filter { !changedIDs.contains($0.id) }, appending: changes)
+            retained = AidenChatSummaryPage.merged(
+                current: existing.filter { !changedIDs.contains($0.id) }, appending: changes)
         }
-        var nextCursor = preservingCursor ? (loadChatSummaries(instanceId: instanceId).map(\.nextCursor) ?? snapshot.nextCursor) : snapshot.nextCursor
+        var nextCursor =
+            preservingCursor
+            ? (loadChatSummaries(instanceId: instanceId).map(\.nextCursor) ?? snapshot.nextCursor) : snapshot.nextCursor
         let partial = metadataWriteIsPartial(writeToken, instanceId: instanceId)
         if partial {
             // A cleanup-era page only upserts rows it still owns onto the
@@ -827,16 +953,25 @@ actor AidenChatCache {
         if updatedRows?.isEmpty == true { return true }
         let acceptedSnapshot = SummarySnapshot(summaries: retained, nextCursor: nextCursor)
         do {
-            return try persistChatSummaries(acceptedSnapshot, instanceId: instanceId, generation: partial ? nil : generation, writeToken: writeToken, updatedRows: updatedRows)
+            return try persistChatSummaries(
+                acceptedSnapshot, instanceId: instanceId, generation: partial ? nil : generation,
+                writeToken: writeToken, updatedRows: updatedRows)
         } catch {
             // A validated, admitted page remains usable when only disk IO fails.
-            if admittedSummaries[instanceId] == acceptedSnapshot, updatedRows != nil || summaryWriteTokens[instanceId] == writeToken { return true }
+            if admittedSummaries[instanceId] == acceptedSnapshot,
+                updatedRows != nil || summaryWriteTokens[instanceId] == writeToken
+            {
+                return true
+            }
             throw error
         }
     }
 
     @discardableResult
-    private func persistChatSummaries(_ snapshot: SummarySnapshot, instanceId: String, generation: UInt64? = nil, writeToken: UInt64, isRemoval: Bool = false, updatedRows: [String: UInt64]? = nil) throws -> Bool {
+    private func persistChatSummaries(
+        _ snapshot: SummarySnapshot, instanceId: String, generation: UInt64? = nil, writeToken: UInt64,
+        isRemoval: Bool = false, updatedRows: [String: UInt64]? = nil
+    ) throws -> Bool {
         guard updatedRows != nil || writeToken >= (summaryWriteTokens[instanceId] ?? 0) else { return false }
         guard snapshot.summaries.count <= maxSummaryCacheItems else {
             throw CocoaError(.fileWriteOutOfSpace)
@@ -855,10 +990,16 @@ actor AidenChatCache {
         // HTTP request cannot suppress its durable rewrite before cleanup ends.
         if updatedRows == nil, !isRemoval {
             guard chatWriteClock.admitSummary(writeToken, instanceId: instanceId) else { return false }
-        } else { _ = chatWriteClock.admitSummary(writeToken, instanceId: instanceId) }
+        } else {
+            _ = chatWriteClock.admitSummary(writeToken, instanceId: instanceId)
+        }
         if let updatedRows {
-            for (id, token) in updatedRows { summaryRowTokens[instanceId, default: [:]][id] = max(token, summaryRowTokens[instanceId]?[id] ?? 0) }
-        } else { summaryFullTokens[instanceId] = writeToken }
+            for (id, token) in updatedRows {
+                summaryRowTokens[instanceId, default: [:]][id] = max(token, summaryRowTokens[instanceId]?[id] ?? 0)
+            }
+        } else {
+            summaryFullTokens[instanceId] = writeToken
+        }
         summaryWriteTokens[instanceId] = max(writeToken, summaryWriteTokens[instanceId] ?? 0)
         admittedSummaries[instanceId] = snapshot
         try save(envelope, to: fileURL(kind: "summaries", instanceId), maximumBytes: maxSummaryCacheFileBytes)
@@ -868,9 +1009,10 @@ actor AidenChatCache {
     func reconcileChatSummary(_ chat: AidenChat, instanceId: String, writeToken: UInt64) async throws {
         await beforeMetadataWrite?()
         guard metadataWriteIsRetained(writeToken, instanceId: instanceId),
-              !isChatHidden(instanceId: instanceId, chatId: chat.id),
-              isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chat.id), !chat.isBotChat,
-              writeToken >= summaryRowAuthority(instanceId: instanceId, chatId: chat.id) else { return }
+            !isChatHidden(instanceId: instanceId, chatId: chat.id),
+            isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chat.id), !chat.isBotChat,
+            writeToken >= summaryRowAuthority(instanceId: instanceId, chatId: chat.id)
+        else { return }
         let cached = loadChatSummaries(instanceId: instanceId)
         let existing = cached?.summaries.first(where: { $0.id == chat.id })
         var reconciled = AidenChatSummary(chat: chat, preservingActivity: existing?.activity ?? .idle)
@@ -899,10 +1041,11 @@ actor AidenChatCache {
         _ update: @Sendable (AidenChatSummary) -> AidenChatSummary
     ) throws {
         guard metadataWriteIsRetained(writeToken, instanceId: instanceId),
-              !isChatHidden(instanceId: instanceId, chatId: id),
-              writeToken >= summaryRowAuthority(instanceId: instanceId, chatId: id),
-              let cached = loadChatSummaries(instanceId: instanceId),
-              let index = cached.summaries.firstIndex(where: { $0.id == id }) else { return }
+            !isChatHidden(instanceId: instanceId, chatId: id),
+            writeToken >= summaryRowAuthority(instanceId: instanceId, chatId: id),
+            let cached = loadChatSummaries(instanceId: instanceId),
+            let index = cached.summaries.firstIndex(where: { $0.id == id })
+        else { return }
         var summaries = cached.summaries
         let updated = update(summaries[index])
         guard updated != summaries[index] else { return }
@@ -913,7 +1056,9 @@ actor AidenChatCache {
         )
     }
 
-    func removeChatSummary(instanceId: String, chatId: String, writeToken: UInt64? = nil, beforeWrite: (@Sendable () -> Void)? = nil) throws {
+    func removeChatSummary(
+        instanceId: String, chatId: String, writeToken: UInt64? = nil, beforeWrite: (@Sendable () -> Void)? = nil
+    ) throws {
         // Chat removal keeps its deletion-origin authority: minting a later
         // summary token would reject valid partial Home writes for unrelated
         // rows reserved while cleanup was held. The removal itself persists
@@ -932,17 +1077,21 @@ actor AidenChatCache {
 
     func loadActiveStream(instanceId: String, chatId: String) -> ActiveStream? {
         guard !isChatHidden(instanceId: instanceId, chatId: chatId) else { return nil }
-        guard let envelope: StreamEnvelope = load(
-            StreamEnvelope.self,
-            from: fileURL(kind: "streams", instanceId, chatId)
-        ), envelope.instanceId == instanceId, envelope.chatId == chatId else {
+        guard
+            let envelope: StreamEnvelope = load(
+                StreamEnvelope.self,
+                from: fileURL(kind: "streams", instanceId, chatId)
+            ), envelope.instanceId == instanceId, envelope.chatId == chatId
+        else {
             return nil
         }
         return envelope.stream
     }
 
     @discardableResult
-    func saveActiveStream(_ stream: ActiveStream, instanceId: String, chatId: String, chatWriteToken: UInt64) async throws -> Bool {
+    func saveActiveStream(_ stream: ActiveStream, instanceId: String, chatId: String, chatWriteToken: UInt64)
+        async throws -> Bool
+    {
         await beforeActiveStreamWrite?()
         guard !isChatHidden(instanceId: instanceId, chatId: chatId) else { return false }
         if !isChatWriteRetained(chatWriteToken, instanceId: instanceId, chatId: chatId) { return false }
@@ -981,33 +1130,39 @@ actor AidenChatCache {
         // A suspended metadata writer may target an absent file or omit the
         // deleted row. Fence it independently of the files found during cleanup.
         metadataDeletionTokens[instanceId] = max(token, metadataDeletionTokens[instanceId] ?? 0)
-        chatWriteGenerations[instanceId, default: [:]][chatId] = max(token, chatWriteGenerations[instanceId]?[chatId] ?? 0)
+        chatWriteGenerations[instanceId, default: [:]][chatId] = max(
+            token, chatWriteGenerations[instanceId]?[chatId] ?? 0)
         removedChatIDs[instanceId, default: []].insert(chatId)
         committedChatWrites[instanceId]?.removeValue(forKey: chatId)
         admittedChats[instanceId]?.removeValue(forKey: chatId)
         renameTitles[instanceId]?.removeValue(forKey: chatId)
         retiredRenameTitles[instanceId, default: []].insert(chatId)
         try? fileManager.removeItem(at: fileURL(kind: "rename-titles", instanceId, chatId))
-        for workspace in Array(admittedWorkspaceLists[instanceId]?.keys ?? Dictionary<String, [AidenChat]>().keys) {
+        for workspace in Array(admittedWorkspaceLists[instanceId]?.keys ?? [String: [AidenChat]]().keys) {
             admittedWorkspaceLists[instanceId]?[workspace]?.removeAll { $0.id == chatId }
             workspaceFetchedTitles[instanceId]?[workspace]?.removeValue(forKey: chatId)
         }
         let directory = root.appending(path: "lists", directoryHint: .isDirectory)
         for url in (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
             guard let envelope = load(ChatListEnvelope.self, from: url), envelope.instanceId == instanceId,
-                  envelope.chats.contains(where: { $0.id == chatId }) else { continue }
-            workspaceWriteTokens[instanceId, default: [:]][envelope.workspaceId] = max(token, workspaceWriteTokens[instanceId]?[envelope.workspaceId] ?? 0)
+                envelope.chats.contains(where: { $0.id == chatId })
+            else { continue }
+            workspaceWriteTokens[instanceId, default: [:]][envelope.workspaceId] = max(
+                token, workspaceWriteTokens[instanceId]?[envelope.workspaceId] ?? 0)
             let remaining = envelope.chats.filter { $0.id != chatId }
             do {
-                try save(ChatListEnvelope(instanceId: instanceId, workspaceId: envelope.workspaceId, chats: remaining), to: url)
+                try save(
+                    ChatListEnvelope(instanceId: instanceId, workspaceId: envelope.workspaceId, chats: remaining),
+                    to: url)
             } catch {
                 // A failed rewrite must not retain a known deleted offline row.
                 try? fileManager.removeItem(at: url)
             }
         }
         try? fileManager.removeItem(at: fileURL(kind: "chats", instanceId, chatId))
-        do { try removeChatSummary(instanceId: instanceId, chatId: chatId, writeToken: token) }
-        catch { try? fileManager.removeItem(at: fileURL(kind: "summaries", instanceId)) }
+        do { try removeChatSummary(instanceId: instanceId, chatId: chatId, writeToken: token) } catch {
+            try? fileManager.removeItem(at: fileURL(kind: "summaries", instanceId))
+        }
         removeActiveStream(instanceId: instanceId, chatId: chatId)
         try? fileManager.removeItem(at: attachmentChatDirectory(instanceId: instanceId, chatId: chatId))
         metadataCompletionTokens[instanceId] = chatWriteClock.finish(token)
@@ -1065,11 +1220,13 @@ actor AidenChatCache {
             }
             return nil
         }
-        guard let validated = AidenAttachmentImageValidation.validatedData(
-            data,
-            mimeType: attachment.mimeType,
-            declaredSize: attachment.size
-        ) else {
+        guard
+            let validated = AidenAttachmentImageValidation.validatedData(
+                data,
+                mimeType: attachment.mimeType,
+                declaredSize: attachment.size
+            )
+        else {
             AidenDiagnostics.record(.cache, event: .cacheFailed, outcome: .failed, code: .corruptData)
             try? fileManager.removeItem(at: url)
             return nil
@@ -1089,13 +1246,14 @@ actor AidenChatCache {
     ) async throws -> Bool {
         await beforeAttachmentImageWrite?()
         guard !isChatHidden(instanceId: instanceId, chatId: chatId),
-              isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chatId) else { return false }
+            isChatWriteRetained(writeToken, instanceId: instanceId, chatId: chatId)
+        else { return false }
         guard attachment.kind == .image,
-              AidenAttachmentImageValidation.validatedData(
-                  data,
-                  mimeType: attachment.mimeType,
-                  declaredSize: attachment.size
-              ) != nil
+            AidenAttachmentImageValidation.validatedData(
+                data,
+                mimeType: attachment.mimeType,
+                declaredSize: attachment.size
+            ) != nil
         else { throw CocoaError(.fileReadCorruptFile) }
         let url = attachmentImageURL(
             instanceId: instanceId,
@@ -1114,12 +1272,13 @@ actor AidenChatCache {
     }
 
     func removeAttachmentImage(instanceId: String, deviceId: String, chatId: String, attachmentId: String) {
-        try? fileManager.removeItem(at: attachmentImageURL(
-            instanceId: instanceId,
-            deviceId: deviceId,
-            chatId: chatId,
-            attachmentId: attachmentId
-        ))
+        try? fileManager.removeItem(
+            at: attachmentImageURL(
+                instanceId: instanceId,
+                deviceId: deviceId,
+                chatId: chatId,
+                attachmentId: attachmentId
+            ))
     }
 
     private func fileURL(kind: String, _ parts: String...) -> URL {
@@ -1155,19 +1314,21 @@ actor AidenChatCache {
 
     private func pruneAttachmentImages(instanceId: String, preserving preservedURL: URL) {
         let directory = attachmentInstanceDirectory(instanceId: instanceId)
-        guard let enumerator = fileManager.enumerator(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
+        guard
+            let enumerator = fileManager.enumerator(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )
+        else { return }
         let files = enumerator.compactMap { value -> (url: URL, bytes: Int, modified: Date)? in
             guard let url = value as? URL,
-                  let values = try? url.resourceValues(forKeys: [
-                      .isRegularFileKey,
-                      .fileSizeKey,
-                      .contentModificationDateKey,
-                  ]),
-                  values.isRegularFile == true
+                let values = try? url.resourceValues(forKeys: [
+                    .isRegularFileKey,
+                    .fileSizeKey,
+                    .contentModificationDateKey,
+                ]),
+                values.isRegularFile == true
             else { return nil }
             return (url, max(0, values.fileSize ?? 0), values.contentModificationDate ?? .distantPast)
         }.sorted { lhs, rhs in
@@ -1193,8 +1354,9 @@ actor AidenChatCache {
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         let byteLimit = maximumBytes ?? maxCacheFileBytes
         if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-           let fileSize = values.fileSize,
-           fileSize > byteLimit {
+            let fileSize = values.fileSize,
+            fileSize > byteLimit
+        {
             AidenDiagnostics.record(.cache, event: .cacheFailed, outcome: .degraded, code: .corruptData)
             return nil
         }
@@ -1220,7 +1382,9 @@ actor AidenChatCache {
     }
 
     private func purgeNamespace(_ cacheRoot: URL, instanceId: String) {
-        purgeFiles(root: cacheRoot, kind: "rename-titles", instanceId: instanceId, as: RenameTitle.self) { $0.instanceId }
+        purgeFiles(root: cacheRoot, kind: "rename-titles", instanceId: instanceId, as: RenameTitle.self) {
+            $0.instanceId
+        }
         purgeFiles(root: cacheRoot, kind: "lists", instanceId: instanceId, as: ChatListEnvelope.self) {
             $0.instanceId
         }
@@ -1242,10 +1406,11 @@ actor AidenChatCache {
         purgeFiles(root: cacheRoot, kind: "workspaces", instanceId: instanceId, as: WorkspaceListEnvelope.self) {
             $0.instanceId
         }
-        try? fileManager.removeItem(at: attachmentInstanceDirectory(
-            cacheRoot: cacheRoot,
-            instanceId: instanceId
-        ))
+        try? fileManager.removeItem(
+            at: attachmentInstanceDirectory(
+                cacheRoot: cacheRoot,
+                instanceId: instanceId
+            ))
     }
 
     private func purgeFiles<Value: Decodable>(
@@ -1257,14 +1422,17 @@ actor AidenChatCache {
         instance: (Value) -> String
     ) {
         let directory = cacheRoot.appending(path: kind, directoryHint: .isDirectory)
-        guard let urls = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
+        guard
+            let urls = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            )
+        else { return }
         for url in urls {
             if let envelope: Value = load(type, from: url, maximumBytes: maximumBytes),
-               instance(envelope) == instanceId {
+                instance(envelope) == instanceId
+            {
                 try? fileManager.removeItem(at: url)
                 continue
             }
@@ -1273,9 +1441,10 @@ actor AidenChatCache {
             // an exact installation identity, so explicit forget/re-pair can
             // remove them without touching another desktop's cache.
             guard let data = try? Data(contentsOf: url),
-                  data.count <= (maximumBytes ?? maxCacheFileBytes),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  object["instanceId"] as? String == instanceId else { continue }
+                data.count <= (maximumBytes ?? maxCacheFileBytes),
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                object["instanceId"] as? String == instanceId
+            else { continue }
             try? fileManager.removeItem(at: url)
         }
     }
@@ -1328,7 +1497,8 @@ enum AidenChatCacheDates {
         let afterDot = text[text.index(after: dot)...]
         let digits = afterDot.prefix { $0.isASCII && $0.isNumber }
         guard !digits.isEmpty, let fraction = Double("0." + digits),
-              let base = try? whole.parse(String(text[..<dot]) + afterDot.dropFirst(digits.count)) else { return nil }
+            let base = try? whole.parse(String(text[..<dot]) + afterDot.dropFirst(digits.count))
+        else { return nil }
         let milliseconds = (fraction * 1000).rounded()
         // The same arithmetic as AidenStrictRFC3339Date, so a cached date
         // equals the one the host's answer decodes to.

@@ -43,7 +43,8 @@ extension AidenMachineFinish {
             let hex = Self.hex(rgb)
             return min(Color.contrastRatio(hex, palette.canvasHex), Color.contrastRatio(hex, palette.raisedHex))
         }
-        let light = tint(dark: false), dark = tint(dark: true)
+        let light = tint(dark: false)
+        let dark = tint(dark: true)
         return worst(light) >= worst(dark) ? light : dark
     }
 
@@ -236,11 +237,16 @@ enum AidenMachinePixelArt {
     /// The drawing as runs of colour, moved so it sits in the middle of the grid.
     static func runs(_ kind: AidenMachineKind, _ finish: AidenMachineFinish) -> [Run] {
         let grid = rows(for: kind).map(Array.init)
-        var minRow = gridSize, maxRow = -1, minColumn = gridSize, maxColumn = -1
+        var minRow = gridSize
+        var maxRow = -1
+        var minColumn = gridSize
+        var maxColumn = -1
         for (row, characters) in grid.enumerated() {
             for (column, code) in characters.enumerated() where code != "." {
-                minRow = min(minRow, row); maxRow = max(maxRow, row)
-                minColumn = min(minColumn, column); maxColumn = max(maxColumn, column)
+                minRow = min(minRow, row)
+                maxRow = max(maxRow, row)
+                minColumn = min(minColumn, column)
+                maxColumn = max(maxColumn, column)
             }
         }
         guard maxRow >= 0 else { return [] }
@@ -350,7 +356,8 @@ struct AidenMachineArt: View {
             )
             let solid = FillStyle(antialiased: false)
             for (rect, rgb) in AidenMachinePixelArt.rects(kind, finish, side: side, scale: displayScale, fill: fill) {
-                context.fill(Path(rect.offsetBy(dx: inset.x, dy: inset.y)), with: .color(Color(aidenRGB: rgb)), style: solid)
+                context.fill(
+                    Path(rect.offsetBy(dx: inset.x, dy: inset.y)), with: .color(Color(aidenRGB: rgb)), style: solid)
             }
         }
         .accessibilityHidden(true)

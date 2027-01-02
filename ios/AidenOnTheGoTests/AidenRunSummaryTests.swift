@@ -37,7 +37,8 @@ final class AidenRunSummaryTests: XCTestCase {
     func testASettledRunFoldsItsWorkAboveTheAnswer() throws {
         let rows = [
             textRow("t0", "Looking at the router."),
-            toolRow("g1", [step("r1", tool: "read_file"), step("r2", tool: "read_file"), step("r3", tool: "read_file")]),
+            toolRow(
+                "g1", [step("r1", tool: "read_file"), step("r2", tool: "read_file"), step("r3", tool: "read_file")]),
             toolRow("g2", [step("e1", tool: "edit_file"), step("e2", tool: "edit_file")]),
             toolRow("g3", [step("c1", tool: "run_command"), step("c2", tool: "run_command")]),
             textRow("t1", "Done: the tests pass."),
@@ -51,7 +52,9 @@ final class AidenRunSummaryTests: XCTestCase {
     }
 
     func testWithoutATimeTheLineNamesTheWorkAlone() throws {
-        let rows = [toolRow("g", [step("a", tool: "run_command"), step("b", tool: "run_command")]), textRow("t", "Ok")]
+        let rows = [
+            toolRow("g", [step("a", tool: "run_command"), step("b", tool: "run_command")]), textRow("t", "Ok"),
+        ]
         let fold = try XCTUnwrap(AidenRunFold.make(rows: rows, workedSeconds: nil, scope: ""))
         XCTAssertEqual(fold.headline, "Ran 2 commands")
     }
@@ -60,7 +63,9 @@ final class AidenRunSummaryTests: XCTestCase {
         let single = [toolRow("g", [step("a", tool: "read_file")]), textRow("t", "Answer")]
         XCTAssertNil(AidenRunFold.make(rows: single, workedSeconds: 3, scope: "m"))
 
-        let withRemark = [textRow("t0", "Checking."), toolRow("g", [step("a", tool: "read_file")]), textRow("t1", "Answer")]
+        let withRemark = [
+            textRow("t0", "Checking."), toolRow("g", [step("a", tool: "read_file")]), textRow("t1", "Answer"),
+        ]
         XCTAssertEqual(AidenRunFold.make(rows: withRemark, workedSeconds: 3, scope: "m")?.rest.map(\.id), ["t1"])
     }
 
@@ -70,7 +75,7 @@ final class AidenRunSummaryTests: XCTestCase {
 
     func testAStepWaitingForApprovalIsNeverHidden() {
         let rows = [
-            toolRow("g", [step("a", tool: "read_file"), step("b", tool: "run_command", status: .awaitingApproval)]),
+            toolRow("g", [step("a", tool: "read_file"), step("b", tool: "run_command", status: .awaitingApproval)])
         ]
         XCTAssertNil(AidenRunFold.make(rows: rows, workedSeconds: nil, scope: "m"))
     }
@@ -106,26 +111,28 @@ final class AidenRunSummaryTests: XCTestCase {
     // MARK: Changes
 
     func testEditsAddUpAndAWriteReplacesWhatCameBefore() {
-        let changes = AidenRunChanges.from(timeline: timeline([
-            step("1", tool: "edit_file", target: "Sources/Router.swift", lines: (4, 1)),
-            step("2", tool: "edit_file", target: "Sources/App.swift", lines: (2, 0)),
-            step("3", tool: "edit_file", target: "Sources/Router.swift", lines: (3, 2)),
-            step("4", tool: "write_file", target: "Sources/App.swift", lines: (10, 0)),
-        ]))
+        let changes = AidenRunChanges.from(
+            timeline: timeline([
+                step("1", tool: "edit_file", target: "Sources/Router.swift", lines: (4, 1)),
+                step("2", tool: "edit_file", target: "Sources/App.swift", lines: (2, 0)),
+                step("3", tool: "edit_file", target: "Sources/Router.swift", lines: (3, 2)),
+                step("4", tool: "write_file", target: "Sources/App.swift", lines: (10, 0)),
+            ]))
         XCTAssertEqual(changes.files.map(\.path), ["Sources/Router.swift", "Sources/App.swift"], "First-touch order")
         XCTAssertEqual(changes.files.map(\.additions), [7, 10])
         XCTAssertEqual(changes.files.map(\.deletions), [3, 0])
     }
 
     func testStepsThatChangedNothingAreLeftOut() {
-        let changes = AidenRunChanges.from(timeline: timeline([
-            step("1", tool: "edit_file", status: .failed, target: "a.swift", lines: (1, 0)),
-            step("2", tool: "edit_file", status: .cancelled, target: "b.swift", lines: (1, 0)),
-            step("3", tool: "write_file", status: .blocked, target: "c.swift", lines: (1, 0)),
-            step("4", tool: "read_file", target: "d.swift", lines: (1, 0)),
-            step("5", tool: "edit_file", target: "  ", lines: (1, 0)),
-            step("6", tool: "edit_file", target: "e.swift"),
-        ]))
+        let changes = AidenRunChanges.from(
+            timeline: timeline([
+                step("1", tool: "edit_file", status: .failed, target: "a.swift", lines: (1, 0)),
+                step("2", tool: "edit_file", status: .cancelled, target: "b.swift", lines: (1, 0)),
+                step("3", tool: "write_file", status: .blocked, target: "c.swift", lines: (1, 0)),
+                step("4", tool: "read_file", target: "d.swift", lines: (1, 0)),
+                step("5", tool: "edit_file", target: "  ", lines: (1, 0)),
+                step("6", tool: "edit_file", target: "e.swift"),
+            ]))
         XCTAssertTrue(changes.isEmpty)
         XCTAssertTrue(AidenRunChanges.from(timeline: nil).isEmpty)
     }

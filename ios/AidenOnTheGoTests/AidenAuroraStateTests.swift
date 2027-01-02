@@ -138,7 +138,8 @@ final class AidenAuroraStateTests: XCTestCase {
                 "revision": "bot_revision_courier", "sessionState": state.rawValue,
             ]
             if state == .paused { object["paused"] = true }
-            return try AidenRemoteJSONDecoder.decode(AidenBotSummary.self, from: JSONSerialization.data(withJSONObject: object))
+            return try AidenRemoteJSONDecoder.decode(
+                AidenBotSummary.self, from: JSONSerialization.data(withJSONObject: object))
         }
         func read(_ state: AidenBotSessionStateKind) throws -> AidenActivitySignals {
             AidenActivitySignals.make(snapshots: [snapshot(mac, bots: [try bot(state)])], hiddenMachines: [])
@@ -312,7 +313,9 @@ final class AidenAuroraStateTests: XCTestCase {
             ],
             hiddenMachines: ["hidden"]
         )
-        XCTAssertEqual(signals.working, [AidenActivityKey(scope: "shown", id: "chat:run"), AidenActivityKey(scope: "cached", id: "chat:run")])
+        XCTAssertEqual(
+            signals.working,
+            [AidenActivityKey(scope: "shown", id: "chat:run"), AidenActivityKey(scope: "cached", id: "chat:run")])
         XCTAssertEqual(signals.needsYou.map(\.id).sorted(), ["chat:ask", "chat:ask"])
         XCTAssertEqual(signals.failed.map(\.scope).sorted(), ["cached", "shown"])
         // A failed chat is not resting normally.
@@ -421,7 +424,10 @@ final class AidenAuroraStateTests: XCTestCase {
     private var everyPalette: [(String, AidenPalette)] {
         AidenThemePresetID.allCases.flatMap { preset in
             [ColorScheme.light, .dark].map { scheme in
-                ("\(preset.rawValue)/\(scheme == .dark ? "dark" : "light")", AidenThemeCatalog.palette(preset: preset, scheme: scheme))
+                (
+                    "\(preset.rawValue)/\(scheme == .dark ? "dark" : "light")",
+                    AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                )
             }
         }
     }
@@ -457,8 +463,11 @@ final class AidenAuroraStateTests: XCTestCase {
     /// `opacity`: each status colour, and each 16% toward white and toward
     /// black (the mesh's edges), laid over the canvas.
     private func worstContrast(_ palette: AidenPalette, opacity: Double) -> (foreground: Double, secondary: Double) {
-        var foreground = Double.infinity, secondary = Double.infinity
-        for base in [palette.secondaryHex, palette.activityHex, palette.warningHex, palette.successHex, palette.dangerHex] {
+        var foreground = Double.infinity
+        var secondary = Double.infinity
+        for base in [
+            palette.secondaryHex, palette.activityHex, palette.warningHex, palette.successHex, palette.dangerHex,
+        ] {
             for stop in [base, blend(base, "#FFFFFF", 0.16), blend(base, "#000000", 0.16)] {
                 let ground = blend(palette.canvasHex, stop, opacity)
                 foreground = min(foreground, contrast(palette.foregroundHex, ground))
@@ -502,18 +511,30 @@ final class AidenAuroraStateTests: XCTestCase {
         for (name, palette) in everyPalette {
             let half = AidenAuroraContrast.maximumOpacity(.subtle, palette: palette) / 2
             for level in [AidenAuroraLevel.subtle, .vivid] {
-                XCTAssertEqual(AidenAuroraContrast.maximumOpacity(level, palette: palette, increasedContrast: true), half, accuracy: 0.0001, name)
-                XCTAssertEqual(AidenAuroraContrast.maximumOpacity(level, palette: palette, reduceTransparency: true), half, accuracy: 0.0001, name)
+                XCTAssertEqual(
+                    AidenAuroraContrast.maximumOpacity(level, palette: palette, increasedContrast: true), half,
+                    accuracy: 0.0001, name)
+                XCTAssertEqual(
+                    AidenAuroraContrast.maximumOpacity(level, palette: palette, reduceTransparency: true), half,
+                    accuracy: 0.0001, name)
             }
         }
     }
 
     private func hue(_ hex: String) -> Double? {
         let rgb = channels(hex).map { $0 / 255 }
-        let maxC = rgb.max() ?? 0, minC = rgb.min() ?? 0, delta = maxC - minC
+        let maxC = rgb.max() ?? 0
+        let minC = rgb.min() ?? 0
+        let delta = maxC - minC
         guard delta > 0.02 else { return nil }
         var h: Double
-        if maxC == rgb[0] { h = (rgb[1] - rgb[2]) / delta } else if maxC == rgb[1] { h = (rgb[2] - rgb[0]) / delta + 2 } else { h = (rgb[0] - rgb[1]) / delta + 4 }
+        if maxC == rgb[0] {
+            h = (rgb[1] - rgb[2]) / delta
+        } else if maxC == rgb[1] {
+            h = (rgb[2] - rgb[0]) / delta + 2
+        } else {
+            h = (rgb[0] - rgb[1]) / delta + 4
+        }
         h *= 60
         return h < 0 ? h + 360 : h
     }
@@ -575,7 +596,8 @@ final class AidenAuroraStateTests: XCTestCase {
     // MARK: Activity model and its timer
 
     private func liveSnapshot(working: Bool, fetched: TimeInterval = 0) -> AidenHostInboxSnapshot {
-        snapshot(mac, chats: [chat("a", activity: working ? .active : .idle)], fetchedAt: t0.addingTimeInterval(fetched))
+        snapshot(
+            mac, chats: [chat("a", activity: working ? .active : .idle)], fetchedAt: t0.addingTimeInterval(fetched))
     }
 
     /// Lets the model's wake task run until `condition` holds.

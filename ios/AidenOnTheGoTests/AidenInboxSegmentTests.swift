@@ -34,28 +34,38 @@ final class AidenInboxSegmentTests: XCTestCase {
     }
 
     private func approval(_ id: String) -> AidenChatSummary {
-        chat(id, minutesAgo: 1, rowState: .needsApproval, activity: .active, inbox: AidenChatInboxSignals(attentionSince: ago(2)))
+        chat(
+            id, minutesAgo: 1, rowState: .needsApproval, activity: .active,
+            inbox: AidenChatInboxSignals(attentionSince: ago(2)))
     }
 
-    private func done(_ id: String, minutesAgo: Double, replyMinutesAgo: Double? = nil, title: String? = nil) -> AidenChatSummary {
-        chat(id, minutesAgo: minutesAgo, title: title, inbox: AidenChatInboxSignals(
-            lastAssistantAt: replyMinutesAgo.map(ago),
-            doneAt: ago(minutesAgo)
-        ))
+    private func done(_ id: String, minutesAgo: Double, replyMinutesAgo: Double? = nil, title: String? = nil)
+        -> AidenChatSummary
+    {
+        chat(
+            id, minutesAgo: minutesAgo, title: title,
+            inbox: AidenChatInboxSignals(
+                lastAssistantAt: replyMinutesAgo.map(ago),
+                doneAt: ago(minutesAgo)
+            ))
     }
 
-    private func make(_ chats: [AidenChatSummary], searchText: String = "", supportsTriage: Bool = true) -> AidenUnifiedInbox {
+    private func make(_ chats: [AidenChatSummary], searchText: String = "", supportsTriage: Bool = true)
+        -> AidenUnifiedInbox
+    {
         AidenUnifiedInbox.make(
-            snapshots: [AidenHostInboxSnapshot(
-                instanceId: "mac-a",
-                deviceId: "phone",
-                chats: chats,
-                workspaceNames: ["default": "Project"],
-                isOnline: true,
-                isBlocked: false,
-                fetchedAt: now,
-                supportsTriage: supportsTriage
-            )],
+            snapshots: [
+                AidenHostInboxSnapshot(
+                    instanceId: "mac-a",
+                    deviceId: "phone",
+                    chats: chats,
+                    workspaceNames: ["default": "Project"],
+                    isOnline: true,
+                    isBlocked: false,
+                    fetchedAt: now,
+                    supportsTriage: supportsTriage
+                )
+            ],
             filter: .all,
             hiddenMachines: [],
             openChat: nil,
@@ -99,10 +109,11 @@ final class AidenInboxSegmentTests: XCTestCase {
     }
 
     func testSearchNarrowsDoneByTitle() {
-        let inbox = make([
-            done("a", minutesAgo: 30, title: "Flight home"),
-            done("b", minutesAgo: 40, title: "Tax forms"),
-        ], searchText: "flight")
+        let inbox = make(
+            [
+                done("a", minutesAgo: 30, title: "Flight home"),
+                done("b", minutesAgo: 40, title: "Tax forms"),
+            ], searchText: "flight")
         XCTAssertEqual(ids(inbox.done), ["a"])
     }
 
@@ -143,7 +154,9 @@ final class AidenInboxSegmentTests: XCTestCase {
         let later = make([askedAgain])
         XCTAssertTrue(later.answeredRows(answered).isEmpty, "The new approval was hidden as already answered")
         XCTAssertEqual(later.needsYouCount(excluding: later.answeredRows(answered)), 1)
-        XCTAssertTrue(make([chat("recent")]).answeredRows(answered).isEmpty, "A row that left Needs you still counted as answered")
+        XCTAssertTrue(
+            make([chat("recent")]).answeredRows(answered).isEmpty, "A row that left Needs you still counted as answered"
+        )
     }
 
     func testNeedsYouCarriesItsCountOnlyWhileItHasOne() {
@@ -155,10 +168,12 @@ final class AidenInboxSegmentTests: XCTestCase {
     func testTheDemoMarksOneChatFromEarlierOnDone() throws {
         let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3600))
         func row(_ id: String, bucket: String, state: String = "idle") -> [String: Any] {
-            ["id": id, "workspaceId": "default", "title": id, "titlePending": false,
-             "createdAt": stamp, "updatedAt": stamp, "revision": "rev_" + String(repeating: "A", count: 43),
-             "activity": state == "idle" ? "idle" : "active", "rowState": state, "unread": false,
-             "inboxBucket": bucket, "inboxSortAt": stamp]
+            [
+                "id": id, "workspaceId": "default", "title": id, "titlePending": false,
+                "createdAt": stamp, "updatedAt": stamp, "revision": "rev_" + String(repeating: "A", count: 43),
+                "activity": state == "idle" ? "idle" : "active", "rowState": state, "unread": false,
+                "inboxBucket": bucket, "inboxSortAt": stamp,
+            ]
         }
         let rows = AidenDemoInboxPrompts.markingDone([
             row("ask", bucket: "needs_you", state: "needs_approval"),

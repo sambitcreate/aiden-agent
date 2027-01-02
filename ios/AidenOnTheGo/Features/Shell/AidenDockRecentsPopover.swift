@@ -48,7 +48,11 @@ struct AidenDockHost: View {
         .equatable()
         // The copy over the scrim stands in for it while the recents are open.
         .accessibilityHidden(open != nil)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [memo] in memo.dockFrame = $0 }
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: { [memo] in
+            memo.dockFrame = $0
+        }
         .padding(.bottom, AidenSpacing.xs)
         .fullScreenCover(item: $open, onDismiss: runPendingFooter) { list in
             AidenDockRecentsCover(

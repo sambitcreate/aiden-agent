@@ -118,8 +118,10 @@ struct AidenBotImagePlaygroundCandidateStore {
 
     let directory: URL
 
-    init(directory: URL = FileManager.default.temporaryDirectory
-        .appending(path: "AidenBotImageCandidates", directoryHint: .isDirectory)) {
+    init(
+        directory: URL = FileManager.default.temporaryDirectory
+            .appending(path: "AidenBotImageCandidates", directoryHint: .isDirectory)
+    ) {
         self.directory = directory
     }
 
@@ -138,9 +140,10 @@ struct AidenBotImagePlaygroundCandidateStore {
             throw AidenBotImagePlaygroundCandidateCopyError.invalidSource
         }
         guard values.isRegularFile == true,
-              values.isSymbolicLink != true,
-              let byteCount = values.fileSize,
-              byteCount > 0 else {
+            values.isSymbolicLink != true,
+            let byteCount = values.fileSize,
+            byteCount > 0
+        else {
             throw AidenBotImagePlaygroundCandidateCopyError.invalidSource
         }
         guard byteCount <= Self.maximumSourceBytes else {
@@ -164,9 +167,10 @@ struct AidenBotImagePlaygroundCandidateStore {
                 forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
             )
             guard copiedValues.isRegularFile == true,
-                  copiedValues.isSymbolicLink != true,
-                  let copiedByteCount = copiedValues.fileSize,
-                  (1...Self.maximumSourceBytes).contains(copiedByteCount) else {
+                copiedValues.isSymbolicLink != true,
+                let copiedByteCount = copiedValues.fileSize,
+                (1...Self.maximumSourceBytes).contains(copiedByteCount)
+            else {
                 throw AidenBotImagePlaygroundCandidateCopyError.invalidSource
             }
             try fileManager.setAttributes(
@@ -253,7 +257,8 @@ func aidenBotImagePlaygroundCleanupAfterProcessLaunch(
 enum AidenBotImagePlaygroundCopy {
     /// Shown just before Apple's system sheet opens. Apple owns the processing,
     /// so the note must not promise on-device-only generation.
-    static let privacyNote = "Apple creates the image and may use Private Cloud Compute. Aiden receives only the image you choose."
+    static let privacyNote =
+        "Apple creates the image and may use Private Cloud Compute. Aiden receives only the image you choose."
 }
 
 /// Reads whether Apple's Image Playground can run here with Aiden's
@@ -277,13 +282,14 @@ extension View {
         onCandidateCopied: @escaping (URL) -> Void,
         onCopyFailed: @escaping () -> Void
     ) -> some View {
-        modifier(AidenBotImagePlaygroundSheetModifier(
-            isPresented: isPresented,
-            identity: identity,
-            candidateStore: candidateStore,
-            onCandidateCopied: onCandidateCopied,
-            onCopyFailed: onCopyFailed
-        ))
+        modifier(
+            AidenBotImagePlaygroundSheetModifier(
+                isPresented: isPresented,
+                identity: identity,
+                candidateStore: candidateStore,
+                onCandidateCopied: onCandidateCopied,
+                onCopyFailed: onCopyFailed
+            ))
     }
 }
 
@@ -308,7 +314,7 @@ private struct AidenBotImagePlaygroundSheetModifier: ViewModifier {
                         onCopyFailed()
                     }
                 },
-                onCancellation: { }
+                onCancellation: {}
             )
             .imagePlaygroundGenerationStyle(
                 .illustration,

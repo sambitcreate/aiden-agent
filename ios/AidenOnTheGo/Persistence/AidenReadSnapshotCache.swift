@@ -101,11 +101,13 @@ actor AidenReadSnapshotCache {
         if let root {
             self.root = root
         } else {
-            let applicationSupport = fileManager.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first ?? fileManager.temporaryDirectory
-            self.root = applicationSupport
+            let applicationSupport =
+                fileManager.urls(
+                    for: .applicationSupportDirectory,
+                    in: .userDomainMask
+                ).first ?? fileManager.temporaryDirectory
+            self.root =
+                applicationSupport
                 .appending(path: "AidenOnTheGo", directoryHint: .isDirectory)
                 .appending(path: "ReadSnapshots-v1", directoryHint: .isDirectory)
         }
@@ -132,7 +134,8 @@ actor AidenReadSnapshotCache {
         expectedFence: UInt64? = nil
     ) {
         guard !instanceId.isEmpty, !deviceId.isEmpty, !key.isEmpty,
-              savedAt.timeIntervalSince1970.isFinite else { return }
+            savedAt.timeIntervalSince1970.isFinite
+        else { return }
         let scopeKey = Self.writeSequenceKey(instanceId: instanceId, deviceId: deviceId, key: key)
         let ticket: (fence: UInt64, sequence: UInt64)? = lock.withLock { state in
             let currentFence = state.fences[instanceId] ?? 0
@@ -169,16 +172,17 @@ actor AidenReadSnapshotCache {
         let url = entryURL(instanceId: instanceId, deviceId: deviceId, key: key)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
-              let size = attributes[.size] as? NSNumber,
-              size.intValue <= maxEntryBytes,
-              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-              data.count <= maxEntryBytes,
-              let envelope = try? JSONDecoder.aidenRemote().decode(Envelope<T>.self, from: data),
-              envelope.schemaVersion == Self.currentSchemaVersion,
-              envelope.instanceId == instanceId,
-              envelope.deviceId == deviceId,
-              envelope.key == key,
-              envelope.savedAt.timeIntervalSince1970.isFinite else {
+            let size = attributes[.size] as? NSNumber,
+            size.intValue <= maxEntryBytes,
+            let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+            data.count <= maxEntryBytes,
+            let envelope = try? JSONDecoder.aidenRemote().decode(Envelope<T>.self, from: data),
+            envelope.schemaVersion == Self.currentSchemaVersion,
+            envelope.instanceId == instanceId,
+            envelope.deviceId == deviceId,
+            envelope.key == key,
+            envelope.savedAt.timeIntervalSince1970.isFinite
+        else {
             // Corrupt, oversized, mismatched, or unknown-version files are
             // removed silently so cold launch falls back cleanly to live fetch.
             try? fileManager.removeItem(at: url)
@@ -229,7 +233,8 @@ actor AidenReadSnapshotCache {
         expectedSequence: UInt64?
     ) -> Bool {
         guard !instanceId.isEmpty, !deviceId.isEmpty, !key.isEmpty,
-              savedAt.timeIntervalSince1970.isFinite else { return false }
+            savedAt.timeIntervalSince1970.isFinite
+        else { return false }
         let scopeKey = Self.writeSequenceKey(instanceId: instanceId, deviceId: deviceId, key: key)
         let activeFence: UInt64? = lock.withLock { state in
             let currentFence = state.fences[instanceId] ?? 0
@@ -283,8 +288,9 @@ actor AidenReadSnapshotCache {
             payload: payload
         )
         guard let data = try? encoder.encode(envelope),
-              data.count <= maxEntryBytes,
-              data.count <= maxTotalBytesPerDevice else {
+            data.count <= maxEntryBytes,
+            data.count <= maxTotalBytesPerDevice
+        else {
             return false
         }
 
@@ -348,11 +354,13 @@ actor AidenReadSnapshotCache {
 
     private func pruneDeviceDirectory(_ directory: URL, preserving newest: URL) {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
-        guard let urls = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: Array(keys),
-            options: [.skipsHiddenFiles]
-        ) else { return }
+        guard
+            let urls = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles]
+            )
+        else { return }
 
         struct FileInfo {
             let url: URL
@@ -362,7 +370,8 @@ actor AidenReadSnapshotCache {
 
         var items: [FileInfo] = urls.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: keys),
-                  values.isRegularFile == true else { return nil }
+                values.isRegularFile == true
+            else { return nil }
             return FileInfo(
                 url: url,
                 modifiedAt: values.contentModificationDate ?? .distantPast,

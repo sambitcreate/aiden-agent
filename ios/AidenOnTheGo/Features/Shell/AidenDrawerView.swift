@@ -184,7 +184,8 @@ struct AidenDrawerView<Compose: View>: View {
                         .foregroundStyle(palette.secondary)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xxl, bottom: 0, trailing: AidenSpacing.xl))
+                        .listRowInsets(
+                            EdgeInsets(top: 0, leading: AidenSpacing.xxl, bottom: 0, trailing: AidenSpacing.xl))
                 } else {
                     ForEach(recents) { entry in
                         recentRow(
@@ -324,7 +325,8 @@ struct AidenDrawerView<Compose: View>: View {
     /// capsule on the trailing edge, resting comfortably above the bottom safe
     /// area over a soft progressive fade.
     private var bottomBar: some View {
-        let composeLabel = coordinator.installationStore.installations.isEmpty
+        let composeLabel =
+            coordinator.installationStore.installations.isEmpty
             ? String(localized: "Add")
             : String(localized: "New")
         return AidenGlassContainer(spacing: AidenSpacing.s) {
@@ -392,7 +394,9 @@ struct AidenDrawerView<Compose: View>: View {
     }
 
     private var searchButton: some View {
-        Button { search.isPresented = true } label: {
+        Button {
+            search.isPresented = true
+        } label: {
             Image(systemName: "magnifyingglass")
                 .font(.title3.weight(.regular))
                 .foregroundStyle(search.hasQuery ? palette.accent : palette.foreground)
@@ -407,7 +411,9 @@ struct AidenDrawerView<Compose: View>: View {
     }
 
     private var settingsButton: some View {
-        Button { onOpen(.settings) } label: {
+        Button {
+            onOpen(.settings)
+        } label: {
             Image(systemName: "gearshape")
                 .font(.title3.weight(.regular))
                 .foregroundStyle(palette.foreground)
@@ -850,7 +856,9 @@ struct AidenDrawerEdgeSwipe: UIGestureRecognizerRepresentable {
             velocity: recognizer.velocity(in: space).x
         )
         switch recognizer.state {
-        case .began: onBegan(); onChanged(movement)
+        case .began:
+            onBegan()
+            onChanged(movement)
         case .changed: onChanged(movement)
         case .ended: onEnded(movement)
         case .cancelled, .failed: onEnded(nil)

@@ -246,7 +246,9 @@ struct AidenTypedApprovalCard: View {
     private var buttons: some View {
         let allows = allowsHere ? card.allowButtons(sendable: sendableScopes) : []
         return HStack(spacing: 10) {
-            Button { onAnswer(card.denyButton) } label: {
+            Button {
+                onAnswer(card.denyButton)
+            } label: {
                 Text(card.denyButton.label)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.foreground)
@@ -275,7 +277,9 @@ struct AidenTypedApprovalCard: View {
     @ViewBuilder
     private func allowControl(primary: AidenApprovalCardButton, others: [AidenApprovalCardButton]) -> some View {
         if others.isEmpty {
-            Button { onAnswer(primary) } label: {
+            Button {
+                onAnswer(primary)
+            } label: {
                 allowLabel(primary)
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .contentShape(Capsule())
@@ -284,7 +288,9 @@ struct AidenTypedApprovalCard: View {
             .buttonStyle(.plain)
         } else {
             HStack(spacing: 0) {
-                Button { onAnswer(primary) } label: {
+                Button {
+                    onAnswer(primary)
+                } label: {
                     allowLabel(primary)
                         .padding(.leading, 8)
                         .frame(maxWidth: .infinity, minHeight: 50)
@@ -338,7 +344,10 @@ struct AidenApprovalCardTags: View {
                 .foregroundStyle(risk ? palette.dangerText : palette.secondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(risk ? palette.danger.opacity(0.14) : palette.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(
+                    risk ? palette.danger.opacity(0.14) : palette.canvas,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
                 .accessibilityLabel(risk ? "Heads-up: \(tag.label)" : tag.label)
             }
         }
@@ -372,13 +381,18 @@ private struct AidenApprovalTagFlow: Layout {
         }
     }
 
-    private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+    private struct Row {
+        var indices: [Int] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
 
     private func arrange(_ subviews: Subviews, width: CGFloat) -> [Row] {
         var rows: [Row] = [Row()]
         for index in subviews.indices {
             let size = subviews[index].sizeThatFits(.unspecified)
-            let needed = rows[rows.count - 1].indices.isEmpty ? size.width : rows[rows.count - 1].width + spacing + size.width
+            let needed =
+                rows[rows.count - 1].indices.isEmpty ? size.width : rows[rows.count - 1].width + spacing + size.width
             if needed > width, !rows[rows.count - 1].indices.isEmpty {
                 rows.append(Row())
             }

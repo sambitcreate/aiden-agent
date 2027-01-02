@@ -7,8 +7,9 @@ extension AidenChatViewModel {
     /// feature; old servers hide the palette and sends stay ordinary text.
     var canUseSkills: Bool {
         guard !isReadOnlyFixture,
-              ownerServer?.supportsChatSkills == true,
-              let installation = ownerInstallation else {
+            ownerServer?.supportsChatSkills == true,
+            let installation = ownerInstallation
+        else {
             return false
         }
         return installation.hasNegotiatedAccess(to: .skillsInvoke)
@@ -22,7 +23,8 @@ extension AidenChatViewModel {
     /// use the bot-conversation index, workspace chats the workspace index.
     var canMentionFiles: Bool {
         guard !isReadOnlyFixture,
-              let installation = ownerInstallation else {
+            let installation = ownerInstallation
+        else {
             return false
         }
         return installation.hasNegotiatedAccess(to: .filesRead)
@@ -56,7 +58,8 @@ extension AidenChatViewModel {
                 rows.append(contentsOf: agents.map { .agent($0) })
             }
             if canMentionFiles {
-                let files = mentionFiles
+                let files =
+                    mentionFiles
                     .filter {
                         $0.kind == .file
                             && (query.matches($0.displayPath) || query.matches($0.name))
@@ -73,7 +76,8 @@ extension AidenChatViewModel {
     /// authority by itself.
     func selectSkillSuggestion(_ entry: AidenRemoteSkillCatalogEntry) {
         guard entry.available,
-              let query = composerSuggestionQuery, query.kind == .skill else { return }
+            let query = composerSuggestionQuery, query.kind == .skill
+        else { return }
         selectedSkill = entry
         draft.removeSubrange(query.tokenRange)
     }
@@ -119,7 +123,8 @@ extension AidenChatViewModel {
 
     private func ensureSkillCatalog() {
         guard skillCatalogRetryPending, !skillCatalogLoaded, skillCatalogTask == nil,
-              let context = liveOwner else { return }
+            let context = liveOwner
+        else { return }
         skillCatalogRetryPending = false
         skillCatalogTask = Task { [weak self] in
             guard let self else { return }
@@ -138,8 +143,9 @@ extension AidenChatViewModel {
 
     private func ensureMentionAgents() {
         guard canMentionAgents, mentionAgentsRetryPending, !mentionAgentsLoaded,
-              mentionAgentsTask == nil, agentRoster == nil,
-              let context = liveOwner else { return }
+            mentionAgentsTask == nil, agentRoster == nil,
+            let context = liveOwner
+        else { return }
         mentionAgentsRetryPending = false
         mentionAgentsTask = Task { [weak self] in
             guard let self else { return }
@@ -158,15 +164,17 @@ extension AidenChatViewModel {
 
     private func ensureMentionFiles() {
         guard canMentionFiles, mentionFilesRetryPending, !mentionFilesLoaded,
-              mentionFilesTask == nil,
-              let context = liveOwner else { return }
+            mentionFilesTask == nil,
+            let context = liveOwner
+        else { return }
         mentionFilesRetryPending = false
         mentionFilesTask = Task { [weak self] in
             guard let self else { return }
             defer { mentionFilesTask = nil }
             do {
                 let client = try coordinator.remoteClient(for: context)
-                let index = chat.isBotChat
+                let index =
+                    chat.isBotChat
                     ? try await client.botConversationFiles(chatId: chat.id)
                     : try await client.workspaceFiles(workspaceId: chat.workspaceId)
                 guard coordinator.isLive(context) else { return }

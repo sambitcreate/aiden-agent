@@ -160,15 +160,16 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
         let cache = AidenBotCache(root: root)
 
         let entries: [AidenBotSessionEntry] = (0..<25).map { idx in
-            .message(AidenBotSessionMessage(
-                id: "entry-\(idx)",
-                role: idx.isMultiple(of: 2) ? .user : .assistant,
-                text: "Message \(idx)",
-                createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
-                label: nil,
-                interrupted: false,
-                submissionId: nil
-            ))
+            .message(
+                AidenBotSessionMessage(
+                    id: "entry-\(idx)",
+                    role: idx.isMultiple(of: 2) ? .user : .assistant,
+                    text: "Message \(idx)",
+                    createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
+                    label: nil,
+                    interrupted: false,
+                    submissionId: nil
+                ))
         }
         let snapshot = AidenBotSessionDiskSnapshot(
             botId: "bot-1",
@@ -314,7 +315,8 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
         XCTAssertNil(afterRemove)
 
         // Unchanged canonical content on the same calendar day skips disk rewrite.
-        let baseDate = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 10, minute: 0))
+        let baseDate =
+            Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 10, minute: 0))
             ?? Date(timeIntervalSince1970: 1_796_385_600)
         let sameDayLater = baseDate.addingTimeInterval(300)
         let nextDay = baseDate.addingTimeInterval(86_400 * 2)
@@ -346,8 +348,10 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
             savedAt: sameDayLater
         )
         XCTAssertTrue(dedupedWrite)
-        let mtimeAfterDedup = try FileManager.default.attributesOfItem(atPath: jsonFile.path)[.modificationDate] as? Date
-        XCTAssertEqual(mtimeAfterDedup, sentinelDate, "Unchanged payload on the same calendar day must skip disk rewrite")
+        let mtimeAfterDedup =
+            try FileManager.default.attributesOfItem(atPath: jsonFile.path)[.modificationDate] as? Date
+        XCTAssertEqual(
+            mtimeAfterDedup, sentinelDate, "Unchanged payload on the same calendar day must skip disk rewrite")
 
         // Changing etag rewrites disk.
         let etagChanged = await cache.save(
@@ -375,7 +379,8 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
             savedAt: nextDay
         )
         XCTAssertTrue(nextDayWrite)
-        let mtimeAfterNextDay = try FileManager.default.attributesOfItem(atPath: jsonFile.path)[.modificationDate] as? Date
+        let mtimeAfterNextDay =
+            try FileManager.default.attributesOfItem(atPath: jsonFile.path)[.modificationDate] as? Date
         XCTAssertNotEqual(mtimeAfterNextDay, sentinelDate, "Calendar day rollover must rewrite disk")
     }
 
@@ -391,15 +396,16 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
                 seq: seq,
                 hasOlder: false,
                 entries: [
-                    .message(AidenBotSessionMessage(
-                        id: "entry-\(seq)",
-                        role: .assistant,
-                        text: "Reply \(seq)",
-                        createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
-                        label: nil,
-                        interrupted: false,
-                        submissionId: nil
-                    )),
+                    .message(
+                        AidenBotSessionMessage(
+                            id: "entry-\(seq)",
+                            role: .assistant,
+                            text: "Reply \(seq)",
+                            createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
+                            label: nil,
+                            interrupted: false,
+                            submissionId: nil
+                        ))
                 ]
             )
         }
@@ -467,15 +473,16 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
         // 8 entries of ~50 KiB each (~400 KiB total > 256 KiB cap): newest entries fit, oldest trimmed.
         let chunk = String(repeating: "a", count: 50_000)
         let largeEntries: [AidenBotSessionEntry] = (0..<8).map { idx in
-            .message(AidenBotSessionMessage(
-                id: "entry-\(idx)",
-                role: .assistant,
-                text: "[\(idx)] \(chunk)",
-                createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
-                label: nil,
-                interrupted: false,
-                submissionId: nil
-            ))
+            .message(
+                AidenBotSessionMessage(
+                    id: "entry-\(idx)",
+                    role: .assistant,
+                    text: "[\(idx)] \(chunk)",
+                    createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
+                    label: nil,
+                    interrupted: false,
+                    submissionId: nil
+                ))
         }
         let snapshot = AidenBotSessionDiskSnapshot(
             botId: "bot-trim",
@@ -506,24 +513,26 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
 
         // When even the single newest entry exceeds the 256 KiB cap, saveSession returns false immediately.
         let oversizedNewest: [AidenBotSessionEntry] = [
-            .message(AidenBotSessionMessage(
-                id: "small-older",
-                role: .user,
-                text: "Hi",
-                createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
-                label: nil,
-                interrupted: false,
-                submissionId: nil
-            )),
-            .message(AidenBotSessionMessage(
-                id: "huge-newest",
-                role: .assistant,
-                text: String(repeating: "z", count: 300_000),
-                createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:01.000Z"),
-                label: nil,
-                interrupted: false,
-                submissionId: nil
-            )),
+            .message(
+                AidenBotSessionMessage(
+                    id: "small-older",
+                    role: .user,
+                    text: "Hi",
+                    createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
+                    label: nil,
+                    interrupted: false,
+                    submissionId: nil
+                )),
+            .message(
+                AidenBotSessionMessage(
+                    id: "huge-newest",
+                    role: .assistant,
+                    text: String(repeating: "z", count: 300_000),
+                    createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:01.000Z"),
+                    label: nil,
+                    interrupted: false,
+                    submissionId: nil
+                )),
         ]
         let oversizedSnapshot = AidenBotSessionDiskSnapshot(
             botId: "bot-huge",
@@ -554,15 +563,16 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
             seq: 1,
             hasOlder: false,
             entries: [
-                .message(AidenBotSessionMessage(
-                    id: "m1",
-                    role: .user,
-                    text: "Hello",
-                    createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
-                    label: nil,
-                    interrupted: false,
-                    submissionId: nil
-                )),
+                .message(
+                    AidenBotSessionMessage(
+                        id: "m1",
+                        role: .user,
+                        text: "Hello",
+                        createdAt: AidenRemoteTimestamp(rawValue: "2026-12-04T12:00:00.000Z"),
+                        label: nil,
+                        interrupted: false,
+                        submissionId: nil
+                    ))
             ]
         )
         let savedSession = await botCache.saveSession(sessionSnapshot, instanceId: "mac-1", deviceId: "phone-1")

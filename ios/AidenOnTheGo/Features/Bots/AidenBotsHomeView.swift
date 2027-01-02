@@ -23,11 +23,11 @@ struct AidenBotsHomeLoadPlan: Equatable {
 
     init(installation: AidenInstallation?) {
         loadsList = installation?.hasNegotiatedAccess(to: .botRead) == true
-        loadsConversations = loadsList
+        loadsConversations =
+            loadsList
             && installation?.hasNegotiatedAccess(to: .chatRead) == true
     }
 }
-
 
 enum AidenBotsHomeContentState: Equatable {
     case loading
@@ -75,7 +75,8 @@ func aidenCanonicalBotConversations(
             || (conversation.updatedAt == current.updatedAt
                 && (conversation.createdAt > current.createdAt
                     || (conversation.createdAt == current.createdAt
-                        && conversation.chatId < current.chatId))) {
+                        && conversation.chatId < current.chatId)))
+        {
             canonicalByBotID[conversation.botId] = conversation
         }
     }
@@ -120,7 +121,8 @@ struct AidenBotSkeletonBlock: View {
                 .fill(palette.raised)
                 .overlay {
                     if !reduceMotion && !lowPowerMode {
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !tabPresence.isShowing)) { timeline in
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !tabPresence.isShowing)) {
+                            timeline in
                             let duration = 1.6
                             let elapsed = timeline.date.timeIntervalSinceReferenceDate
                                 .truncatingRemainder(dividingBy: duration)
@@ -217,7 +219,8 @@ func aidenBotHomeRows(
     let canonical = aidenCanonicalBotConversations(conversations)
     let conversationByBotID = Dictionary(canonical.map { ($0.botId, $0) }, uniquingKeysWith: { first, _ in first })
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    return bots
+    return
+        bots
         .map { AidenBotHomeRow(bot: $0, conversation: conversationByBotID[$0.id]) }
         .filter { row in
             guard !needle.isEmpty else { return true }
@@ -247,9 +250,9 @@ private enum AidenBotsHomeSheet: Identifiable {
         switch self {
         case .create: "create"
         case .templates: "templates"
-        case let .profile(bot): "profile-\(bot.id)"
-        case let .memory(bot): "memory-\(bot.id)"
-        case let .advanced(bot): "advanced-\(bot.id)"
+        case .profile(let bot): "profile-\(bot.id)"
+        case .memory(let bot): "memory-\(bot.id)"
+        case .advanced(let bot): "advanced-\(bot.id)"
         }
     }
 }
@@ -412,139 +415,142 @@ struct AidenBotsHomeView: View {
 
     var body: some View {
         home
-        .sheet(item: $presentedSheet, onDismiss: {
-            // Try Again reopened New Bot and it closed without Create: that Bot is let go.
-            if let reopened = createPrefill {
-                createPrefill = nil
-                createFlow.discard(reopened)
-            }
-        }) { sheet in
-            switch sheet {
-            case .create:
-                AidenBotCreateView(
-                    coordinator: coordinator,
-                    initial: createPrefill?.input,
-                    pinnedTo: createPrefill?.instanceId
-                ) { input, target in
-                    // Reopened by Try Again: it goes only to the Mac it was for.
-                    startCreate(input, retrying: createPrefill, on: target)
+            .sheet(
+                item: $presentedSheet,
+                onDismiss: {
+                    // Try Again reopened New Bot and it closed without Create: that Bot is let go.
+                    if let reopened = createPrefill {
+                        createPrefill = nil
+                        createFlow.discard(reopened)
+                    }
                 }
-            case .templates:
-                AidenBotTemplatesView(
-                    presets: presets,
-                    isBusy: isStartingPreset,
-                    canCreate: canCreateBot,
-                    onUse: { preset in
-                        presentedSheet = nil
-                        Task { await startChat(with: preset) }
-                    },
-                    onOpen: { botID in
-                        presentedSheet = nil
-                        openExisting(botID: botID)
+            ) { sheet in
+                switch sheet {
+                case .create:
+                    AidenBotCreateView(
+                        coordinator: coordinator,
+                        initial: createPrefill?.input,
+                        pinnedTo: createPrefill?.instanceId
+                    ) { input, target in
+                        // Reopened by Try Again: it goes only to the Mac it was for.
+                        startCreate(input, retrying: createPrefill, on: target)
                     }
-                )
-            case let .profile(bot):
-                AidenBotProfileView(
-                    coordinator: coordinator,
-                    machine: nil,
-                    initialSummary: bot,
-                    onChanged: { Task { await load() } },
-                    onChat: {
-                        presentedSheet = nil
-                        openExisting(botID: bot.id)
-                    }
-                )
-            case let .memory(bot):
-                AidenBotProfileView(
-                    coordinator: coordinator,
-                    machine: nil,
-                    initialSummary: bot,
-                    onChanged: { Task { await load() } },
-                    opensMemory: true,
-                    onChat: {
-                        presentedSheet = nil
-                        openExisting(botID: bot.id)
-                    }
-                )
-            case let .advanced(bot):
-                AidenBotProfileView(
-                    coordinator: coordinator,
-                    machine: nil,
-                    initialSummary: bot,
-                    onChanged: { Task { await load() } },
-                    opensAdvanced: true,
-                    onChat: {
-                        presentedSheet = nil
-                        openExisting(botID: bot.id)
-                    }
-                )
-            }
-        }
-        .aidenBotDeleteConfirmation(
-            isPresented: Binding(
-                get: { pendingDelete != nil },
-                set: { if !$0 { pendingDelete = nil } }
-            ),
-            botName: pendingDelete?.name ?? ""
-        ) {
-            if let bot = pendingDelete { Task { await delete(bot) } }
-        }
-        .alert(
-            AidenBotCreateCopy.failedTitle,
-            isPresented: Binding(
-                get: { activeCreateFailure != nil },
-                // Both buttons settle the failure themselves; a switch of Mac only hides it.
-                set: { _ in }
-            ),
-            presenting: activeCreateFailure
-        ) { failure in
-            Button("Try Again") {
-                guard let pairing = failure.retryPairing(coordinator: coordinator) else { return }
-                switch createFlow.retry(
-                    failure,
-                    instanceId: pairing.instanceId,
-                    deviceId: pairing.deviceId,
-                    bots: listedBots(for: failure)
-                ) {
-                case let .send(input):
-                    // An earlier launch's create: the same request, on the same key.
-                    startCreate(input, retrying: failure, on: AidenNewWorkTarget(instanceId: failure.instanceId))
-                case let .reopen(reopened):
-                    createPrefill = reopened
-                    presentedSheet = .create
-                case .settled, .none:
-                    break
+                case .templates:
+                    AidenBotTemplatesView(
+                        presets: presets,
+                        isBusy: isStartingPreset,
+                        canCreate: canCreateBot,
+                        onUse: { preset in
+                            presentedSheet = nil
+                            Task { await startChat(with: preset) }
+                        },
+                        onOpen: { botID in
+                            presentedSheet = nil
+                            openExisting(botID: botID)
+                        }
+                    )
+                case .profile(let bot):
+                    AidenBotProfileView(
+                        coordinator: coordinator,
+                        machine: nil,
+                        initialSummary: bot,
+                        onChanged: { Task { await load() } },
+                        onChat: {
+                            presentedSheet = nil
+                            openExisting(botID: bot.id)
+                        }
+                    )
+                case .memory(let bot):
+                    AidenBotProfileView(
+                        coordinator: coordinator,
+                        machine: nil,
+                        initialSummary: bot,
+                        onChanged: { Task { await load() } },
+                        opensMemory: true,
+                        onChat: {
+                            presentedSheet = nil
+                            openExisting(botID: bot.id)
+                        }
+                    )
+                case .advanced(let bot):
+                    AidenBotProfileView(
+                        coordinator: coordinator,
+                        machine: nil,
+                        initialSummary: bot,
+                        onChanged: { Task { await load() } },
+                        opensAdvanced: true,
+                        onChat: {
+                            presentedSheet = nil
+                            openExisting(botID: bot.id)
+                        }
+                    )
                 }
             }
-            Button("OK", role: .cancel) {
-                createPrefill = nil
-                createFlow.discard(failure)
+            .aidenBotDeleteConfirmation(
+                isPresented: Binding(
+                    get: { pendingDelete != nil },
+                    set: { if !$0 { pendingDelete = nil } }
+                ),
+                botName: pendingDelete?.name ?? ""
+            ) {
+                if let bot = pendingDelete { Task { await delete(bot) } }
             }
-        } message: { failure in
-            Text(failure.shownMessage(coordinator: coordinator))
-        }
-        .alert(
-            "Couldn’t Delete",
-            isPresented: Binding(
-                get: { deleteFailure != nil },
-                set: { if !$0 { deleteFailure = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) { deleteFailure = nil }
-        } message: {
-            Text(deleteFailure ?? "Please try again.")
-        }
-        .aidenTabTask(id: loadID, warms: true) {
-            await load()
-        }
-        .task(id: parkedAskScopes) {
-            if !parkedAskScopes.isEmpty {
-                await createFlow.restoreEveryMachine(coordinator: coordinator)
+            .alert(
+                AidenBotCreateCopy.failedTitle,
+                isPresented: Binding(
+                    get: { activeCreateFailure != nil },
+                    // Both buttons settle the failure themselves; a switch of Mac only hides it.
+                    set: { _ in }
+                ),
+                presenting: activeCreateFailure
+            ) { failure in
+                Button("Try Again") {
+                    guard let pairing = failure.retryPairing(coordinator: coordinator) else { return }
+                    switch createFlow.retry(
+                        failure,
+                        instanceId: pairing.instanceId,
+                        deviceId: pairing.deviceId,
+                        bots: listedBots(for: failure)
+                    ) {
+                    case .send(let input):
+                        // An earlier launch's create: the same request, on the same key.
+                        startCreate(input, retrying: failure, on: AidenNewWorkTarget(instanceId: failure.instanceId))
+                    case .reopen(let reopened):
+                        createPrefill = reopened
+                        presentedSheet = .create
+                    case .settled, .none:
+                        break
+                    }
+                }
+                Button("OK", role: .cancel) {
+                    createPrefill = nil
+                    createFlow.discard(failure)
+                }
+            } message: { failure in
+                Text(failure.shownMessage(coordinator: coordinator))
             }
-        }
-        .task(id: searchID) {
-            await searchConversations()
-        }
+            .alert(
+                "Couldn’t Delete",
+                isPresented: Binding(
+                    get: { deleteFailure != nil },
+                    set: { if !$0 { deleteFailure = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) { deleteFailure = nil }
+            } message: {
+                Text(deleteFailure ?? "Please try again.")
+            }
+            .aidenTabTask(id: loadID, warms: true) {
+                await load()
+            }
+            .task(id: parkedAskScopes) {
+                if !parkedAskScopes.isEmpty {
+                    await createFlow.restoreEveryMachine(coordinator: coordinator)
+                }
+            }
+            .task(id: searchID) {
+                await searchConversations()
+            }
     }
 
     private var home: some View {
@@ -609,26 +615,31 @@ struct AidenBotsHomeView: View {
     @ViewBuilder
     private var messagingControl: some View {
         if coordinator.installationStore.activeInstallation?.hasNegotiatedAccess(to: .botMessaging) == true,
-           let context = try? coordinator.requestContext(),
-           let value = coordinator.botMessaging.value(for: context) {
+            let context = try? coordinator.requestContext(),
+            let value = coordinator.botMessaging.value(for: context)
+        {
             VStack(alignment: .leading, spacing: 8) {
-                Toggle("Bots can message each other", isOn: Binding(
-                    get: { value.enabled },
-                    set: { enabled in
-                        Task { @MainActor in
-                            guard let client = try? coordinator.remoteClient(for: context) else { return }
-                            await coordinator.botMessaging.save(
-                                enabled: enabled, context: context,
-                                send: { try await client.setBotMessaging(enabled: enabled) },
-                                read: { try await client.bots().messaging },
-                                isCurrent: { coordinator.isCurrent(context) }
-                            )
+                Toggle(
+                    "Bots can message each other",
+                    isOn: Binding(
+                        get: { value.enabled },
+                        set: { enabled in
+                            Task { @MainActor in
+                                guard let client = try? coordinator.remoteClient(for: context) else { return }
+                                await coordinator.botMessaging.save(
+                                    enabled: enabled, context: context,
+                                    send: { try await client.setBotMessaging(enabled: enabled) },
+                                    read: { try await client.bots().messaging },
+                                    isCurrent: { coordinator.isCurrent(context) }
+                                )
+                            }
                         }
-                    }
-                ))
-                    .aidenSwitchStyle()
-                .disabled(coordinator.botMessaging.isSaving(for: context) || coordinator.connectionState != .connected
-                    || coordinator.installationStore.activeInstallation?.canWriteBots != true)
+                    )
+                )
+                .aidenSwitchStyle()
+                .disabled(
+                    coordinator.botMessaging.isSaving(for: context) || coordinator.connectionState != .connected
+                        || coordinator.installationStore.activeInstallation?.canWriteBots != true)
                 if let error = coordinator.botMessaging.error(for: context) {
                     Text(error).font(.footnote).foregroundStyle(palette.secondary)
                 }
@@ -678,9 +689,9 @@ struct AidenBotsHomeView: View {
                         createPrefill = nil
                         presentedSheet = .create
                     }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .aidenSolidFillTint()
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .aidenSolidFillTint()
                 }
             }
             .padding(.top, 54)
@@ -748,7 +759,9 @@ struct AidenBotsHomeView: View {
     private var gallerySubtitle: String? {
         if let machines {
             let sections = machines.sections.filter { !$0.rows.isEmpty }
-            let names = sections.map { machines.roster.labels[$0.instanceId]?.name ?? coordinator.machineName(of: $0.instanceId) ?? "" }
+            let names = sections.map {
+                machines.roster.labels[$0.instanceId]?.name ?? coordinator.machineName(of: $0.instanceId) ?? ""
+            }
             return AidenBotGalleryCopy.subtitle(botCount: sections.reduce(0) { $0 + $1.rows.count }, machines: names)
         }
         guard let installation = coordinator.installationStore.activeInstallation else { return nil }
@@ -784,17 +797,20 @@ struct AidenBotsHomeView: View {
     /// when the strip says All. A row opens the Bot on its own machine.
     @ViewBuilder
     private func machinesContent(_ machines: AidenBotsHomeMachines) -> some View {
-        AidenMachineStrip(labels: machines.roster.tabMachines, offline: machines.roster.offlineIDs, filter: machines.filter)
-            .padding(.vertical, AidenSpacing.xs)
-            // A horizontal scroll view runs on into the safe area, under the
-            // side rail of a closed iPhone Duo and out past it. A list row
-            // stops it at the content's edge on Inbox and Workspaces; here
-            // the strip stops itself.
-            .clipped()
+        AidenMachineStrip(
+            labels: machines.roster.tabMachines, offline: machines.roster.offlineIDs, filter: machines.filter
+        )
+        .padding(.vertical, AidenSpacing.xs)
+        // A horizontal scroll view runs on into the safe area, under the
+        // side rail of a closed iPhone Duo and out past it. A list row
+        // stops it at the content's edge on Inbox and Workspaces; here
+        // the strip stops itself.
+        .clipped()
         if let shown = shownPendingCreate {
             AidenBotPendingCreateRow(pending: shown.pending, machine: shown.machine)
         }
-        let sections = AidenMachineSection.searched(machines.sections, filter: machines.filter.wrappedValue, matching: matchesQuery)
+        let sections = AidenMachineSection.searched(
+            machines.sections, filter: machines.filter.wrappedValue, matching: matchesQuery)
         if sections.allSatisfy(\.rows.isEmpty) {
             if normalizedQuery.isEmpty {
                 ContentUnavailableView(
@@ -813,14 +829,18 @@ struct AidenBotsHomeView: View {
                 AidenListSectionHeader(title: machines.roster.labels[section.instanceId]?.name ?? "")
                     .padding(.top, AidenSpacing.xl)
             }
-            AidenMachineSectionStatus(coordinator: coordinator, instanceId: section.instanceId, savedListName: String(localized: "Bots"))
-                .padding(.horizontal, 20)
+            AidenMachineSectionStatus(
+                coordinator: coordinator, instanceId: section.instanceId, savedListName: String(localized: "Bots")
+            )
+            .padding(.horizontal, 20)
             galleryGrid(showsNewBot: canOpenNewBot && section.id == sections.last(where: { !$0.rows.isEmpty })?.id) {
                 ForEach(section.rows) { row in
                     Button {
                         machines.onOpen(row)
                     } label: {
-                        botTile(AidenBotHomeRow(bot: row.bot, conversation: nil), machine: row.id.instanceId, isSelected: selectedBot == row.id)
+                        botTile(
+                            AidenBotHomeRow(bot: row.bot, conversation: nil), machine: row.id.instanceId,
+                            isSelected: selectedBot == row.id)
                     }
                     .buttonStyle(.plain)
                     .aidenListScrollRow(row.id)
@@ -836,8 +856,10 @@ struct AidenBotsHomeView: View {
                 }
             }
             // Each machine's own switch, so one that's off can be turned back on.
-            AidenMachineBotMessagingRow(messaging: AidenMachineBotMessaging(coordinator: coordinator, instanceId: section.instanceId))
-                .padding(.top, AidenSpacing.s)
+            AidenMachineBotMessagingRow(
+                messaging: AidenMachineBotMessaging(coordinator: coordinator, instanceId: section.instanceId)
+            )
+            .padding(.top, AidenSpacing.s)
         }
         // The active machine's templates, once: after every machine under All
         // (named, since other machines' Bots show too), under it when it's the
@@ -848,14 +870,16 @@ struct AidenBotsHomeView: View {
             listedMachines: machines.sections.map(\.instanceId),
             activeMachine: active
         ) {
-            templateList(machine: machines.filter.wrappedValue == .all
-                ? active.flatMap { machines.roster.labels[$0]?.name ?? coordinator.machineName(of: $0) }
-                : nil)
+            templateList(
+                machine: machines.filter.wrappedValue == .all
+                    ? active.flatMap { machines.roster.labels[$0]?.name ?? coordinator.machineName(of: $0) }
+                    : nil)
         }
     }
 
     private func matchesQuery(_ row: AidenMachineBotRow) -> Bool {
-        guard !deleteQueue.hidden.contains(AidenBotDeleteQueue.Key(instanceId: row.id.instanceId, botID: row.bot.id)) else { return false }
+        guard !deleteQueue.hidden.contains(AidenBotDeleteQueue.Key(instanceId: row.id.instanceId, botID: row.bot.id))
+        else { return false }
         return normalizedQuery.isEmpty
             || row.bot.name.localizedCaseInsensitiveContains(normalizedQuery)
             || row.bot.purpose.localizedCaseInsensitiveContains(normalizedQuery)
@@ -886,12 +910,14 @@ struct AidenBotsHomeView: View {
     }
 
     private func statusBanner(_ message: String) -> some View {
-        Label(message, systemImage: coordinator.connectionState == .connected ? "exclamationmark.triangle" : "wifi.slash")
-            .font(.footnote)
-            .foregroundStyle(palette.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 10)
+        Label(
+            message, systemImage: coordinator.connectionState == .connected ? "exclamationmark.triangle" : "wifi.slash"
+        )
+        .font(.footnote)
+        .foregroundStyle(palette.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
     }
 
     /// The Bots the list shows for the failure's own pairing, to find one a lost create made.
@@ -937,7 +963,9 @@ struct AidenBotsHomeView: View {
     @MainActor
     private func openChat(for bot: AidenBotSummary) {
         guard !isCreatingConversation else { return }
-        if case .durableSession = AidenBotChatRoute.resolve(botID: bot.id, hostFeatures: coordinator.knownServerFeatures) {
+        if case .durableSession = AidenBotChatRoute.resolve(
+            botID: bot.id, hostFeatures: coordinator.knownServerFeatures)
+        {
             onOpenBotSession(bot)
             return
         }
@@ -975,14 +1003,16 @@ struct AidenBotsHomeView: View {
             return
         }
         guard !isStartingPreset,
-              let request = try? AidenBotPresetCreateRequest(presetId: preset.id, version: preset.template?.version) else { return }
+            let request = try? AidenBotPresetCreateRequest(presetId: preset.id, version: preset.template?.version)
+        else { return }
         let key = presetAttempt?.presetID == preset.id ? presetAttempt!.key : UUID()
         presetAttempt = (preset.id, key)
         isStartingPreset = true
         defer { isStartingPreset = false }
         do {
             let context = try coordinator.requestContext()
-            let result = try await coordinator.remoteClient(for: context).createBotFromPreset(request, idempotencyKey: key)
+            let result = try await coordinator.remoteClient(for: context).createBotFromPreset(
+                request, idempotencyKey: key)
             guard coordinator.isCurrent(context) else { return }
             presetAttempt = nil
             // Open now from the receipt; the list refreshes behind the chat.
@@ -992,11 +1022,12 @@ struct AidenBotsHomeView: View {
             return
         } catch {
             if !aidenBotSessionFailureIsAmbiguous(error) { presetAttempt = nil }
-            if case let AidenRemoteClientError.server(409, body) = error, body.code.rawValue == "revision_conflict" {
+            if case AidenRemoteClientError.server(409, let body) = error, body.code.rawValue == "revision_conflict" {
                 // Revision 61: the template changed on the Mac; show the new version.
                 loadError = body.message.isEmpty ? "This template changed. Close it and open it again." : body.message
                 if let context = try? coordinator.requestContext(),
-                   let client = try? coordinator.remoteClient(for: context) {
+                    let client = try? coordinator.remoteClient(for: context)
+                {
                     await loadPresets(client: client)
                 }
                 return
@@ -1039,7 +1070,7 @@ struct AidenBotsHomeView: View {
         }
         switch outcome {
         case .deleted: await load()
-        case let .refused(message): deleteFailure = message
+        case .refused(let message): deleteFailure = message
         case .alreadyDeleting, .cancelled: break
         }
     }
@@ -1091,13 +1122,15 @@ struct AidenBotsHomeView: View {
             deviceId: installation.deviceId
         )
         guard coordinator.installationStore.activeInstallation?.id == installation.id,
-              coordinator.installationStore.activeInstallation?.deviceId == installation.deviceId,
-              loadGeneration == generation,
-              loadID == expectedLoadID,
-              await AidenBotCache.shared.isCurrent(activation),
-              !Task.isCancelled else { return }
+            coordinator.installationStore.activeInstallation?.deviceId == installation.deviceId,
+            loadGeneration == generation,
+            loadID == expectedLoadID,
+            await AidenBotCache.shared.isCurrent(activation),
+            !Task.isCancelled
+        else { return }
         if let cached,
-           snapshot == nil || cached.savedAt > (snapshot?.savedAt ?? .distantPast) {
+            snapshot == nil || cached.savedAt > (snapshot?.savedAt ?? .distantPast)
+        {
             snapshot = cached
         }
 
@@ -1130,12 +1163,14 @@ struct AidenBotsHomeView: View {
             let (listResult, conversationResult) = await (listRequest, conversationRequest)
             // The carousel shows on an empty list; with `bot:templates` (revision
             // 61) Templates is always in the New Bot menu, so it loads either way.
-            let holdsTemplates = coordinator.installationStore.activeInstallation?.hasNegotiatedAccess(to: .botTemplates) == true
-            if case let .success(list) = listResult, list?.bots.isEmpty == true || holdsTemplates {
+            let holdsTemplates =
+                coordinator.installationStore.activeInstallation?.hasNegotiatedAccess(to: .botTemplates) == true
+            if case .success(let list) = listResult, list?.bots.isEmpty == true || holdsTemplates {
                 await loadPresets(client: client)
             }
             guard coordinator.isCurrent(context), loadGeneration == generation,
-                  loadID == expectedLoadID, !Task.isCancelled else { return }
+                loadID == expectedLoadID, !Task.isCancelled
+            else { return }
             var failures: [Error] = []
             let list: AidenBotList?
             switch listResult {
@@ -1180,11 +1215,12 @@ struct AidenBotsHomeView: View {
                 }
             }
             guard retained,
-                  coordinator.isCurrent(context),
-                  loadGeneration == generation,
-                  loadID == expectedLoadID,
-                  await AidenBotCache.shared.isCurrent(activation),
-                  !Task.isCancelled else { return }
+                coordinator.isCurrent(context),
+                loadGeneration == generation,
+                loadID == expectedLoadID,
+                await AidenBotCache.shared.isCurrent(activation),
+                !Task.isCancelled
+            else { return }
             snapshot = persistedSnapshot ?? refreshed
             isLoading = false
             Task { await AidenBotRoutineNotifier.shared.deliverIfSupported(coordinator: coordinator) }
@@ -1197,24 +1233,30 @@ struct AidenBotsHomeView: View {
             return
         } catch {
             if let context = capturedContext,
-               await coordinator.handleCredentialRevocation(error, context: context) { return }
+                await coordinator.handleCredentialRevocation(error, context: context)
+            {
+                return
+            }
             guard loadGeneration == generation, loadID == expectedLoadID else { return }
             let cached = await AidenBotCache.shared.load(
                 instanceId: installation.id,
                 deviceId: installation.deviceId
             )
             guard coordinator.installationStore.activeInstallation?.id == installation.id,
-                  coordinator.installationStore.activeInstallation?.deviceId == installation.deviceId,
-                  loadGeneration == generation,
-                  loadID == expectedLoadID,
-                  await AidenBotCache.shared.isCurrent(activation),
-                  !Task.isCancelled else { return }
+                coordinator.installationStore.activeInstallation?.deviceId == installation.deviceId,
+                loadGeneration == generation,
+                loadID == expectedLoadID,
+                await AidenBotCache.shared.isCurrent(activation),
+                !Task.isCancelled
+            else { return }
             if let cached,
-               snapshot == nil || cached.savedAt > (snapshot?.savedAt ?? .distantPast) {
+                snapshot == nil || cached.savedAt > (snapshot?.savedAt ?? .distantPast)
+            {
                 snapshot = cached
             }
             isLoading = false
-            loadError = snapshot == nil
+            loadError =
+                snapshot == nil
                 ? error.localizedDescription
                 : "Couldn’t refresh — showing saved Bots"
         }
@@ -1225,12 +1267,13 @@ struct AidenBotsHomeView: View {
         let expected = searchID
         remoteSearchResults = nil
         guard availability.canOpen,
-              expected.loadID.isBotSurfaceActive,
-              !expected.query.isEmpty,
-              coordinator.connectionState == .connected,
-              AidenBotsHomeLoadPlan(
-                  installation: coordinator.installationStore.activeInstallation
-              ).loadsConversations else { return }
+            expected.loadID.isBotSurfaceActive,
+            !expected.query.isEmpty,
+            coordinator.connectionState == .connected,
+            AidenBotsHomeLoadPlan(
+                installation: coordinator.installationStore.activeInstallation
+            ).loadsConversations
+        else { return }
         var capturedContext: AidenRemoteRequestContext?
         do {
             try await Task.sleep(for: .milliseconds(250))
@@ -1242,10 +1285,11 @@ struct AidenBotsHomeView: View {
             var cursor: String?
             var pages = 0
             repeat {
-                let page = try await client.botConversations(query: try AidenBotConversationQuery(
-                    cursor: cursor,
-                    query: expected.query
-                ))
+                let page = try await client.botConversations(
+                    query: try AidenBotConversationQuery(
+                        cursor: cursor,
+                        query: expected.query
+                    ))
                 results.append(contentsOf: page.conversations)
                 cursor = page.nextCursor
                 pages += 1
@@ -1256,7 +1300,10 @@ struct AidenBotsHomeView: View {
             return
         } catch {
             if let context = capturedContext,
-               await coordinator.handleCredentialRevocation(error, context: context) { return }
+                await coordinator.handleCredentialRevocation(error, context: context)
+            {
+                return
+            }
             guard searchID == expected else { return }
             remoteSearchResults = nil
         }

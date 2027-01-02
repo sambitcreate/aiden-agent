@@ -97,7 +97,8 @@ struct AgentRunActivityAttributes: ActivityAttributes {
                     version == 1 ? Self.statusFromCompactPush(rawStatus) : .thinking
                 let startedEpoch = try push.decodeIfPresent(Double.self, forKey: .startedAt) ?? 0
                 let updatedEpoch = try push.decodeIfPresent(Double.self, forKey: .updatedAt) ?? startedEpoch
-                let isFinal = try push.decodeIfPresent(Bool.self, forKey: .isFinal)
+                let isFinal =
+                    try push.decodeIfPresent(Bool.self, forKey: .isFinal)
                     ?? (mappedStatus == .complete || mappedStatus == .failed || mappedStatus == .cancelled)
                 self.init(
                     sessionID: "",
@@ -285,7 +286,8 @@ enum AgentRunActivitySanitizer {
 
     static func sessionTitle(_ rawValue: String) -> String {
         let normalized = normalizedSingleLine(rawValue)
-        return trimmed(normalized.isEmpty ? String(localized: "Aiden chat") : normalized, limit: maximumSessionTitleCharacters)
+        return trimmed(
+            normalized.isEmpty ? String(localized: "Aiden chat") : normalized, limit: maximumSessionTitleCharacters)
     }
 
     static func activityLine(_ rawValue: String) -> String {
@@ -309,7 +311,8 @@ enum AgentRunActivitySanitizer {
             || haystack.contains("exec")
             || haystack.contains("command")
             || haystack.contains("xcodebuild")
-            || haystack.contains("simctl") {
+            || haystack.contains("simctl")
+        {
             return .command
         }
 
@@ -317,7 +320,8 @@ enum AgentRunActivitySanitizer {
             || haystack.contains("grep")
             || haystack.contains("ripgrep")
             || haystack.contains("rg")
-            || haystack.contains("find") {
+            || haystack.contains("find")
+        {
             return .search
         }
 
@@ -325,7 +329,8 @@ enum AgentRunActivitySanitizer {
             || haystack.contains("file")
             || haystack.contains("list")
             || haystack.contains("glob")
-            || haystack.contains("workspace") {
+            || haystack.contains("workspace")
+        {
             return .files
         }
 
@@ -336,12 +341,14 @@ enum AgentRunActivitySanitizer {
         let fallback = String(localized: "tool")
         guard let rawValue else { return fallback }
 
-        let noPathSeparators = rawValue
+        let noPathSeparators =
+            rawValue
             .replacingOccurrences(of: "\\", with: "/")
             .split(separator: "/")
             .last
             .map(String.init) ?? rawValue
-        let words = noPathSeparators
+        let words =
+            noPathSeparators
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "-", with: " ")
         let normalized = normalizedSingleLine(words)
@@ -453,7 +460,8 @@ struct AgentRunTextPresentation: Equatable {
         systemMarkedStale: Bool,
         attributesTitle: String? = nil
     ) -> AgentRunTextPresentation {
-        let resolvedTitle = state.sessionTitle.isEmpty
+        let resolvedTitle =
+            state.sessionTitle.isEmpty
             ? AgentRunActivitySanitizer.sessionTitle(attributesTitle ?? "")
             : state.sessionTitle
         if state.isFinal {
@@ -699,11 +707,12 @@ enum AgentRunActivityStateReducer {
         state: AgentRunActivityAttributes.ContentState,
         now: Date = Date()
     ) -> AgentRunActivityAttributes.ContentState {
-        let line = switch decision {
-        case .deny: String(localized: "Denied")
-        case .allow: String(localized: "Approved")
-        case nil: String(localized: "No longer waiting")
-        }
+        let line =
+            switch decision {
+            case .deny: String(localized: "Denied")
+            case .allow: String(localized: "Approved")
+            case nil: String(localized: "No longer waiting")
+            }
         return statusState(
             .thinking,
             activity: line,
@@ -761,7 +770,8 @@ enum AgentRunActivityStateReducer {
             sessionID: state.sessionID,
             sessionTitle: state.sessionTitle,
             status: state.status,
-            currentActivity: state.currentActivity.isEmpty ? AgentRunStalePresentation.lead(for: state.status) : state.currentActivity,
+            currentActivity: state.currentActivity.isEmpty
+                ? AgentRunStalePresentation.lead(for: state.status) : state.currentActivity,
             responseExcerpt: state.responseExcerpt,
             startedAt: state.startedAt,
             // Keep the last real agent update: marking stale is not progress,

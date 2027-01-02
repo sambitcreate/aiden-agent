@@ -6,7 +6,10 @@ final class AidenDesignTokenTests: XCTestCase {
     private func allPalettes() -> [(name: String, palette: AidenPalette)] {
         AidenThemePresetID.allCases.flatMap { preset in
             [ColorScheme.light, .dark].map { scheme in
-                ("\(preset)/\(scheme == .dark ? "dark" : "light")", AidenThemeCatalog.palette(preset: preset, scheme: scheme))
+                (
+                    "\(preset)/\(scheme == .dark ? "dark" : "light")",
+                    AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                )
             }
         }
     }
@@ -100,7 +103,9 @@ final class AidenDesignTokenTests: XCTestCase {
             let accent = channels(p.accentHex)
             XCTAssertLessThanOrEqual(accent.max()! - accent.min()!, 12, "\(scheme): \(p.accentHex) has a hue")
             let canvasIsLight = Color.relativeLuminance(p.canvasHex) > 0.5
-            XCTAssertEqual(Color.relativeLuminance(p.accentHex) < 0.2, canvasIsLight, "\(scheme): \(p.accentHex) on \(p.canvasHex)")
+            XCTAssertEqual(
+                Color.relativeLuminance(p.accentHex) < 0.2, canvasIsLight, "\(scheme): \(p.accentHex) on \(p.canvasHex)"
+            )
             for status in [p.successHex, p.warningHex, p.dangerHex] {
                 let c = channels(status)
                 XCTAssertGreaterThan(c.max()! - c.min()!, 60, "\(scheme): \(status) lost its hue")
@@ -109,18 +114,20 @@ final class AidenDesignTokenTests: XCTestCase {
     }
 
     func testStatusTextMeetsFourPointFiveToOneInEveryTheme() {
-        for preset in AidenThemePresetID.allCases { for scheme in [ColorScheme.light, .dark] {
-            let p = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
-            for hex in [p.successTextHex, p.warningTextHex, p.dangerTextHex] {
-                for ground in [p.canvasHex, p.raisedHex] {
-                    XCTAssertGreaterThanOrEqual(
-                        p.contrastRatio(foregroundHex: hex, backgroundHex: ground),
-                        4.5,
-                        "\(preset) \(scheme): \(hex) on \(ground)"
-                    )
+        for preset in AidenThemePresetID.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let p = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                for hex in [p.successTextHex, p.warningTextHex, p.dangerTextHex] {
+                    for ground in [p.canvasHex, p.raisedHex] {
+                        XCTAssertGreaterThanOrEqual(
+                            p.contrastRatio(foregroundHex: hex, backgroundHex: ground),
+                            4.5,
+                            "\(preset) \(scheme): \(hex) on \(ground)"
+                        )
+                    }
                 }
             }
-        } }
+        }
     }
 
     /// "Approval" and "Failed" sit on a 12% tint of their own colour, over the
@@ -148,9 +155,10 @@ final class AidenDesignTokenTests: XCTestCase {
                 (p.dangerHex, p.dangerTextHex),
             ]
             for (fill, text) in pairs {
-                let passes = AidenPalette.statusTextGrounds(fill, canvasHex: p.canvasHex, raisedHex: p.raisedHex).allSatisfy {
-                    p.contrastRatio(foregroundHex: fill, backgroundHex: $0) >= 4.5
-                }
+                let passes = AidenPalette.statusTextGrounds(fill, canvasHex: p.canvasHex, raisedHex: p.raisedHex)
+                    .allSatisfy {
+                        p.contrastRatio(foregroundHex: fill, backgroundHex: $0) >= 4.5
+                    }
                 if passes {
                     XCTAssertEqual(text, fill, "\(name): a passing status hex must not move")
                 }
@@ -196,7 +204,8 @@ final class AidenDesignTokenTests: XCTestCase {
         }
         XCTAssertEqual(AidenPalette.statusTextResolutionCount, before, "Rows read colours the palette already holds")
         for ground in [palette.canvasHex, palette.raisedHex] {
-            XCTAssertGreaterThanOrEqual(palette.contrastRatio(foregroundHex: palette.warningTextHex, backgroundHex: ground), 4.5)
+            XCTAssertGreaterThanOrEqual(
+                palette.contrastRatio(foregroundHex: palette.warningTextHex, backgroundHex: ground), 4.5)
         }
     }
 
