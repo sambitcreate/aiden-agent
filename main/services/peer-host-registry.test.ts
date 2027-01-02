@@ -2209,3 +2209,447 @@ test("failed capability persistence does not mark a host permanently negotiated 
     store.close();
   }
 });
+
+test("concurrent route racing fails over past a silent LAN within 500 ms, aborts losing probes, and releases unary slots", async () => {
+  const { startPeerTestHost } = await import("./peer-pairing-test-host.js");
+  const { peerRoute } = await import("./peer-routes.js");
+  const fixture = await startPeerTestHost({ lanHostname: "silent-lan.local" });
+  const lan = {
+    endpoint: fixture.lanEndpoint,
+    serverSpkiSha256: fixture.serverSpkiSha256(),
+    caCertificateDerBase64: fixture.caDerBase64,
+  };
+  const tailnet = {
+    endpoint: "https://silent-lan.example.ts.net/api/aiden/v1",
+    serverSpkiSha256: trust.serverSpkiSha256,
+  };
+  let stored: StoredPeerHost[] = [
+    {
+      ...saved(),
+      ...tailnet,
+      capabilities: ["server:read", "chat:read"],
+      features: ["peer-routes-v1", "host-events-v1"],
+      routes: [peerRoute(lan, "learned")],
+    },
+  ];
+  let lanAborted = false;
+  const negotiatedEndpoints: string[] = [];
+  const heldUnary: Array<() => void> = [];
+
+  const store = new PeerHostRegistry({
+    storage: {
+      load: async () => structuredClone(stored),
+      save: async (next) => {
+        stored = structuredClone(next);
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    client: (routeTrust) => ({
+      json: async (input) => {
+        if (input.path === "/device/capabilities") {
+          negotiatedEndpoints.push(routeTrust.endpoint);
+          return { capabilities: ["server:read", "chat:read", "host:events"] };
+        }
+        if (input.path !== "/server") {
+          return new Promise((resolve) => heldUnary.push(() => resolve({ ok: true })));
+        }
+        if (routeTrust.endpoint === lan.endpoint) {
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => {
+              lanAborted = true;
+              reject(new Error("aborted"));
+            };
+            if (input.signal?.aborted) onAbort();
+            else input.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return {
+          protocolVersion: 1,
+          instanceId: "host_a",
+          capabilities: ["server:read", "chat:read"],
+          features: ["peer-routes-v1", "host-events-v1"],
+          serverCapabilities: ["server:read", "chat:read", "host:events"],
+        };
+      },
+      events: async () => ({ reason: "eof" as const }),
+    }),
+  });
+
+  try {
+    const startedAt = performance.now();
+    const view = await store.connect("host_a");
+    const elapsedMs = performance.now() - startedAt;
+    assert.equal(view.activeRouteKind, "tailscale");
+    assert.equal(view.state, "connected");
+    assert.ok(
+      elapsedMs < 500,
+      `expected silent-LAN failover in < 500 ms, took ${elapsedMs.toFixed(1)} ms`,
+    );
+    assert.equal(lanAborted, true, "losing silent LAN probe must be aborted immediately");
+    assert.deepEqual(
+      negotiatedEndpoints,
+      [tailnet.endpoint],
+      "capability negotiation must run only on the winning route",
+    );
+
+    // Verify no unary slot leaked: all 8 PEER_UNARY_PER_HOST slots must be available.
+    const unary = Array.from({ length: 8 }, () => store.request("host_a", { path: "/chats" }));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(heldUnary.length, 8, "all 8 unary slots must be free after connect() settles");
+    for (const release of heldUnary.splice(0)) release();
+    assert.deepEqual(await Promise.all(unary), Array(8).fill({ ok: true }));
+  } finally {
+    store.close();
+    await fixture.close();
+  }
+});
+
+test("concurrent route racing prefers LAN within the 100 ms grace window and aborts Tailscale when LAN answers first", async () => {
+  const { startPeerTestHost } = await import("./peer-pairing-test-host.js");
+  const { peerRoute } = await import("./peer-routes.js");
+  const fixture = await startPeerTestHost({ lanHostname: "grace-lan.local" });
+  const lan = {
+    endpoint: fixture.lanEndpoint,
+    serverSpkiSha256: fixture.serverSpkiSha256(),
+    caCertificateDerBase64: fixture.caDerBase64,
+  };
+  const tailnet = {
+    endpoint: "https://grace-lan.example.ts.net/api/aiden/v1",
+    serverSpkiSha256: trust.serverSpkiSha256,
+  };
+
+  // Case A: Tailscale answers first (20 ms), LAN answers within the 100 ms grace window (60 ms) -> LAN wins.
+  {
+    let stored: StoredPeerHost[] = [
+      {
+        ...saved(),
+        ...tailnet,
+        capabilities: ["server:read", "chat:read"],
+        features: ["peer-routes-v1", "host-events-v1"],
+        routes: [peerRoute(lan, "learned")],
+      },
+    ];
+    const negotiatedEndpoints: string[] = [];
+    const store = new PeerHostRegistry({
+      storage: {
+        load: async () => structuredClone(stored),
+        save: async (next) => {
+          stored = structuredClone(next);
+        },
+      },
+      localInstanceId: async () => "self",
+      deviceName: "Desktop",
+      clientVersion: "1",
+      platform: "mac",
+      client: (routeTrust) => ({
+        json: async (input) => {
+          if (input.path === "/device/capabilities") {
+            negotiatedEndpoints.push(routeTrust.endpoint);
+            return { capabilities: ["server:read", "chat:read", "host:events"] };
+          }
+          const delayMs = routeTrust.endpoint === lan.endpoint ? 60 : 20;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          return {
+            protocolVersion: 1,
+            instanceId: "host_a",
+            capabilities: ["server:read", "chat:read"],
+            features: ["peer-routes-v1", "host-events-v1"],
+            serverCapabilities: ["server:read", "chat:read", "host:events"],
+          };
+        },
+        events: async () => ({ reason: "eof" as const }),
+      }),
+    });
+    try {
+      const view = await store.connect("host_a");
+      assert.equal(view.activeRouteKind, "lan");
+      assert.deepEqual(
+        negotiatedEndpoints,
+        [lan.endpoint],
+        "only the winning LAN route may run capability negotiation",
+      );
+    } finally {
+      store.close();
+    }
+  }
+
+  // Case B: LAN answers in 25 ms while Tailscale is still in flight -> LAN wins immediately and aborts Tailscale.
+  {
+    let stored: StoredPeerHost[] = [
+      {
+        ...saved(),
+        ...tailnet,
+        capabilities: ["server:read", "chat:read"],
+        features: ["peer-routes-v1"],
+        routes: [peerRoute(lan, "learned")],
+      },
+    ];
+    let tailscaleStarted = false;
+    let tailscaleAborted = false;
+    const store = new PeerHostRegistry({
+      storage: {
+        load: async () => structuredClone(stored),
+        save: async (next) => {
+          stored = structuredClone(next);
+        },
+      },
+      localInstanceId: async () => "self",
+      deviceName: "Desktop",
+      clientVersion: "1",
+      platform: "mac",
+      client: (routeTrust) => ({
+        json: async (input) => {
+          if (routeTrust.endpoint === tailnet.endpoint) {
+            tailscaleStarted = true;
+            return new Promise((_resolve, reject) => {
+              const onAbort = () => {
+                tailscaleAborted = true;
+                reject(new Error("aborted"));
+              };
+              if (input.signal?.aborted) onAbort();
+              else input.signal?.addEventListener("abort", onAbort, { once: true });
+            });
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return {
+            protocolVersion: 1,
+            instanceId: "host_a",
+            capabilities: ["server:read", "chat:read"],
+            features: ["peer-routes-v1"],
+          };
+        },
+        events: async () => ({ reason: "eof" as const }),
+      }),
+    });
+    try {
+      const view = await store.connect("host_a");
+      assert.equal(view.activeRouteKind, "lan");
+      assert.equal(tailscaleStarted, true);
+      assert.equal(tailscaleAborted, true, "in-flight Tailscale probe must abort when LAN wins");
+    } finally {
+      store.close();
+      await fixture.close();
+    }
+  }
+});
+
+test("caller abort cancels all concurrent route probes immediately and releases unary slots", async () => {
+  const { startPeerTestHost } = await import("./peer-pairing-test-host.js");
+  const { peerRoute } = await import("./peer-routes.js");
+  const fixture = await startPeerTestHost({ lanHostname: "caller-abort.local" });
+  const lan = {
+    endpoint: fixture.lanEndpoint,
+    serverSpkiSha256: fixture.serverSpkiSha256(),
+    caCertificateDerBase64: fixture.caDerBase64,
+  };
+  const tailnet = {
+    endpoint: "https://caller-abort.example.ts.net/api/aiden/v1",
+    serverSpkiSha256: trust.serverSpkiSha256,
+  };
+  const stored: StoredPeerHost[] = [
+    {
+      ...saved(),
+      ...tailnet,
+      routes: [peerRoute(lan, "learned")],
+    },
+  ];
+  const started = new Set<string>();
+  const aborted = new Set<string>();
+  let bothStarted!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    bothStarted = resolve;
+  });
+
+  const store = new PeerHostRegistry({
+    storage: { load: async () => structuredClone(stored), save: async () => {} },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    client: (routeTrust) => ({
+      json: async (input) => {
+        if (input.path !== "/server") return { ok: true };
+        started.add(routeTrust.endpoint);
+        if (started.size === 2) bothStarted();
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            aborted.add(routeTrust.endpoint);
+            reject(new Error("aborted"));
+          };
+          if (input.signal?.aborted) onAbort();
+          else input.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      },
+      events: async () => ({ reason: "eof" as const }),
+    }),
+  });
+
+  try {
+    const controller = new AbortController();
+    const pending = store.connect("host_a", controller.signal);
+    await ready;
+    controller.abort();
+    await assert.rejects(pending, /superseded/);
+    assert.deepEqual(
+      [...aborted].sort(),
+      [lan.endpoint, tailnet.endpoint].sort(),
+      "both concurrent route probes must abort immediately on caller abort",
+    );
+  } finally {
+    store.close();
+    await fixture.close();
+  }
+});
+
+test("concurrent all-route failures preserve fallbackBlocked paired-route error precedence regardless of settlement order", async () => {
+  const { startPeerTestHost } = await import("./peer-pairing-test-host.js");
+  const fixture = await startPeerTestHost({ lanHostname: "order-error.local" });
+  const lan = {
+    endpoint: fixture.lanEndpoint,
+    serverSpkiSha256: fixture.serverSpkiSha256(),
+    caCertificateDerBase64: fixture.caDerBase64,
+  };
+  const tailnet = {
+    endpoint: "https://order-error.example.ts.net/api/aiden/v1",
+    serverSpkiSha256: trust.serverSpkiSha256,
+  };
+  const stored: StoredPeerHost[] = [
+    {
+      ...saved(),
+      ...lan,
+      routes: [
+        { ...tailnet, id: "route_tailscale_12345678", kind: "tailscale", origin: "learned" },
+      ],
+    },
+  ];
+
+  const store = new PeerHostRegistry({
+    storage: { load: async () => structuredClone(stored), save: async () => {} },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    bootstrap: () => ({
+      observedSpki: undefined,
+      json: async () => {
+        throw new PeerTransportError("identity_changed", undefined, undefined, "tls", {
+          identitySource: "tls",
+        });
+      },
+    }),
+    client: (routeTrust) => ({
+      json: async () => {
+        // Tailscale fails faster (10 ms) with non-retryable TLS identity_changed,
+        // while paired .local LAN fails slower (35 ms) with retryable TLS identity_changed.
+        const delayMs = routeTrust.endpoint === lan.endpoint ? 35 : 10;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        throw new PeerTransportError("identity_changed", undefined, undefined, "tls", {
+          identitySource: "tls",
+        });
+      },
+      events: async () => ({ reason: "eof" as const }),
+    }),
+  });
+
+  try {
+    await assert.rejects(store.connect("host_a"), (error: unknown) => {
+      assert.ok(error instanceof PeerTransportError);
+      assert.equal(error.code, "identity_changed");
+      assert.equal(error.identitySource, "tls");
+      assert.equal(
+        error.retryableIdentity,
+        true,
+        "paired .local retryable TLS error must win over learned Tailscale non-retryable TLS error",
+      );
+      return true;
+    });
+    assert.equal((await store.list())[0]?.state, "unavailable");
+  } finally {
+    store.close();
+    await fixture.close();
+  }
+});
+
+test("losing probe that ignores AbortSignal releases its unary slot and never mutates host state", async () => {
+  const { startPeerTestHost } = await import("./peer-pairing-test-host.js");
+  const { peerRoute } = await import("./peer-routes.js");
+  const fixture = await startPeerTestHost({ lanHostname: "zombie-probe.local" });
+  const lan = {
+    endpoint: fixture.lanEndpoint,
+    serverSpkiSha256: fixture.serverSpkiSha256(),
+    caCertificateDerBase64: fixture.caDerBase64,
+  };
+  const tailnet = {
+    endpoint: "https://zombie-probe.example.ts.net/api/aiden/v1",
+    serverSpkiSha256: trust.serverSpkiSha256,
+  };
+  const stored: StoredPeerHost[] = [
+    {
+      ...saved(),
+      ...tailnet,
+      routes: [peerRoute(lan, "learned")],
+    },
+  ];
+  let resolveLanLate!: (value: unknown) => void;
+  const heldUnary: Array<() => void> = [];
+
+  const store = new PeerHostRegistry({
+    storage: { load: async () => structuredClone(stored), save: async () => {} },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    client: (routeTrust) => ({
+      json: async (input) => {
+        if (input.path !== "/server") {
+          return new Promise((resolve) => heldUnary.push(() => resolve({ ok: true })));
+        }
+        if (routeTrust.endpoint === lan.endpoint) {
+          // Deliberately ignores input.signal to simulate a stuck transport.
+          return new Promise((resolve) => {
+            resolveLanLate = resolve;
+          });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return {
+          protocolVersion: 1,
+          instanceId: "host_a",
+          capabilities: ["chat:read"],
+          features: ["peer-routes-v1"],
+        };
+      },
+      events: async () => ({ reason: "eof" as const }),
+    }),
+  });
+
+  try {
+    const view = await store.connect("host_a");
+    assert.equal(view.activeRouteKind, "tailscale");
+
+    // All 8 unary slots must already be free even though the losing LAN promise never settled.
+    const unary = Array.from({ length: 8 }, () => store.request("host_a", { path: "/chats" }));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(heldUnary.length, 8);
+    for (const release of heldUnary.splice(0)) release();
+    assert.deepEqual(await Promise.all(unary), Array(8).fill({ ok: true }));
+
+    // Even if the losing LAN promise resolves late, host state remains Tailscale + connected.
+    resolveLanLate({
+      protocolVersion: 1,
+      instanceId: "host_a",
+      capabilities: ["chat:read"],
+      features: ["peer-routes-v1"],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const after = (await store.list())[0]!;
+    assert.equal(after.activeRouteKind, "tailscale");
+    assert.equal(after.state, "connected");
+  } finally {
+    store.close();
+    await fixture.close();
+  }
+});
