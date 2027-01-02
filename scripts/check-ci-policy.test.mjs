@@ -2059,6 +2059,7 @@ test("every release build and publisher requires main even on manual dispatch", 
   assert.equal(jobs.prepare.if, mainEnabled);
   for (const name of [
     "dependency-audit",
+    "release-static",
     "macos-build",
     "unit",
     "apple",
@@ -2076,6 +2077,7 @@ test("every release build and publisher requires main even on manual dispatch", 
     "macos-e2e",
     "macos-e2e-diagnostics",
     "prepare",
+    "release-static",
     "unit",
   ]);
   const appleSteps = jobs.apple.steps;
@@ -2095,19 +2097,20 @@ test("every release build and publisher requires main even on manual dispatch", 
   assert.ok(e2eStep, "release macos-e2e job must run sharded Electron E2E");
   assert.equal(e2eStep["continue-on-error"], undefined);
 
-  const macosBuildModelCatalogIndex = jobs["macos-build"].steps.findIndex(
+  const releaseStaticModelCatalogIndex = jobs["release-static"].steps.findIndex(
     (step) => step.run === "npm run test:model-catalog",
   );
   assert.ok(
-    macosBuildModelCatalogIndex >= 0,
-    "release macos-build job must run npm run test:model-catalog",
+    releaseStaticModelCatalogIndex >= 0,
+    "release release-static job must run npm run test:model-catalog",
   );
   assert.equal(
-    jobs["macos-build"].steps[macosBuildModelCatalogIndex]["continue-on-error"],
+    jobs["release-static"].steps[releaseStaticModelCatalogIndex]["continue-on-error"],
     undefined,
   );
 
   const diagSteps = jobs["macos-e2e-diagnostics"].steps;
+  const brandingIndex = diagSteps.findIndex((step) => step.run === "npm run test:branding");
   const workerSmokeIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
   );
@@ -2115,14 +2118,16 @@ test("every release build and publisher requires main even on manual dispatch", 
     (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
   );
   const prodDiagIndex = diagSteps.findIndex(
-    (step) => step.run === "npm run test:e2e:diagnostics:production",
+    (step) => step.run === "npm run test:e2e:diagnostics:production:run",
   );
   assert.ok(
-    workerSmokeIndex >= 0 &&
+    brandingIndex >= 0 &&
+      workerSmokeIndex > brandingIndex &&
       workflowWorkerSmokeIndex > workerSmokeIndex &&
       prodDiagIndex > workflowWorkerSmokeIndex,
-    "release macos-e2e-diagnostics job must run subagent worker smoke, workflow script worker smoke, and production diagnostics",
+    "release macos-e2e-diagnostics job must run branding, subagent worker smoke, workflow script worker smoke, and production diagnostics against the restored build",
   );
+  assert.equal(diagSteps[brandingIndex]["continue-on-error"], undefined);
   assert.equal(diagSteps[workerSmokeIndex]["continue-on-error"], undefined);
   assert.equal(diagSteps[workflowWorkerSmokeIndex]["continue-on-error"], undefined);
   assert.equal(diagSteps[prodDiagIndex]["continue-on-error"], undefined);
@@ -2132,8 +2137,8 @@ test("every release build and publisher requires main even on manual dispatch", 
   );
   assert.ok(
     linuxReleaseVerifyStep &&
-      String(linuxReleaseVerifyStep.run).includes("npm run test:model-catalog"),
-    "release linux-release job must run npm run test:model-catalog",
+      String(linuxReleaseVerifyStep.run).includes("npm run test:linux-native"),
+    "release linux-release job must run Linux contract and native helper tests",
   );
 });
 
@@ -3515,29 +3520,35 @@ test("CLI lint runs from the repository root in test:cli, server-bundle.yml, and
   );
   assert.match(cliPackageJson.scripts?.lint ?? "", /^cd \.\.\/\.\. && eslint packages\/cli$/u);
   const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
-  const bundleSteps = serverBundleWorkflow.jobs.bundle.steps;
-  const bundleInstallIndex = bundleSteps.findIndex((step) =>
+  const cliStaticJob = serverBundleWorkflow.jobs["cli-static"];
+  assert.ok(cliStaticJob, "server-bundle.yml must define cli-static preflight job");
+  assert.equal(cliStaticJob["runs-on"], "ubuntu-24.04");
+  const cliStaticSteps = cliStaticJob.steps;
+  const cliStaticInstallIndex = cliStaticSteps.findIndex((step) =>
     step.run?.includes("npm ci --prefix packages/cli"),
   );
-  const bundleLintIndex = bundleSteps.findIndex(
+  const cliStaticLintIndex = cliStaticSteps.findIndex(
     (step) => step.run === "npm --prefix packages/cli run lint",
   );
-  const bundleTypeCheckIndex = bundleSteps.findIndex(
+  const cliStaticTypeCheckIndex = cliStaticSteps.findIndex(
     (step) => step.run === "npm --prefix packages/cli run type-check",
   );
+  const bundleNeeds = [serverBundleWorkflow.jobs.bundle.needs].flat();
+  assert.ok(
+    bundleNeeds.includes("cli-static"),
+    "server-bundle.yml:bundle must depend on cli-static before building cli:dist",
+  );
+  assert.ok(
+    cliStaticInstallIndex >= 0 && cliStaticInstallIndex < cliStaticLintIndex,
+    "server-bundle.yml:cli-static must run packages/cli lint after install",
+  );
+  assert.ok(
+    cliStaticInstallIndex >= 0 && cliStaticInstallIndex < cliStaticTypeCheckIndex,
+    "server-bundle.yml:cli-static must run packages/cli type-check after install",
+  );
+  const bundleSteps = serverBundleWorkflow.jobs.bundle.steps;
   const bundleBuildIndex = bundleSteps.findIndex((step) => step.run === "npm run cli:dist");
-  assert.ok(
-    bundleInstallIndex >= 0 &&
-      bundleInstallIndex < bundleLintIndex &&
-      bundleLintIndex < bundleBuildIndex,
-    "server-bundle.yml must run packages/cli lint after install and before building cli:dist",
-  );
-  assert.ok(
-    bundleInstallIndex >= 0 &&
-      bundleInstallIndex < bundleTypeCheckIndex &&
-      bundleTypeCheckIndex < bundleBuildIndex,
-    "server-bundle.yml must run packages/cli type-check after install and before building cli:dist",
-  );
+  assert.ok(bundleBuildIndex >= 0, "server-bundle.yml:bundle must build cli:dist");
   const cliDockerfile = await readFile(
     new URL("../packages/cli/Dockerfile", import.meta.url),
     "utf8",
@@ -3661,7 +3672,7 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "packages/cli type-check script must run tsc --noEmit",
   );
 
-  const releaseTypeCheckStep = releaseWorkflow.jobs["macos-build"].steps.find(
+  const releaseTypeCheckStep = releaseWorkflow.jobs["release-static"].steps.find(
     (step) => step.name === "Verify TypeScript",
   );
   assert.ok(releaseTypeCheckStep, "release.yml must include Verify TypeScript step");
@@ -4369,11 +4380,13 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     "ci.yml:verify",
     "ci.yml:wire-budget",
     "linux-installers.yml:build",
+    "linux-installers.yml:preflight",
     "release.yml:linux-release",
     "release.yml:macos-build",
     "release.yml:macos-e2e",
     "release.yml:macos-e2e-diagnostics",
     "release.yml:release",
+    "release.yml:release-static",
     "release.yml:unit",
     "unit-macos-nightly.yml:unit",
   ]);
@@ -4491,6 +4504,7 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
 
   // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, release.yml unit, and unit-macos-nightly.yml unit.
   for (const [label, job] of [
+    ["server-bundle-cli-static", parsed.get("server-bundle.yml").doc.jobs["cli-static"]],
     ["server-bundle", parsed.get("server-bundle.yml").doc.jobs.bundle],
     ["ci-static", ciJobs.static],
     ["ci-unit", ciJobs.unit],
@@ -6211,6 +6225,7 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   );
   assert.ok(releaseGateStep, "release.yml:dependency-audit must block on high/critical findings");
   assert.equal(releaseGateStep["continue-on-error"], undefined);
+  assert.ok([releaseYaml.jobs["release-static"].needs].flat().includes("dependency-audit"));
   assert.ok([releaseYaml.jobs["macos-build"].needs].flat().includes("dependency-audit"));
   assert.ok([releaseYaml.jobs["linux-release"].needs].flat().includes("dependency-audit"));
 

@@ -11,8 +11,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Run TypeScript, formatting, lint, Linux contract, and installer selection
+  # checks once on Ubuntu before building both architectures.
+  preflight:
+    name: Verify Linux contracts and static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Verify TypeScript
+        id: type_check
+        background: true
+        run: npm run type-check
+
+      - name: Verify formatting
+        id: format_check
+        background: true
+        run: npm run format:check
+
+      - name: Verify lint
+        id: lint
+        background: true
+        run: npm run lint
+
+      - name: Verify Linux contracts
+        id: linux_contracts
+        background: true
+        run: npm run test:linux-contracts
+
+      - name: Verify installer selection
+        id: installer_tests
+        background: true
+        run: node --test scripts/install.test.mjs
+
+      - name: Wait for Linux preflight checks
+        wait-all:
+
   build:
     name: Linux ${{ matrix.arch }} installers
+    needs: [preflight]
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +92,14 @@ jobs:
           cache: npm
 
       - name: Install Linux package dependencies
-        run: sudo apt-get update && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev
+        id: apt_install
+        background: true
+        run: >-
+          sudo apt-get update
+          -o Acquire::Languages=none
+          -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false
+          -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+          && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev
 
       - name: Restore Electron binary cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -72,13 +135,15 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
-      - name: Verify Linux contracts and installer selection
-        run: npm run type-check && npm run format:check && npm run lint && npm run test:linux-contracts && node --test scripts/install.test.mjs
+      - name: Wait for Linux package dependencies
+        wait: apt_install
 
       - name: Build and verify Linux installers
         env:
           # dist:linux is a distribution build and the checks below launch it.
           AIDEN_ANALYTICS: "0"
+          # fpm uses system xz through tar; threading cuts .deb/.rpm compression time.
+          XZ_DEFAULTS: "-T0"
         run: |
           set -euo pipefail
           npm run dist:linux
@@ -130,3 +195,4 @@ jobs:
             release/linux-distribution/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0

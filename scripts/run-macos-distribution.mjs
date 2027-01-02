@@ -21,19 +21,108 @@ import {
 const modulePath = fileURLToPath(import.meta.url);
 const repositoryRoot = path.resolve(path.dirname(modulePath), "..");
 
-async function runCommand(command, args) {
+const ABORT_KILL_GRACE_MS = 5_000;
+
+function signalChildTree(child, signalName) {
+  if (!child.pid) return;
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signalName);
+      return;
+    } catch {
+      // Fall back to direct child signaling if the process group already exited.
+    }
+  }
+  try {
+    child.kill(signalName);
+  } catch {
+    // Child already exited.
+  }
+}
+
+export async function runCommand(command, args, { signal } = {}) {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error(`${path.basename(command)} aborted.`);
+  }
   await new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: repositoryRoot,
       env: process.env,
       stdio: "inherit",
+      detached: process.platform !== "win32",
     });
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (code === 0 && signal === null) resolve();
-      else reject(new Error(`${path.basename(command)} failed (${code ?? signal}).`));
+    let settled = false;
+    let killTimer = null;
+    const cleanup = () => {
+      if (killTimer !== null) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      signalChildTree(child, "SIGTERM");
+      killTimer = setTimeout(() => {
+        if (!settled) signalChildTree(child, "SIGKILL");
+      }, ABORT_KILL_GRACE_MS);
+      killTimer.unref?.();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
+    child.once("exit", (code, exitSignal) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (code === 0 && exitSignal === null) resolve();
+      else if (signal?.aborted) {
+        reject(signal.reason ?? new Error(`${path.basename(command)} aborted.`));
+      } else {
+        reject(new Error(`${path.basename(command)} failed (${code ?? exitSignal}).`));
+      }
     });
   });
+}
+
+async function runJoinedParallel(factories) {
+  const controller = new AbortController();
+  let firstFailure = null;
+  const settled = await Promise.allSettled(
+    factories.map(async (factory) => {
+      try {
+        return await factory(controller.signal);
+      } catch (error) {
+        if (firstFailure === null) {
+          firstFailure = error;
+          controller.abort(error);
+        }
+        throw error;
+      }
+    }),
+  );
+  if (firstFailure !== null) {
+    const secondaryFailures = settled
+      .filter(
+        (result) =>
+          result.status === "rejected" &&
+          result.reason !== firstFailure &&
+          result.reason !== controller.signal.reason,
+      )
+      .map((result) => result.reason);
+    if (secondaryFailures.length > 0) {
+      throw new AggregateError(
+        [firstFailure, ...secondaryFailures],
+        firstFailure instanceof Error ? firstFailure.message : String(firstFailure),
+      );
+    }
+    throw firstFailure;
+  }
+  return settled.map((result) => result.value);
 }
 
 export async function discoverMacDistributionArchives(staging) {
@@ -129,7 +218,7 @@ async function verifyEmbeddedApp(appPath, expectedIdentity, source) {
   );
 }
 
-export async function verifyDmgContainsStagingApp(dmg, expectedIdentity) {
+export async function verifyDmgContainsStagingApp(dmg, expectedIdentity, { signal } = {}) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "aiden-verify-dmg-"));
   const canonicalTemporary = await realpath(temporary);
   const mount = path.join(canonicalTemporary, "mount");
@@ -137,16 +226,14 @@ export async function verifyDmgContainsStagingApp(dmg, expectedIdentity) {
   let failure = null;
   try {
     await mkdir(mount);
-    await runCommand("/usr/bin/hdiutil", ["verify", dmg]);
-    await runCommand("/usr/bin/hdiutil", [
-      "attach",
-      "-readonly",
-      "-nobrowse",
-      "-mountpoint",
-      mount,
-      dmg,
-    ]);
+    await runCommand("/usr/bin/hdiutil", ["verify", dmg], { signal });
+    await runCommand(
+      "/usr/bin/hdiutil",
+      ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg],
+      { signal },
+    );
     mounted = true;
+    if (signal?.aborted) throw signal.reason ?? new Error("DMG verification aborted.");
     await verifyEmbeddedApp(await exactArchiveApp(mount, "DMG"), expectedIdentity, "DMG");
   } catch (error) {
     failure = error;
@@ -189,13 +276,14 @@ export async function verifyDmgContainsStagingApp(dmg, expectedIdentity) {
   if (failure) throw failure;
 }
 
-export async function verifyZipContainsStagingApp(zip, expectedIdentity) {
+export async function verifyZipContainsStagingApp(zip, expectedIdentity, { signal } = {}) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "aiden-verify-zip-"));
   const canonicalTemporary = await realpath(temporary);
   const extracted = path.join(canonicalTemporary, "extracted");
   try {
     await mkdir(extracted);
-    await runCommand("/usr/bin/ditto", ["-x", "-k", zip, extracted]);
+    await runCommand("/usr/bin/ditto", ["-x", "-k", zip, extracted], { signal });
+    if (signal?.aborted) throw signal.reason ?? new Error("ZIP verification aborted.");
     await verifyEmbeddedApp(await exactArchiveApp(extracted, "ZIP"), expectedIdentity, "ZIP");
   } finally {
     await rm(canonicalTemporary, { recursive: true, force: true });
@@ -208,8 +296,10 @@ export async function verifyMacDistributionArchives(
   { verifyDmg = verifyDmgContainsStagingApp, verifyZip = verifyZipContainsStagingApp } = {},
 ) {
   const archives = await discoverMacDistributionArchives(staging);
-  await verifyDmg(archives.dmg, expectedIdentity);
-  await verifyZip(archives.zip, expectedIdentity);
+  await runJoinedParallel([
+    (signal) => verifyDmg(archives.dmg, expectedIdentity, { signal }),
+    (signal) => verifyZip(archives.zip, expectedIdentity, { signal }),
+  ]);
   return archives;
 }
 
@@ -237,16 +327,63 @@ export async function runDistributionTransaction({ prepare, build, verify, promo
 }
 
 /**
- * The npm steps of a release build, in order. Helpers are vendored and
- * verified against their pins (cua-driver, then Lume for Bot computers)
- * before anything is compiled or packaged.
+ * Independent pinned helper/library vendor steps that write to disjoint paths
+ * and run concurrently after preflight succeeds.
  */
-export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
-  "release:preflight",
+export const MAC_DISTRIBUTION_VENDOR_STEPS = Object.freeze([
   "computer-use:vendor",
   "bot-computers:vendor",
   "terminal:vendor",
   "generative-ui:vendor",
+]);
+
+/**
+ * Prebuilt renderer and macOS native helper outputs required when packaging
+ * with `--reuse-build` (`AIDEN_REUSE_DESKTOP_BUILD=1`).
+ */
+export const MAC_DISTRIBUTION_REUSED_BUILD_PATHS = Object.freeze([
+  "build/renderer/main-window.html",
+  "build/renderer/visual-viewer/viewer.js",
+  "build/native/Aiden Foundation Models Helper.app",
+  "build/native/Aiden CUA-S1 Forms Helper.app",
+  "build/native/aiden-worktree-remover",
+  "build/native/aiden-imcp-launcher",
+  "build/native/aiden-worktree-file-io",
+  "build/native/aiden-lease-flock",
+  "build/native/aiden-subagent-run-store",
+  "build/native/aiden-subagent-file-mutator",
+  "build/native/aiden-subagent-shell-runner",
+]);
+
+export async function assertReusedMacBuildPresent(
+  root = repositoryRoot,
+  requiredPaths = MAC_DISTRIBUTION_REUSED_BUILD_PATHS,
+) {
+  const missing = [];
+  await Promise.all(
+    requiredPaths.map(async (relativePath) => {
+      try {
+        await lstat(path.join(root, relativePath));
+      } catch {
+        missing.push(relativePath);
+      }
+    }),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `Cannot reuse prebuilt desktop output; missing required build path(s): ${missing.toSorted().join(", ")}`,
+    );
+  }
+}
+
+/**
+ * The npm steps of a full release build, in order. Helpers are vendored and
+ * verified against their pins (cua-driver, Lume, opencode-pty, Generative UI)
+ * before anything is compiled or packaged.
+ */
+export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
+  "release:preflight",
+  ...MAC_DISTRIBUTION_VENDOR_STEPS,
   "build:native",
   "build",
   "package:model-catalog",
@@ -255,25 +392,39 @@ export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
 export async function buildMacDistribution(
   staging,
   {
-    npm = (script) => runCommand("/usr/bin/env", ["npm", "run", script]),
+    npm = (script, options) => runCommand("/usr/bin/env", ["npm", "run", script], options),
     run = runCommand,
     enableAutoUpdates = false,
+    reuseBuild = false,
+    assertReusedBuild = assertReusedMacBuildPresent,
   } = {},
 ) {
-  for (const script of MAC_DISTRIBUTION_NPM_STEPS) await npm(script);
+  await npm("release:preflight");
+  await runJoinedParallel(
+    MAC_DISTRIBUTION_VENDOR_STEPS.map((script) => (signal) => npm(script, { signal })),
+  );
+  if (reuseBuild) {
+    await assertReusedBuild();
+    await npm("build:electron:production");
+  } else {
+    await npm("build:native");
+    await npm("build");
+  }
+  await npm("package:model-catalog");
   await run(
     path.join(repositoryRoot, "node_modules", ".bin", "electron-builder"),
     distributionElectronBuilderArguments(staging, { enableAutoUpdates }),
   );
 }
 
-export async function runMacDistribution() {
-  const enableAutoUpdates = process.env.AIDEN_ENABLE_AUTO_UPDATES === "1";
+export async function runMacDistribution({ argv = process.argv.slice(2), env = process.env } = {}) {
+  const enableAutoUpdates = env.AIDEN_ENABLE_AUTO_UPDATES === "1";
+  const reuseBuild = argv.includes("--reuse-build") || env.AIDEN_REUSE_DESKTOP_BUILD === "1";
   // Lets the build embed the analytics project key (AIDEN_POSTHOG_PROJECT_KEY).
   process.env.AIDEN_DISTRIBUTION_BUILD = "1";
   return runDistributionTransaction({
     prepare: () => beginMacDistribution(repositoryRoot),
-    build: ({ staging }) => buildMacDistribution(staging, { enableAutoUpdates }),
+    build: ({ staging }) => buildMacDistribution(staging, { enableAutoUpdates, reuseBuild }),
     verify: async ({ staging }) => {
       const appPath = await discoverPackagedApp(staging);
       await verifyMacPackage(appPath);
