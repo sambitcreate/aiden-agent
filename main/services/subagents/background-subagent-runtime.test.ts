@@ -1387,6 +1387,13 @@ test("trackedRun tags foreground vs background execution and shutdown bounds han
   assert.equal(controls.trackedRun(bgAuth.runId)?.execution, "background");
   assert.equal(runtime.hasActiveRunsForChat(bgAuth.chatId), true);
   assert.equal(runtime.hasActiveRunsForChat("other-chat"), false);
+  assert.deepEqual(
+    runtime.listActiveRuns().map((run) => ({
+      runId: run.snapshot.runId,
+      state: run.snapshot.state,
+    })),
+    [{ runId: bgAuth.runId, state: "running" }],
+  );
 
   // Hanging store.put inside coordinator.shutdown() must STILL return false within graceMs.
   hangPut = true;

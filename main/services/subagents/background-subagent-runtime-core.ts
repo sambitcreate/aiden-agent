@@ -979,6 +979,11 @@ export function createBackgroundSubagentRuntimeV2(
       };
     },
 
+    listActiveRuns(): BackgroundSubagentRunV2[] {
+      if (!coordinator) return [];
+      return coordinator.listActiveRuns();
+    },
+
     hasActiveRunsForChat(chatId: string): boolean {
       if (!isSafeSubagentIdentifier(chatId)) return false;
       for (const authority of activeAuthorities.values()) {

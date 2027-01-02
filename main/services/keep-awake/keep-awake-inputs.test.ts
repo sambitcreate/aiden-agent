@@ -3,9 +3,12 @@ import test from "node:test";
 import {
   KEEP_AWAKE_USAGE_LIMIT_WINDOW_MS,
   backgroundJobKeepAwakeInput,
+  backgroundSubagentKeepAwakeInput,
+  createSubagentKeepAwakeTransitionFilter,
   doneWhenKeepAwakeInput,
   dueSoonKeepAwakeInput,
   type KeepAwakeDue,
+  type KeepAwakeSubagent,
   hostRunKeepAwakeInput,
   usageLimitKeepAwakeInput,
   type KeepAwakeUsageLimitWait,
@@ -57,6 +60,118 @@ test("a run waiting on a usage limit far away doesn't hold until the last 10 min
   ];
   assert.deepEqual(runs.read(NOW).reasons, [{ kind: "chat", id: "chat-1" }]);
   assert.deepEqual(limits.read(NOW).reasons, [{ kind: "usage-limit", id: "bot:chat-1" }]);
+});
+
+test("a background subagent holds while queued, starting, or running; needs_attention and terminal states don't", () => {
+  const input = backgroundSubagentKeepAwakeInput(() => [
+    { runId: "sub_queued", state: "queued" },
+    { runId: "sub_starting", state: "starting" },
+    { runId: "sub_running", state: "running" },
+    { runId: "sub_attention", state: "needs_attention" },
+    { runId: "sub_completed", state: "completed" },
+    { runId: "sub_failed", state: "failed" },
+    { runId: "sub_timed_out", state: "timed_out" },
+    { runId: "sub_stopped", state: "stopped" },
+    { runId: "sub_interrupted", state: "interrupted" },
+    { runId: "sub_unknown", state: "unknown" },
+  ]);
+  assert.deepEqual(input.read(NOW).reasons, [
+    { kind: "subagent", id: "sub_queued" },
+    { kind: "subagent", id: "sub_starting" },
+    { kind: "subagent", id: "sub_running" },
+  ]);
+});
+
+test("the subagent transition filter notifies only when a run enters or leaves active execution", () => {
+  const shouldNotify = createSubagentKeepAwakeTransitionFilter();
+
+  // Entering active execution notifies once; subsequent active-state updates are ignored.
+  assert.equal(shouldNotify({ runId: "sub_1", state: "queued" }), true);
+  assert.equal(shouldNotify({ runId: "sub_1", state: "starting" }), false);
+  assert.equal(shouldNotify({ runId: "sub_1", state: "running" }), false);
+  assert.equal(shouldNotify({ runId: "sub_1", state: "running" }), false);
+
+  // Pausing for human approval notifies once; repeated needs_attention does not.
+  assert.equal(shouldNotify({ runId: "sub_1", state: "needs_attention" }), true);
+  assert.equal(shouldNotify({ runId: "sub_1", state: "needs_attention" }), false);
+
+  // Resuming active execution notifies once; completing notifies once.
+  assert.equal(shouldNotify({ runId: "sub_1", state: "running" }), true);
+  assert.equal(shouldNotify({ runId: "sub_1", state: "running" }), false);
+  assert.equal(shouldNotify({ runId: "sub_1", state: "completed" }), true);
+  assert.equal(shouldNotify({ runId: "sub_1", state: "completed" }), false);
+
+  // A run already paused or never active does not trigger a notification on terminalization.
+  assert.equal(shouldNotify({ runId: "sub_2", state: "interrupted" }), false);
+  assert.equal(shouldNotify({ runId: "sub_3", state: "running" }), true);
+  assert.equal(shouldNotify({ runId: "sub_3", state: "needs_attention" }), true);
+  assert.equal(shouldNotify({ runId: "sub_3", state: "stopped" }), false);
+});
+
+test("the controller holds while a background subagent runs and releases after grace when paused or done", () => {
+  let now = NOW;
+  const timers: Array<{ at: number; callback: () => void; live: boolean }> = [];
+  const held: number[] = [];
+  let next = 0;
+  let subagents: KeepAwakeSubagent[] = [];
+  const controller = new KeepAwakeController<number, (typeof timers)[number]>({
+    blocker: {
+      start: () => {
+        held.push(++next);
+        return next;
+      },
+      stop: (handle) => held.splice(held.indexOf(handle), 1),
+    },
+    clock: {
+      now: () => now,
+      setTimeout: (callback, ms) => {
+        const timer = { at: now + ms, callback, live: true };
+        timers.push(timer);
+        return timer;
+      },
+      clearTimeout: (timer) => {
+        timer.live = false;
+      },
+    },
+    idleSeconds: () => 0,
+  });
+  const advanceTo = (at: number) => {
+    for (;;) {
+      const due = timers
+        .filter((timer) => timer.live && timer.at <= at)
+        .sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      now = due.at;
+      due.live = false;
+      due.callback();
+    }
+    now = at;
+  };
+  controller.addInput(backgroundSubagentKeepAwakeInput(() => subagents));
+  assert.equal(held.length, 0);
+
+  subagents = [{ runId: "sub_1", state: "running" }];
+  controller.update();
+  assert.equal(held.length, 1);
+  assert.deepEqual(controller.status().counts, { subagent: 1 });
+
+  // Pausing for human approval lets go after the one-minute grace.
+  subagents = [{ runId: "sub_1", state: "needs_attention" }];
+  controller.update();
+  assert.equal(held.length, 1);
+  assert.deepEqual(controller.status().counts, {});
+  advanceTo(NOW + minutes(1));
+  assert.equal(held.length, 0);
+
+  // Resuming re-acquires; completing lets go after grace.
+  subagents = [{ runId: "sub_1", state: "running" }];
+  controller.update();
+  assert.equal(held.length, 1);
+  subagents = [{ runId: "sub_1", state: "completed" }];
+  controller.update();
+  advanceTo(NOW + minutes(2));
+  assert.equal(held.length, 0);
+  controller.dispose();
 });
 
 test("a build job holds; a server, a finished job and a leftover background process don't", () => {

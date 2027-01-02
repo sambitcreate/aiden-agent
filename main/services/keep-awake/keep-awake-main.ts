@@ -20,6 +20,7 @@ import { hostRunRegistry } from "../host-runs-main.js";
 import { KeepAwakeController } from "./keep-awake-core.js";
 import {
   backgroundJobKeepAwakeInput,
+  backgroundSubagentKeepAwakeInput,
   doneWhenKeepAwakeInput,
   dueSoonKeepAwakeInput,
   goalLookKeepAwakeInput,
@@ -156,6 +157,14 @@ export async function startKeepAwake(): Promise<void> {
   notifyControllerInputsChanged = update;
   const waits = () => peekLoadedSubsystem("usageLimits")?.gate.waits() ?? [];
   created.addInput(hostRunKeepAwakeInput({ runs: () => hostRunRegistry.list(), waits }));
+  created.addInput(
+    backgroundSubagentKeepAwakeInput(
+      () =>
+        peekLoadedSubsystem("backgroundSubagents")
+          ?.backgroundSubagentMain.listActiveRuns()
+          .map((run) => run.snapshot) ?? [],
+    ),
+  );
   created.addInput(usageLimitKeepAwakeInput(waits));
   created.addInput(backgroundJobKeepAwakeInput(() => backgroundJobs.listAll()));
   created.addInput(doneWhenKeepAwakeInput(() => goalChecks.list()));

@@ -29,6 +29,12 @@ export interface KeepAwakeUsageLimitWait {
   nextTryAt: number;
 }
 
+/** The parts of a background subagent run snapshot this input reads. */
+export interface KeepAwakeSubagent {
+  runId: string;
+  state: string;
+}
+
 /** The parts of a `BackgroundJobView` this input reads. */
 export interface KeepAwakeJob {
   id: string;
@@ -100,6 +106,48 @@ export function usageLimitKeepAwakeInput(
       }
       return recheckAt === undefined ? { reasons } : { reasons, recheckAt };
     },
+  };
+}
+
+const ACTIVE_SUBAGENT_STATES: ReadonlySet<string> = new Set(["queued", "starting", "running"]);
+
+function isActiveSubagentState(state: string): boolean {
+  return ACTIVE_SUBAGENT_STATES.has(state);
+}
+
+/**
+ * A background subagent actively executing right now (`queued`, `starting`,
+ * or `running`). A subagent paused for human input or approval
+ * (`needs_attention`) or in a terminal state does not hold the computer awake.
+ */
+export function backgroundSubagentKeepAwakeInput(
+  runs: () => readonly KeepAwakeSubagent[],
+): KeepAwakeInput {
+  return {
+    read() {
+      return {
+        reasons: runs()
+          .filter((run) => isActiveSubagentState(run.state))
+          .map((run) => ({ kind: "subagent" as const, id: run.runId })),
+      };
+    },
+  };
+}
+
+/**
+ * Tracks which background subagent runs are in an actively executing state so
+ * callers notify keep-awake only when a run enters or leaves active execution,
+ * skipping streaming progress updates while already running.
+ */
+export function createSubagentKeepAwakeTransitionFilter(): (run: KeepAwakeSubagent) => boolean {
+  const activeRunIds = new Set<string>();
+  return (run) => {
+    const active = isActiveSubagentState(run.state);
+    const wasActive = activeRunIds.has(run.runId);
+    if (active === wasActive) return false;
+    if (active) activeRunIds.add(run.runId);
+    else activeRunIds.delete(run.runId);
+    return true;
   };
 }
 
