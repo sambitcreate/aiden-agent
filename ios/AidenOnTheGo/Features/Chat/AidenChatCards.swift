@@ -152,6 +152,7 @@ struct AidenApprovalCard: View {
                                 }
                                 .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                                 .accessibilityLabel(AidenApprovalPresentation.allowTitle(for: kind))
+                                .accessibilityValue(pendingDecision == .allow ? String(localized: "Sending") : "")
                             }
                             Button {
                                 submitDeny()
@@ -163,6 +164,7 @@ struct AidenApprovalCard: View {
                             }
                             .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                             .accessibilityLabel(AidenApprovalPresentation.denyTitle(for: kind))
+                            .accessibilityValue(pendingDecision == .deny ? String(localized: "Sending") : "")
                         }
                     } else {
                         HStack(spacing: AidenSpacing.s) {
@@ -176,6 +178,7 @@ struct AidenApprovalCard: View {
                             }
                             .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                             .accessibilityLabel(AidenApprovalPresentation.denyTitle(for: kind))
+                            .accessibilityValue(pendingDecision == .deny ? String(localized: "Sending") : "")
 
                             if canAllow {
                                 Button {
@@ -188,6 +191,7 @@ struct AidenApprovalCard: View {
                                 }
                                 .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                                 .accessibilityLabel(AidenApprovalPresentation.allowTitle(for: kind))
+                                .accessibilityValue(pendingDecision == .allow ? String(localized: "Sending") : "")
                             }
                         }
                     }
@@ -223,11 +227,24 @@ struct AidenApprovalCard: View {
         .background(palette.raised, in: shape)
         .accessibilityElement(children: .contain)
         .onAppear {
-            guard guardArrival && arrivalGuardEnabled else { return }
-            arrivalGuard = arrivalGuard.step(.arrived(requestID: effectiveGuardID, now: Date()))
+            armArrivalGuardIfNeeded()
+        }
+        .onChange(of: effectiveGuardID) { _, _ in
+            armArrivalGuardIfNeeded()
+        }
+        .onChange(of: guardArrival) { _, _ in
+            armArrivalGuardIfNeeded()
         }
         .onDisappear {
             arrivalGuard = arrivalGuard.step(.left)
+        }
+    }
+
+    private func armArrivalGuardIfNeeded() {
+        if guardArrival && arrivalGuardEnabled {
+            arrivalGuard = arrivalGuard.step(.arrived(requestID: effectiveGuardID, now: Date()))
+        } else {
+            arrivalGuard = .open
         }
     }
 }
@@ -491,8 +508,8 @@ enum AidenQuestionCollapse {
         travel: CGFloat,
         reduceMotion: Bool
     ) -> Animation? {
-        if reduceMotion {
-            return AidenMotion.fade.animation(reduceMotion: true)
+        guard !reduceMotion else {
+            return AidenMotion.settle.animation(reduceMotion: true)
         }
         let distance = (target - progress) * travel
         guard abs(distance) > 0.5 else {
@@ -631,11 +648,29 @@ private enum AidenQuestionCollapsePhase: Equatable {
 /// Vertical drag on `AidenQuestionCard`: downward when open (and any nested
 /// scroll view is at its top) to fold into the 44pt bar, upward when folded to
 /// expand.
-private final class AidenQuestionCollapsePanRecognizer: UIPanGestureRecognizer {
+final class AidenQuestionCollapsePanRecognizer: UIPanGestureRecognizer {
     var isCollapsed = false
     var isMidway: () -> Bool = { false }
     private var start: CGPoint?
     private weak var touchedView: UIView?
+
+    static func scrollViewIsAtTop(_ scroll: UIScrollView) -> Bool {
+        guard scroll.contentSize.height > scroll.bounds.height + 1 else { return true }
+        return scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 0.5
+    }
+
+    static func shouldClaim(
+        dx: CGFloat,
+        dy: CGFloat,
+        isCollapsed: Bool,
+        isMidway: Bool,
+        listAtTop: Bool
+    ) -> Bool {
+        let vertical = abs(dy) > abs(dx) * 1.2
+        if isMidway { return vertical }
+        if isCollapsed { return vertical && dy < 0 }
+        return vertical && dy > 0 && listAtTop
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         if start == nil, let touch = touches.first {
@@ -650,10 +685,13 @@ private final class AidenQuestionCollapsePanRecognizer: UIPanGestureRecognizer {
             let dx = point.x - start.x
             let dy = point.y - start.y
             if hypot(dx, dy) > 4 {
-                let vertical = abs(dy) > abs(dx) * 1.2
-                let claims = isMidway() ? vertical
-                    : isCollapsed ? vertical && dy < 0
-                    : vertical && dy > 0 && listUnderTouchIsAtTop
+                let claims = Self.shouldClaim(
+                    dx: dx,
+                    dy: dy,
+                    isCollapsed: isCollapsed,
+                    isMidway: isMidway(),
+                    listAtTop: listUnderTouchIsAtTop
+                )
                 if !claims {
                     state = .failed
                     return
@@ -663,12 +701,10 @@ private final class AidenQuestionCollapsePanRecognizer: UIPanGestureRecognizer {
         super.touchesMoved(touches, with: event)
     }
 
-    private var listUnderTouchIsAtTop: Bool {
+    var listUnderTouchIsAtTop: Bool {
         var candidate = touchedView
         while let current = candidate, current !== view {
-            if let scroll = current as? UIScrollView,
-               scroll.contentSize.height > scroll.bounds.height + 1,
-               scroll.contentOffset.y > -scroll.adjustedContentInset.top + 0.5 {
+            if let scroll = current as? UIScrollView, !Self.scrollViewIsAtTop(scroll) {
                 return false
             }
             candidate = current.superview
@@ -778,8 +814,11 @@ struct AidenQuestionCard: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.aidenRequestArrivalGuardEnabled) private var arrivalGuardEnabled
     @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @FocusState private var customFieldFocused: Bool
 
     /// The workspace chat whose run the card can stop.
     var model: AidenChatViewModel? = nil
@@ -933,6 +972,8 @@ struct AidenQuestionCard: View {
                   !isCollapsed,
                   !isDictating,
                   !AidenComposerAudioCaptureState.shared.isCapturing,
+                  tabPresence.isShowing,
+                  UIApplication.shared.applicationState == .active,
                   pendingDecision == nil,
                   !draft.customOpen.contains(index),
                   draft.selections[index]?.contains(optionLabel) == true else { return }
@@ -988,17 +1029,29 @@ struct AidenQuestionCard: View {
     private func settleCollapse(collapsed: Bool, velocity: CGFloat) {
         cancelAutoAdvance()
         markInspected()
+        if collapsed {
+            customFieldFocused = false
+        }
         let target: CGFloat = collapsed ? 1 : 0
-        let animation = AidenQuestionCollapse.settleAnimation(
-            from: gestureState.presented,
-            to: target,
-            velocity: velocity,
-            travel: gestureState.travel,
-            reduceMotion: reduceMotion
-        )
-        withAnimation(animation) {
-            collapseProgress = target
-            isCollapsed = collapsed
+        if reduceMotion {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                collapseProgress = target
+                isCollapsed = collapsed
+            }
+        } else {
+            let animation = AidenQuestionCollapse.settleAnimation(
+                from: gestureState.presented,
+                to: target,
+                velocity: velocity,
+                travel: gestureState.travel,
+                reduceMotion: false
+            )
+            withAnimation(animation) {
+                collapseProgress = target
+                isCollapsed = collapsed
+            }
         }
         UIAccessibility.post(notification: .layoutChanged, argument: nil)
     }
@@ -1022,9 +1075,6 @@ struct AidenQuestionCard: View {
                 .modifier(AidenQuestionCollapseFade(progress: collapseProgress, isBar: false, gesture: gestureState))
                 .allowsHitTesting(!isCollapsed)
                 .accessibilityHidden(isCollapsed)
-                .accessibilityAction(named: String(localized: "Collapse")) {
-                    settleCollapse(collapsed: true, velocity: 0)
-                }
 
             collapsedBar
                 .modifier(AidenQuestionCollapseFade(progress: collapseProgress, isBar: true))
@@ -1040,6 +1090,9 @@ struct AidenQuestionCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "Aiden needs your input"))
         .accessibilityIdentifier("aiden.question-card")
+        .accessibilityAction(named: isCollapsed ? String(localized: "Expand") : String(localized: "Collapse")) {
+            settleCollapse(collapsed: !isCollapsed, velocity: 0)
+        }
         .accessibilityAction(.escape) {
             if !isCollapsed {
                 settleCollapse(collapsed: true, velocity: 0)
@@ -1052,15 +1105,29 @@ struct AidenQuestionCard: View {
         .onChange(of: prompt.id) { _, newID in
             cancelAutoAdvance()
             collapseDrag = nil
-            isCollapsed = false
-            collapseProgress = 0
-            draft = AidenQuestionComposerDraft(questions: prompt.questions)
+            customFieldFocused = false
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                isCollapsed = false
+                collapseProgress = 0
+                draft = AidenQuestionComposerDraft(questions: prompt.questions)
+            }
             arrivalGuard = guardArrival && arrivalGuardEnabled
                 ? .guarding(requestID: newID, until: Date().addingTimeInterval(AidenRequestArrivalGuard.window))
                 : .open
         }
         .onChange(of: isDictating) { _, dictating in
             if dictating { cancelAutoAdvance() }
+        }
+        .onChange(of: pendingDecision) { _, decision in
+            if decision != nil { cancelAutoAdvance() }
+        }
+        .onChange(of: tabPresence.isShowing) { _, showing in
+            if !showing { cancelAutoAdvance() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { cancelAutoAdvance() }
         }
         .onDisappear {
             cancelAutoAdvance()
@@ -1240,6 +1307,9 @@ struct AidenQuestionCard: View {
                         .foregroundStyle(palette.foreground)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
+                        .accessibilityAction(named: String(localized: "Collapse")) {
+                            settleCollapse(collapsed: true, velocity: 0)
+                        }
 
                     HStack(spacing: AidenSpacing.xs) {
                         Text(question.header)
@@ -1329,6 +1399,7 @@ struct AidenQuestionCard: View {
                     text: binding(for: index),
                     axis: .vertical
                 )
+                    .focused($customFieldFocused)
                     .aidenType(.control)
                     .lineLimit(1...4)
                     .padding(.horizontal, AidenSpacing.m)
@@ -1379,6 +1450,7 @@ struct AidenQuestionCard: View {
                 }
                 .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                 .accessibilityLabel(String(localized: "Skip"))
+                .accessibilityValue(pendingDecision == .skip ? String(localized: "Sending") : "")
                 .accessibilityHint(String(localized: "Dismisses the prompt without answers"))
 
                 Button {
@@ -1396,6 +1468,7 @@ struct AidenQuestionCard: View {
                 .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                 .disabled(isLast && answers.isEmpty)
                 .accessibilityLabel(primaryTitle)
+                .accessibilityValue(isLast && pendingDecision == .submit ? String(localized: "Sending") : "")
                 .accessibilityHint(!isLast
                     ? String(localized: "Moves to the next question and keeps your answers")
                     : answers.isEmpty

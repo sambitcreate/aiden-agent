@@ -480,6 +480,21 @@ final class AidenToolStepGroupingTests: XCTestCase {
         XCTAssertEqual(projected[5].kind, .step(steps[7]))
         XCTAssertTrue(AidenToolStepDisplayRow.isShellCommand(steps[5]))
         XCTAssertFalse(AidenToolStepDisplayRow.isShellCommand(steps[0]))
+
+        // Duplicate basenames disambiguate via parent directory, and read_file prefers target over non-path detail.
+        let dupA = AidenAgentStep(
+            id: "dup-a", order: 0, kind: .tool, toolCallId: "ca", toolName: "read_file", label: "read_file",
+            status: .completed, startedAt: 1, updatedAt: 2, finishedAt: 2, contentOffset: 0,
+            durationMs: 5, target: "dirA/index.ts", detail: "lines 1-40", lineChanges: nil
+        )
+        let dupB = AidenAgentStep(
+            id: "dup-b", order: 1, kind: .tool, toolCallId: "cb", toolName: "read_file", label: "read_file",
+            status: .completed, startedAt: 1, updatedAt: 2, finishedAt: 2, contentOffset: 0,
+            durationMs: 5, target: "dirB/index.ts", detail: "lines 1-20", lineChanges: nil
+        )
+        let dupSummary = AidenToolStepDisplayRow.mergedReadsSummary(for: [dupA, dupB])
+        XCTAssertEqual(dupSummary.display, "Read dirA/index.ts, dirB/index.ts")
+        XCTAssertEqual(dupSummary.accessibility, "Read dirA/index.ts, dirB/index.ts")
     }
 
     func testReadFileTargetResolvesSafeWorkspaceLinkAndOpensViaCallback() throws {

@@ -47,6 +47,82 @@ struct AidenLiveWorkingAnchorPresentation: Equatable, Sendable {
     }
 }
 
+/// Tracks which approval in `AidenLiveResponseView` was already present on open,
+/// which approval the person attempted to answer (preserved across the transient
+/// `pendingApproval = nil` window while `respondToApproval` is in flight so a
+/// restored failed approval still shows its inline error), and which specific
+/// button/decision is currently sending.
+struct AidenLiveApprovalFeedbackState: Equatable, Sendable {
+    private(set) var hasCapturedInitial = false
+    private(set) var initialApprovalID: String?
+    private(set) var liveArrivedIDs: Set<String> = []
+    private(set) var attemptedApprovalID: String?
+    var pendingTypedButton: AidenApprovalCardButton?
+    var pendingLegacyDecision: AidenApprovalDecision?
+
+    mutating func onAppear(currentApprovalID: String?, isStreaming: Bool) {
+        guard !hasCapturedInitial else { return }
+        hasCapturedInitial = true
+        initialApprovalID = currentApprovalID
+        _ = isStreaming
+    }
+
+    mutating func approvalIDChanged(to newID: String?, isStreaming: Bool) {
+        guard let newID else {
+            // Transient `nil` while `respondToApproval` is in flight keeps
+            // `attemptedApprovalID` so restoring the same approval on failure
+            // still surfaces `inlineError`.
+            return
+        }
+        if !hasCapturedInitial {
+            hasCapturedInitial = true
+            initialApprovalID = newID
+        } else if !isStreaming && initialApprovalID == nil && !liveArrivedIDs.contains(newID) {
+            // Snapshot loaded a pre-existing approval before streaming began.
+            initialApprovalID = newID
+        } else if newID != initialApprovalID {
+            liveArrivedIDs.insert(newID)
+        }
+        if attemptedApprovalID != newID {
+            attemptedApprovalID = nil
+            pendingTypedButton = nil
+            pendingLegacyDecision = nil
+        }
+    }
+
+    mutating func recordTypedAttempt(approvalID: String, button: AidenApprovalCardButton) {
+        attemptedApprovalID = approvalID
+        pendingTypedButton = button
+        pendingLegacyDecision = nil
+    }
+
+    mutating func recordLegacyAttempt(approvalID: String, decision: AidenApprovalDecision) {
+        attemptedApprovalID = approvalID
+        pendingLegacyDecision = decision
+        pendingTypedButton = nil
+    }
+
+    mutating func respondingChanged(isResponding: Bool) {
+        guard !isResponding else { return }
+        pendingTypedButton = nil
+        pendingLegacyDecision = nil
+    }
+
+    mutating func streamingEnded() {
+        attemptedApprovalID = nil
+        pendingTypedButton = nil
+        pendingLegacyDecision = nil
+    }
+
+    func shouldGuardArrival(for approvalID: String) -> Bool {
+        liveArrivedIDs.contains(approvalID)
+    }
+
+    func inlineError(for approvalID: String, presentedError: String?) -> String? {
+        attemptedApprovalID == approvalID ? presentedError : nil
+    }
+}
+
 /// Calm bottom working anchor matching `AidenMessageFooter.minimumHeight` so
 /// settling never jumps. Pairs a baseline-aligned `AidenActivityMark`, the
 /// current phase, and a visibility-gated tabular elapsed counter.
@@ -54,7 +130,8 @@ struct AidenLiveWorkingAnchor: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenTabPresence) private var tabPresence
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isOnScreen = true
+    @State private var isMounted = true
+    @State private var isScrollVisible = true
 
     @ScaledMetric(relativeTo: .subheadline) private var markSize: CGFloat = 16
     @ScaledMetric(relativeTo: .subheadline) private var capHeight: CGFloat = 10
@@ -63,7 +140,12 @@ struct AidenLiveWorkingAnchor: View {
     let start: Date?
 
     private var shouldTickElapsed: Bool {
-        start != nil && presentation.isMarkActive && tabPresence.isShowing && scenePhase == .active && isOnScreen
+        start != nil
+            && presentation.isMarkActive
+            && tabPresence.isShowing
+            && scenePhase == .active
+            && isMounted
+            && isScrollVisible
     }
 
     var body: some View {
@@ -97,10 +179,10 @@ struct AidenLiveWorkingAnchor: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("aiden.live.workingFor")
         .onScrollVisibilityChange(threshold: 0.01) { visible in
-            if isOnScreen != visible { isOnScreen = visible }
+            if isScrollVisible != visible { isScrollVisible = visible }
         }
-        .onAppear { isOnScreen = true }
-        .onDisappear { isOnScreen = false }
+        .onAppear { isMounted = true }
+        .onDisappear { isMounted = false }
     }
 
     @ViewBuilder
@@ -131,13 +213,7 @@ struct AidenLiveResponseView: View {
     /// `false` and ORs with `model.isStopping`.
     var isStopping: Bool = false
 
-    /// Tracks the approval already present when this view first appeared so
-    /// only newly arrived live approvals trigger `AidenRequestArrivalGuard`.
-    @State private var initialApprovalID: String?
-    @State private var hasCapturedInitialApproval = false
-    @State private var attemptedApprovalID: String?
-    @State private var pendingTypedButton: AidenApprovalCardButton?
-    @State private var pendingLegacyDecision: AidenApprovalDecision?
+    @State private var approvalFeedback = AidenLiveApprovalFeedbackState()
 
     private var effectiveIsStopping: Bool {
         isStopping || model.isStopping
@@ -208,7 +284,7 @@ struct AidenLiveResponseView: View {
     }
 
     private func shouldGuardApproval(_ approvalID: String) -> Bool {
-        hasCapturedInitialApproval && approvalID != initialApprovalID
+        approvalFeedback.shouldGuardArrival(for: approvalID)
     }
 
     var body: some View {
@@ -246,21 +322,16 @@ struct AidenLiveResponseView: View {
         // A short fade the bottom scroll anchor follows, so settling never jumps.
         .aidenAnimation(.fade, value: model.isStreaming)
         .onAppear {
-            if !hasCapturedInitialApproval {
-                initialApprovalID = model.pendingApproval?.id
-                hasCapturedInitialApproval = true
-            }
+            approvalFeedback.onAppear(currentApprovalID: model.pendingApproval?.id, isStreaming: model.isStreaming)
         }
         .onChange(of: model.isRespondingToApproval) { _, responding in
-            if !responding {
-                pendingTypedButton = nil
-                pendingLegacyDecision = nil
-            }
+            approvalFeedback.respondingChanged(isResponding: responding)
         }
-        .onChange(of: model.pendingApproval?.id) { _, _ in
-            attemptedApprovalID = nil
-            pendingTypedButton = nil
-            pendingLegacyDecision = nil
+        .onChange(of: model.pendingApproval?.id) { _, newID in
+            approvalFeedback.approvalIDChanged(to: newID, isStreaming: model.isStreaming)
+        }
+        .onChange(of: model.isStreaming) { _, streaming in
+            if !streaming { approvalFeedback.streamingEnded() }
         }
     }
 
@@ -401,11 +472,10 @@ struct AidenLiveResponseView: View {
                         answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || effectiveIsStopping),
                         guardArrival: shouldGuardApproval(approval.id),
                         guardRequestID: approval.id,
-                        inlineError: attemptedApprovalID == approval.id ? model.presentedError : nil,
-                        pendingDecision: model.isRespondingToApproval ? pendingTypedButton : nil,
+                        inlineError: approvalFeedback.inlineError(for: approval.id, presentedError: model.presentedError),
+                        pendingDecision: model.isRespondingToApproval ? approvalFeedback.pendingTypedButton : nil,
                         onAnswer: { button in
-                            attemptedApprovalID = approval.id
-                            pendingTypedButton = button
+                            approvalFeedback.recordTypedAttempt(approvalID: approval.id, button: button)
                             Task { await model.respondToApproval(button: button, approvalID: approval.id) }
                         }
                     )
@@ -428,16 +498,14 @@ struct AidenLiveResponseView: View {
                         answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || effectiveIsStopping),
                         guardArrival: shouldGuardApproval(approval.id),
                         guardRequestID: approval.id,
-                        inlineError: attemptedApprovalID == approval.id ? model.presentedError : nil,
-                        pendingDecision: model.isRespondingToApproval ? pendingLegacyDecision : nil,
+                        inlineError: approvalFeedback.inlineError(for: approval.id, presentedError: model.presentedError),
+                        pendingDecision: model.isRespondingToApproval ? approvalFeedback.pendingLegacyDecision : nil,
                         onDeny: {
-                            attemptedApprovalID = approval.id
-                            pendingLegacyDecision = .deny
+                            approvalFeedback.recordLegacyAttempt(approvalID: approval.id, decision: .deny)
                             Task { await model.respondToApproval(.deny, approvalID: approval.id) }
                         },
                         onAllow: { scope in
-                            attemptedApprovalID = approval.id
-                            pendingLegacyDecision = .allow
+                            approvalFeedback.recordLegacyAttempt(approvalID: approval.id, decision: .allow)
                             Task { await model.respondToApproval(.allow, approvalID: approval.id, scope: scope) }
                         }
                     )

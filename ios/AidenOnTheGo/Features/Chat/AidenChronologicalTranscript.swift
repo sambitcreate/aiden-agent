@@ -211,7 +211,10 @@ struct AidenToolStepGroupView: View, Equatable {
     var onOpenFile: ((URL) -> Void)? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.group == rhs.group && lhs.active == rhs.active && lhs.stoppedStepIDs == rhs.stoppedStepIDs
+        lhs.group == rhs.group
+            && lhs.active == rhs.active
+            && lhs.stoppedStepIDs == rhs.stoppedStepIDs
+            && (lhs.onOpenFile != nil) == (rhs.onOpenFile != nil)
     }
 
     private var expansion: AidenToolStepGroupExpansion { sharedExpansion ?? ownExpansion }

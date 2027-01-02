@@ -181,26 +181,32 @@ enum AidenSubagentTree {
         }
 
         let visualDepths = ordered.map { min($0.depth, AidenSubagentTreeRow.maxVisualDepth) }
+        var activeColumns = Array(repeating: false, count: AidenSubagentTreeRow.maxVisualDepth)
+        var ancestorContinuesPerRow = Array(repeating: [Bool](), count: ordered.count)
+        var hasFollowingSiblingPerRow = Array(repeating: false, count: ordered.count)
+        for index in ordered.indices.reversed() {
+            let visualDepth = visualDepths[index]
+            if visualDepth > 1 {
+                ancestorContinuesPerRow[index] = Array(activeColumns[0..<(visualDepth - 1)])
+            }
+            if visualDepth > 0 {
+                hasFollowingSiblingPerRow[index] = activeColumns[visualDepth - 1]
+                activeColumns[visualDepth - 1] = true
+            }
+            for deeper in visualDepth..<AidenSubagentTreeRow.maxVisualDepth {
+                activeColumns[deeper] = false
+            }
+        }
         return ordered.indices.map { index in
             let entry = ordered[index]
             let visualDepth = visualDepths[index]
             let hasVisibleChildren = index + 1 < visualDepths.count && visualDepths[index + 1] == visualDepth + 1
-            func continuesBelow(column: Int) -> Bool {
-                var next = index + 1
-                while next < visualDepths.count, visualDepths[next] > column {
-                    if visualDepths[next] == column + 1 { return true }
-                    next += 1
-                }
-                return false
-            }
-            let ancestorContinues = visualDepth > 1 ? (0..<(visualDepth - 1)).map(continuesBelow) : []
-            let hasFollowingSibling = visualDepth > 0 && continuesBelow(column: visualDepth - 1)
             return AidenSubagentTreeRow(
                 agent: entry.agent,
                 depth: entry.depth,
                 parentLabel: entry.parentLabel,
-                ancestorContinues: ancestorContinues,
-                hasFollowingSibling: hasFollowingSibling,
+                ancestorContinues: ancestorContinuesPerRow[index],
+                hasFollowingSibling: hasFollowingSiblingPerRow[index],
                 hasVisibleChildren: hasVisibleChildren
             )
         }
@@ -744,6 +750,12 @@ struct AidenChatProgressSheet: View {
                                             }
                                             .buttonStyle(AidenCapsuleButtonStyle(kind: .softDanger))
                                             .disabled(!model.canInterrupt(agent) || isStopping)
+                                            .padding(
+                                                .leading,
+                                                dynamicTypeSize.isAccessibilitySize
+                                                    ? CGFloat(row.visualDepth) * AidenSubagentTreeGuides.indentStep
+                                                    : 0
+                                            )
                                             .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? AidenSpacing.xs : 0)
                                             .accessibilityLabel(isStopping
                                                 ? Text("Stopping \(agent.label)")
@@ -849,6 +861,7 @@ private struct AidenSubagentTreeGuides: View {
     static let lineWidth: CGFloat = 1
     static let cornerRadius: CGFloat = 5.5
     static let armLength: CGFloat = 9.5
+    static let topElbowOffset: CGFloat = 18
     static let stemTopOffset: CGFloat = 14
 
     let row: AidenSubagentTreeRow
@@ -869,7 +882,7 @@ private struct AidenSubagentTreeGuides: View {
             let trunkX: (Int) -> CGFloat = { column in
                 snap(Self.iconWidth / 2 + CGFloat(column) * Self.indentStep)
             }
-            let midY = snap(size.height / 2)
+            let elbowY = snap(min(Self.topElbowOffset, size.height / 2))
             let bleed = strokeWidth
             var path = Path()
 
@@ -883,26 +896,26 @@ private struct AidenSubagentTreeGuides: View {
             if depth > 0 {
                 let x = trunkX(depth - 1)
                 let armEnd = x + Self.armLength
-                let radius = min(Self.cornerRadius, Self.armLength, max(0, midY))
+                let radius = min(Self.cornerRadius, Self.armLength, max(0, elbowY))
                 if row.hasFollowingSibling {
                     path.move(to: CGPoint(x: x, y: -bleed))
                     path.addLine(to: CGPoint(x: x, y: size.height + bleed))
-                    path.move(to: CGPoint(x: x, y: midY - radius))
+                    path.move(to: CGPoint(x: x, y: elbowY - radius))
                 } else {
                     path.move(to: CGPoint(x: x, y: -bleed))
-                    path.addLine(to: CGPoint(x: x, y: midY - radius))
+                    path.addLine(to: CGPoint(x: x, y: elbowY - radius))
                 }
                 path.addArc(
-                    tangent1End: CGPoint(x: x, y: midY),
-                    tangent2End: CGPoint(x: armEnd, y: midY),
+                    tangent1End: CGPoint(x: x, y: elbowY),
+                    tangent2End: CGPoint(x: armEnd, y: elbowY),
                     radius: radius
                 )
-                path.addLine(to: CGPoint(x: armEnd, y: midY))
+                path.addLine(to: CGPoint(x: armEnd, y: elbowY))
             }
 
             if row.hasVisibleChildren {
                 let x = trunkX(depth)
-                let stemTop = midY + Self.stemTopOffset
+                let stemTop = elbowY + Self.stemTopOffset
                 if stemTop < size.height {
                     path.move(to: CGPoint(x: x, y: stemTop))
                     path.addLine(to: CGPoint(x: x, y: size.height + bleed))

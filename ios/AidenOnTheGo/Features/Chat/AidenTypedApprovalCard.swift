@@ -18,9 +18,15 @@ enum AidenRequestArrivalGuard: Equatable, Sendable {
 
     static var isDisabledByProcess: Bool {
         let process = ProcessInfo.processInfo
-        if process.environment["XCTestConfigurationFilePath"] != nil { return true }
+        if process.environment["XCTestConfigurationFilePath"] != nil
+            || process.environment["XCTestSessionIdentifier"] != nil {
+            return true
+        }
         #if DEBUG
-        if process.arguments.contains("-AidenDemoScenario") { return true }
+        if process.arguments.contains("-AidenDemoScenario")
+            || process.arguments.contains("-AidenDisableArrivalGuard") {
+            return true
+        }
         #endif
         return false
     }
@@ -261,11 +267,24 @@ struct AidenTypedApprovalCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiden.approval-card")
         .onAppear {
-            guard guardArrival && arrivalGuardEnabled else { return }
-            arrivalGuard = arrivalGuard.step(.arrived(requestID: effectiveGuardID, now: Date()))
+            armArrivalGuardIfNeeded()
+        }
+        .onChange(of: effectiveGuardID) { _, _ in
+            armArrivalGuardIfNeeded()
+        }
+        .onChange(of: guardArrival) { _, _ in
+            armArrivalGuardIfNeeded()
         }
         .onDisappear {
             arrivalGuard = arrivalGuard.step(.left)
+        }
+    }
+
+    private func armArrivalGuardIfNeeded() {
+        if guardArrival && arrivalGuardEnabled {
+            arrivalGuard = arrivalGuard.step(.arrived(requestID: effectiveGuardID, now: Date()))
+        } else {
+            arrivalGuard = .open
         }
     }
 
@@ -377,6 +396,7 @@ struct AidenTypedApprovalCard: View {
                         }
                         .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                         .accessibilityLabel(primary.label)
+                        .accessibilityValue(pendingDecision == primary ? String(localized: "Sending") : "")
                     }
                     Button {
                         submit(card.denyButton)
@@ -385,6 +405,7 @@ struct AidenTypedApprovalCard: View {
                     }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                     .accessibilityLabel(card.denyButton.label)
+                    .accessibilityValue(pendingDecision == card.denyButton ? String(localized: "Sending") : "")
                 }
             } else {
                 HStack(spacing: AidenSpacing.s) {
@@ -395,6 +416,7 @@ struct AidenTypedApprovalCard: View {
                     }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                     .accessibilityLabel(card.denyButton.label)
+                    .accessibilityValue(pendingDecision == card.denyButton ? String(localized: "Sending") : "")
 
                     if let primary {
                         Button {
@@ -404,6 +426,7 @@ struct AidenTypedApprovalCard: View {
                         }
                         .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                         .accessibilityLabel(primary.label)
+                        .accessibilityValue(pendingDecision == primary ? String(localized: "Sending") : "")
                     }
                 }
             }

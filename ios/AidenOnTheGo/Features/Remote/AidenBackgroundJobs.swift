@@ -339,7 +339,8 @@ struct AidenBackgroundJobsSheet: View {
 private struct AidenBackgroundJobStatusText: View {
     @Environment(\.aidenTabPresence) private var tabPresence
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isOnScreen = true
+    @State private var isMounted = true
+    @State private var isScrollVisible = true
 
     let job: AidenBackgroundJob
     let color: Color
@@ -349,7 +350,7 @@ private struct AidenBackgroundJobStatusText: View {
             state: job.state,
             tabIsShowing: tabPresence.isShowing,
             scenePhase: scenePhase,
-            isOnScreen: isOnScreen
+            isOnScreen: isMounted && isScrollVisible
         )
     }
 
@@ -364,10 +365,10 @@ private struct AidenBackgroundJobStatusText: View {
             }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
-            if isOnScreen != visible { isOnScreen = visible }
+            if isScrollVisible != visible { isScrollVisible = visible }
         }
-        .onAppear { isOnScreen = true }
-        .onDisappear { isOnScreen = false }
+        .onAppear { isMounted = true }
+        .onDisappear { isMounted = false }
     }
 
     private func statusText(now: Date) -> some View {

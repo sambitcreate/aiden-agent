@@ -30,9 +30,19 @@ enum AidenActivityStepFileLink {
         return workspaceURL(for: target)
     }
 
+    static func rawPath(for step: AidenAgentStep) -> String? {
+        let primary = step.toolName == "read_file" ? step.target : step.detail
+        let fallback = step.toolName == "read_file" ? step.detail : step.target
+        for candidate in [primary, fallback] {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
     static func displayName(for step: AidenAgentStep) -> String? {
-        guard let raw = (step.detail ?? step.target)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { return nil }
+        guard let raw = rawPath(for: step) else { return nil }
         let component = raw.split(separator: "/").last.map(String.init) ?? raw
         return component.isEmpty ? raw : component
     }
@@ -85,15 +95,48 @@ struct AidenToolStepDisplayRow: Identifiable, Equatable {
         }
     }
 
-    static func mergedReadsSummary(for steps: [AidenAgentStep], visibleLimit: Int = 2) -> (display: String, accessibility: String) {
-        var names: [String] = []
-        var seen = Set<String>()
+    /// Returns unique entries in order with parent-folder disambiguation
+    /// whenever two distinct paths share the same basename (e.g. `dirA/index.ts`
+    /// and `dirB/index.ts`).
+    static func disambiguatedReads(for steps: [AidenAgentStep]) -> [(step: AidenAgentStep, name: String)] {
+        var unique: [(step: AidenAgentStep, parts: [String], raw: String)] = []
+        var seenRaw = Set<String>()
         for step in steps {
-            guard let name = AidenActivityStepFileLink.displayName(for: step) else { continue }
-            if seen.insert(name).inserted {
-                names.append(name)
-            }
+            guard let raw = AidenActivityStepFileLink.rawPath(for: step) else { continue }
+            let normalized = raw.hasPrefix("./") ? String(raw.dropFirst(2)) : raw
+            guard seenRaw.insert(normalized).inserted else { continue }
+            let parts = normalized.split(separator: "/").map(String.init)
+            unique.append((step, parts.isEmpty ? [normalized] : parts, normalized))
         }
+        guard !unique.isEmpty else { return [] }
+
+        var depths = Array(repeating: 1, count: unique.count)
+        while true {
+            var buckets: [String: [Int]] = [:]
+            for index in unique.indices {
+                let parts = unique[index].parts
+                let label = parts.suffix(depths[index]).joined(separator: "/")
+                buckets[label, default: []].append(index)
+            }
+            var expanded = false
+            for indices in buckets.values where indices.count > 1 {
+                for index in indices where depths[index] < unique[index].parts.count {
+                    depths[index] += 1
+                    expanded = true
+                }
+            }
+            if !expanded { break }
+        }
+
+        return unique.indices.map { index in
+            let entry = unique[index]
+            let label = entry.parts.suffix(depths[index]).joined(separator: "/")
+            return (entry.step, label.isEmpty ? entry.raw : label)
+        }
+    }
+
+    static func mergedReadsSummary(for steps: [AidenAgentStep], visibleLimit: Int = 2) -> (display: String, accessibility: String) {
+        let names = disambiguatedReads(for: steps).map(\.name)
         guard !names.isEmpty else {
             let fallback = steps.count == 1 ? "Read 1 file" : "Read \(steps.count) files"
             return (fallback, fallback)
@@ -323,11 +366,10 @@ struct AidenActivityMergedReadsLine: View {
         guard onOpenFile != nil || opensWorkspaceFileLinks else { return [] }
         var result: [(name: String, url: URL)] = []
         var seen = Set<URL>()
-        for step in steps {
-            guard let url = AidenActivityStepFileLink.url(for: step),
+        for entry in AidenToolStepDisplayRow.disambiguatedReads(for: steps) {
+            guard let url = AidenActivityStepFileLink.url(for: entry.step),
                   seen.insert(url).inserted else { continue }
-            let name = AidenActivityStepFileLink.displayName(for: step) ?? url.lastPathComponent
-            result.append((name, url))
+            result.append((entry.name, url))
         }
         return result
     }
@@ -525,7 +567,8 @@ private struct AidenActivityShimmerModifier: ViewModifier {
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
     @Environment(\.aidenTabPresence) private var tabPresence
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isOnScreen = true
+    @State private var isMounted = true
+    @State private var isScrollVisible = true
     let active: Bool
 
     @ViewBuilder
@@ -535,7 +578,8 @@ private struct AidenActivityShimmerModifier: ViewModifier {
             && !lowPowerMode
             && tabPresence.isShowing
             && scenePhase == .active
-            && isOnScreen
+            && isMounted
+            && isScrollVisible
         Group {
             if shouldAnimate {
                 content.overlay {
@@ -560,10 +604,10 @@ private struct AidenActivityShimmerModifier: ViewModifier {
             }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
-            if isOnScreen != visible { isOnScreen = visible }
+            if isScrollVisible != visible { isScrollVisible = visible }
         }
-        .onAppear { isOnScreen = true }
-        .onDisappear { isOnScreen = false }
+        .onAppear { isMounted = true }
+        .onDisappear { isMounted = false }
     }
 }
 

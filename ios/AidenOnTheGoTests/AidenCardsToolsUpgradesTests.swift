@@ -254,29 +254,31 @@ final class AidenCardsToolsUpgradesTests: XCTestCase {
             "Single-select option did not auto-advance to the next unanswered question"
         )
 
-        // Collapse via VoiceOver action, verify Stop remains reachable, then expand and submit.
+        // Collapse via VoiceOver action (unwrapped — must be exposed, never silently skipped),
+        // verify Stop remains reachable in the collapsed bar, then expand and submit.
         let question2 = try XCTUnwrap(element("Pick target", in: window))
-        let collapseAction = question2.accessibilityCustomActions?.first { $0.name == "Collapse" }
-            ?? accessibleElements(in: window).compactMap(\.accessibilityCustomActions).flatMap { $0 }.first { $0.name == "Collapse" }
-        if let collapseAction {
-            XCTAssertTrue(collapseAction.actionHandler?(collapseAction) ?? false)
-            XCTAssertTrue(runMainLoop(until: {
-                self.accessibleElements(in: window).contains {
-                    ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier == "aiden.question-card.expand"
-                        || ($0.accessibilityLabel?.contains("1 question waiting") == true)
-                }
-            }, timeout: 3))
-            XCTAssertNotNil(element("Stop", in: window), "Stop must stay reachable in the collapsed bar")
-            _ = try XCTUnwrap(element("Stop", in: window)).accessibilityActivate()
-            XCTAssertTrue(runMainLoop(until: { stops == 1 }))
-
-            let expand = try XCTUnwrap(accessibleElements(in: window).first {
+        let collapseAction = try XCTUnwrap(
+            question2.accessibilityCustomActions?.first { $0.name == "Collapse" }
+                ?? accessibleElements(in: window).compactMap(\.accessibilityCustomActions).flatMap { $0 }.first { $0.name == "Collapse" },
+            "VoiceOver Collapse custom action must be exposed on the open question card"
+        )
+        XCTAssertTrue(collapseAction.actionHandler?(collapseAction) ?? false)
+        XCTAssertTrue(runMainLoop(until: {
+            self.accessibleElements(in: window).contains {
                 ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier == "aiden.question-card.expand"
                     || ($0.accessibilityLabel?.contains("1 question waiting") == true)
-            })
-            XCTAssertTrue(expand.accessibilityActivate())
-            XCTAssertTrue(runMainLoop(until: { self.element("Pick target", in: window) != nil }, timeout: 3))
-        }
+            }
+        }, timeout: 3))
+        XCTAssertNotNil(element("Stop", in: window), "Stop must stay reachable in the collapsed bar")
+        _ = try XCTUnwrap(element("Stop", in: window)).accessibilityActivate()
+        XCTAssertTrue(runMainLoop(until: { stops == 1 }))
+
+        let expand = try XCTUnwrap(accessibleElements(in: window).first {
+            ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier == "aiden.question-card.expand"
+                || ($0.accessibilityLabel?.contains("1 question waiting") == true)
+        })
+        XCTAssertTrue(expand.accessibilityActivate())
+        XCTAssertTrue(runMainLoop(until: { self.element("Pick target", in: window) != nil }, timeout: 3))
 
         // Submit from question 2 still carries the preserved Q1 selection.
         let send = try XCTUnwrap(waitForElement("Send answer", in: window))
@@ -284,6 +286,105 @@ final class AidenCardsToolsUpgradesTests: XCTestCase {
         XCTAssertTrue(runMainLoop(until: { submitted != nil }))
         XCTAssertEqual(submitted?.cancelled, false)
         XCTAssertEqual(submitted?.answers, [.option(questionIndex: 0, answer: "SwiftUI")])
+    }
+
+    func testQuestionCollapseSettleDisablesGeometryAnimationUnderReduceMotionAndYieldsWhenScrolled() {
+        // Reduce Motion must return nil so layout height snaps instead of sliding.
+        XCTAssertNil(AidenQuestionCollapse.settleAnimation(
+            from: 0.2, to: 1, velocity: 400, travel: 260, reduceMotion: true
+        ))
+        XCTAssertNotNil(AidenQuestionCollapse.settleAnimation(
+            from: 0.2, to: 1, velocity: 400, travel: 260, reduceMotion: false
+        ))
+
+        // Nested UIScrollView scrolled mid-options must prevent downward collapse claiming.
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        scroll.contentSize = CGSize(width: 320, height: 600)
+        scroll.contentOffset = .zero
+        XCTAssertTrue(AidenQuestionCollapsePanRecognizer.scrollViewIsAtTop(scroll))
+        XCTAssertTrue(AidenQuestionCollapsePanRecognizer.shouldClaim(
+            dx: 2, dy: 20, isCollapsed: false, isMidway: false, listAtTop: true
+        ))
+
+        scroll.contentOffset = CGPoint(x: 0, y: 40)
+        XCTAssertFalse(AidenQuestionCollapsePanRecognizer.scrollViewIsAtTop(scroll))
+        XCTAssertFalse(AidenQuestionCollapsePanRecognizer.shouldClaim(
+            dx: 2, dy: 20, isCollapsed: false, isMidway: false, listAtTop: false
+        ))
+        // Collapsed bar claims upward drag only; horizontal drags fail.
+        XCTAssertTrue(AidenQuestionCollapsePanRecognizer.shouldClaim(
+            dx: 1, dy: -16, isCollapsed: true, isMidway: false, listAtTop: false
+        ))
+        XCTAssertFalse(AidenQuestionCollapsePanRecognizer.shouldClaim(
+            dx: 20, dy: 4, isCollapsed: false, isMidway: false, listAtTop: true
+        ))
+    }
+
+    func testQuestionCardCancelsAutoAdvanceWhenCustomInputOpens() throws {
+        let prompt = AidenPendingQuestion(
+            id: "cancel-auto-advance",
+            questions: [
+                AidenRemoteQuestion(
+                    question: "Pick one",
+                    header: "One",
+                    multiSelect: false,
+                    options: [AidenRemoteQuestionOption(label: "Alpha", description: "")]
+                ),
+                AidenRemoteQuestion(
+                    question: "Second question",
+                    header: "Two",
+                    multiSelect: false,
+                    options: [AidenRemoteQuestionOption(label: "Beta", description: "")]
+                ),
+            ],
+            expiresAt: .distantFuture,
+            canRespond: true
+        )
+        let window = try show(
+            VStack(spacing: 0) {
+                AidenQuestionCard(prompt: prompt, onSubmit: { _ in })
+                Spacer(minLength: 0)
+            }
+        )
+        defer { close(window) }
+
+        let alpha = try XCTUnwrap(waitForElement("Alpha", in: window))
+        XCTAssertTrue(alpha.accessibilityActivate())
+        // Immediately tap "Type your own answer" before the 280ms auto-advance fires.
+        let custom = try XCTUnwrap(waitForElement("Type your own answer", in: window))
+        XCTAssertTrue(custom.accessibilityActivate())
+        drainMainLoop(0.4)
+        XCTAssertNotNil(element("Pick one", in: window), "Auto-advance must cancel once custom input opens")
+        XCTAssertNil(element("Second question", in: window))
+    }
+
+    func testLiveApprovalFeedbackPreservesInlineErrorAcrossTransientNilAndGuardsOnlyLiveArrivals() throws {
+        let card = try makeCommandApprovalCard(command: "swift test", explanation: "Runs tests.")
+        let deny = card.denyButton
+        var state = AidenLiveApprovalFeedbackState()
+
+        // Snapshot populates an already-present approval before streaming starts -> never guarded.
+        state.onAppear(currentApprovalID: nil, isStreaming: false)
+        state.approvalIDChanged(to: "pre-existing", isStreaming: false)
+        XCTAssertFalse(state.shouldGuardArrival(for: "pre-existing"))
+
+        // A new approval arriving during a live stream -> guarded.
+        state.approvalIDChanged(to: "live-1", isStreaming: true)
+        XCTAssertTrue(state.shouldGuardArrival(for: "live-1"))
+        XCTAssertNil(state.inlineError(for: "live-1", presentedError: "Stale unrelated error"))
+
+        // Attempting Deny records attemptedApprovalID; transient pendingApproval = nil during
+        // respondToApproval must NOT clear attemptedApprovalID so restoring live-1 surfaces inlineError.
+        state.recordTypedAttempt(approvalID: "live-1", button: deny)
+        state.approvalIDChanged(to: nil, isStreaming: true)
+        state.respondingChanged(isResponding: false)
+        state.approvalIDChanged(to: "live-1", isStreaming: true)
+        XCTAssertEqual(state.inlineError(for: "live-1", presentedError: "HTTP 502"), "HTTP 502")
+
+        // A subsequent different approval clears the previous attempt's error scope.
+        state.approvalIDChanged(to: "live-2", isStreaming: true)
+        XCTAssertNil(state.inlineError(for: "live-2", presentedError: "HTTP 502"))
+        XCTAssertTrue(state.shouldGuardArrival(for: "live-2"))
     }
 
     func testLongQuestionAtAX5KeepsSkipAndSendInsideCap() throws {
@@ -381,6 +482,13 @@ final class AidenCardsToolsUpgradesTests: XCTestCase {
         let cycleRows = AidenSubagentTree.rows(from: [cycA, cycB])
         XCTAssertEqual(Set(cycleRows.map(\.id)), ["cyc-a", "cyc-b"])
         XCTAssertEqual(cycleRows.count, 2)
+
+        // Orphan parent (missing from roster) attaches as a clean top-level root.
+        let orphan = try makeAgent(id: "orphan", parentId: "missing-parent", label: "Orphan")
+        let orphanRows = AidenSubagentTree.rows(from: [orphan])
+        XCTAssertEqual(orphanRows.map(\.depth), [0])
+        XCTAssertNil(orphanRows.first?.parentLabel)
+        XCTAssertFalse(orphanRows.first?.drawsGuides ?? true)
     }
 
     func testSubagentTreeLinksThroughUnlistedIntermediateParent() throws {

@@ -16,7 +16,8 @@ struct AidenActivityMark: View {
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
     @Environment(\.aidenTabPresence) private var tabPresence
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isOnScreen = true
+    @State private var isMounted = true
+    @State private var isScrollVisible = true
 
     static func shouldAnimate(
         active: Bool,
@@ -44,7 +45,7 @@ struct AidenActivityMark: View {
             lowPowerMode: lowPowerMode,
             tabIsShowing: tabPresence.isShowing,
             scenePhase: scenePhase,
-            isOnScreen: isOnScreen
+            isOnScreen: isMounted && isScrollVisible
         )
         AidenActivityMarkCanvas(
             mark: mark,
@@ -55,10 +56,10 @@ struct AidenActivityMark: View {
         .frame(width: size, height: size)
         .accessibilityHidden(true)
         .onScrollVisibilityChange(threshold: 0.01) { visible in
-            if isOnScreen != visible { isOnScreen = visible }
+            if isScrollVisible != visible { isScrollVisible = visible }
         }
-        .onAppear { isOnScreen = true }
-        .onDisappear { isOnScreen = false }
+        .onAppear { isMounted = true }
+        .onDisappear { isMounted = false }
     }
 }
 
