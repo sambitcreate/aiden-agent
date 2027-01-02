@@ -127,13 +127,19 @@ struct AidenChatTitleStatus: Equatable {
         statusWord: String?,
         waitsForYou: Bool,
         purpose: String?,
-        machine: String? = nil
+        machine: String? = nil,
+        startedAt: Date? = nil
     ) -> AidenChatTitleStatus {
         if waitsForYou { return AidenChatTitleStatus("Waiting for you", tone: .warning) }
         switch state {
         case .running:
             // While the reply's words stream the status line hides; up here it says Writing.
-            return AidenChatTitleStatus(withoutEllipsis(statusWord ?? "Writing"), tone: .accent, isActive: true)
+            return AidenChatTitleStatus(
+                withoutEllipsis(statusWord ?? "Writing"),
+                tone: .accent,
+                isActive: true,
+                startedAt: startedAt
+            )
         case .paused:
             return AidenChatTitleStatus("Paused", tone: .warning)
         case .unavailable:
@@ -145,7 +151,12 @@ struct AidenChatTitleStatus: Equatable {
         case .idle, nil:
             if let statusWord {
                 // A message just sent: "Getting ready" before the Mac's state catches up.
-                return AidenChatTitleStatus(withoutEllipsis(statusWord), tone: .accent, isActive: true)
+                return AidenChatTitleStatus(
+                    withoutEllipsis(statusWord),
+                    tone: .accent,
+                    isActive: true,
+                    startedAt: startedAt
+                )
             }
             let about = nonEmpty(purpose) ?? "Bot"
             guard let machine = nonEmpty(machine) else { return AidenChatTitleStatus(about) }
@@ -183,7 +194,7 @@ struct AidenChatTitleMenu: View {
             }
         }
         .modifier(AidenChatTitleGlass(enabled: !reduceTransparency))
-        .contentShape(Capsule())
+        .contentShape(.rect)
     }
 
     private func capsuleButton(at date: Date) -> some View {
@@ -445,6 +456,7 @@ struct AidenChatTitleCapsule: View {
             AidenChatTitleCapsuleLabel(title: title, status: status)
         }
         .buttonStyle(AidenPressStyle(scale: 0.98))
+        .contentShape(.rect)
         .accessibilityShowsLargeContentViewer {
             VStack(spacing: 2) {
                 Text(title)
@@ -500,7 +512,7 @@ private struct AidenChatTitleCapsuleLabel: View {
             }
         }
         .modifier(AidenChatTitleGlass(enabled: !reduceTransparency))
-        .contentShape(Capsule())
+        .contentShape(.rect)
     }
 }
 
@@ -625,12 +637,13 @@ struct AidenChatHeaderAvatar<Avatar: View>: View {
         Button(action: action) {
             avatar
                 .frame(width: Self.size, height: Self.size)
-                .contentShape(Circle())
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
         // Bar items are 44pt high: the face reaches a little past the bar's
         // edges, toward the capsule, and is tappable inside the bar.
         .frame(width: Self.size, height: 44)
+        .contentShape(.rect)
         .accessibilityHidden(true)
     }
 }

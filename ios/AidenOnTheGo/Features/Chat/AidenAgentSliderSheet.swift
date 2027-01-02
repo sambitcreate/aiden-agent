@@ -3,11 +3,13 @@ import SwiftUI
 /// The composer's chip while the Agent Slider is on: the stop's name, or
 /// Custom. It opens the slider, which sits with the chip.
 struct AidenAgentSliderChip: View {
+    @Environment(\.aidenComposerDoubleTapGuard) private var doubleTapGuard
     @Bindable var model: AidenChatViewModel
     let state: AidenAgentSliderState
 
     var body: some View {
         Button {
+            if doubleTapGuard?.consumeDriftedDoubleTap() == true { return }
             model.isAgentSliderPresented = true
         } label: {
             AidenComposerModelChipLabel(
@@ -84,6 +86,8 @@ struct AidenAgentSliderSheet: View {
                     selectedProviderId: model.selectedProviderId,
                     selectedModelId: model.selectedModelId,
                     selectedLevel: model.selectedThinkingLevel,
+                    instanceId: model.owner.instanceId,
+                    chatId: model.chat.id,
                     onOpen: { path.append($0) },
                     onSelect: { providerId, modelId, level in
                         model.selectModel(providerId: providerId, modelId: modelId, thinkingLevel: level)

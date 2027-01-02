@@ -6,10 +6,14 @@ struct AidenWorkspaceFilesView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     let workspace: AidenWorkspace
     let initialReference: String?
+    let initialLine: Int?
     @Environment(\.aidenPalette) private var palette
     @State private var model: AidenWorkspaceFilesModel
     @State private var search = ""
     @State private var isShowingDocument = false
+    /// Line to jump to when opening from a `file:line` reference; cleared when
+    /// another file is opened manually from the tree.
+    @State private var activeTargetLine: Int?
     /// The file on its way, for the mark on its row.
     @State private var opening: String?
 
@@ -17,9 +21,12 @@ struct AidenWorkspaceFilesView: View {
         coordinator: AidenRemoteCoordinator,
         workspace: AidenWorkspace,
         owner: AidenRemoteRequestContext,
-        initialReference: String? = nil
+        initialReference: String? = nil,
+        initialLine: Int? = nil
     ) {
-        self.initialReference = initialReference
+        let parsed = initialReference.flatMap(AidenWorkspaceFileLink.parse)
+        self.initialReference = parsed?.reference ?? initialReference
+        self.initialLine = initialLine ?? parsed?.line
         self.coordinator = coordinator
         self.workspace = workspace
         _model = State(initialValue: AidenWorkspaceFilesModel(workspace: workspace, owner: owner))
@@ -83,13 +90,20 @@ struct AidenWorkspaceFilesView: View {
         .task {
             await model.load(coordinator: coordinator)
             if let initialReference {
-                if await model.openLink(initialReference, coordinator: coordinator) { isShowingDocument = true }
+                if await model.openLink(initialReference, coordinator: coordinator) {
+                    activeTargetLine = initialLine
+                    isShowingDocument = true
+                }
             }
         }
         .onAppear { model.setHapticsActive(true, coordinator: coordinator) }
         .onDisappear { model.setHapticsActive(false, coordinator: coordinator) }
-        .sheet(isPresented: $isShowingDocument) {
-            AidenWorkspaceFileEditorView(coordinator: coordinator, model: model)
+        .sheet(isPresented: $isShowingDocument, onDismiss: { activeTargetLine = nil }) {
+            AidenWorkspaceFileEditorView(
+                coordinator: coordinator,
+                model: model,
+                targetLine: activeTargetLine
+            )
         }
         .alert("Files", isPresented: Binding(
             get: { model.errorMessage != nil && !isShowingDocument && !hasFailed },
@@ -143,7 +157,10 @@ struct AidenWorkspaceFilesView: View {
         let didOpen = await model.open(entry, coordinator: coordinator)
         // Another file tapped since has the mark now.
         if opening == entry.id { opening = nil }
-        if didOpen { isShowingDocument = true }
+        if didOpen {
+            activeTargetLine = nil
+            isShowingDocument = true
+        }
     }
 
     private func moreRow(_ title: LocalizedStringKey, depth: Int, folder: AidenWorkspaceFileEntry?) -> some View {
@@ -196,14 +213,15 @@ private struct AidenFileListNote: View {
     }
 }
 
-/// One workspace file. An `.html`/`.htm` file opens on Preview (a sandboxed,
-/// themed page of the draft, so unsaved edits show) with a Source toggle.
+/// One workspace file. An `.html`/`.htm` or `.md`/`.markdown` file opens on
+/// Preview with a Source toggle (or directly on Source for a `file:line` jump).
 private struct AidenWorkspaceFileEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenCodeTypography) private var codeTypography
     @Bindable var coordinator: AidenRemoteCoordinator
     @Bindable var model: AidenWorkspaceFilesModel
+    let targetLine: Int?
     @State private var isConfirmingDiscard = false
     @State private var isConfirmingReload = false
     @State private var isEditing = false
@@ -211,26 +229,35 @@ private struct AidenWorkspaceFileEditorView: View {
     @State private var isReloading = false
     @State private var mode: AidenWorkspaceHTMLPreview.Mode
 
-    init(coordinator: AidenRemoteCoordinator, model: AidenWorkspaceFilesModel) {
+    init(
+        coordinator: AidenRemoteCoordinator,
+        model: AidenWorkspaceFilesModel,
+        targetLine: Int? = nil
+    ) {
         self.coordinator = coordinator
         self.model = model
-        _mode = State(initialValue: model.document.map(AidenWorkspaceHTMLPreview.initialMode(for:)) ?? .source)
+        self.targetLine = targetLine
+        _mode = State(initialValue: model.document.map {
+            AidenWorkspaceMarkdownPreview.initialMode(for: $0, targetLine: targetLine)
+        } ?? .source)
     }
 
     private var isDirty: Bool { model.isEdited }
     private var isHTML: Bool { model.document.map { AidenWorkspaceHTMLPreview.isHTML($0.displayPath) } ?? false }
-    private var canPreview: Bool { model.document.map(AidenWorkspaceHTMLPreview.canPreview) ?? false }
+    private var isMarkdown: Bool { model.document.map { AidenWorkspaceMarkdownPreview.isMarkdown($0.displayPath) } ?? false }
+    private var isPreviewable: Bool { isHTML || isMarkdown }
+    private var canPreview: Bool { model.document.map(AidenWorkspaceMarkdownPreview.canPreviewAny) ?? false }
     private var showsPreview: Bool { canPreview && mode == .preview }
 
     private var path: String { model.document?.displayPath ?? "" }
     /// The Preview and Source switch takes the title's place, and a workspace
-    /// often has several `index.html` files, so a page's line is its whole path.
-    private var subtitle: String { isHTML ? path : (path as NSString).deletingLastPathComponent }
+    /// often has several `index.html` or `README.md` files, so the subtitle shows the whole path.
+    private var subtitle: String { isPreviewable ? path : (path as NSString).deletingLastPathComponent }
 
     /// Why this copy can't be edited or saved, or drawn as a page.
     private var note: LocalizedStringKey? {
         if isEditing && model.isOffline(coordinator) { return "Not connected. You can keep typing, and save once your computer is back." }
-        if isHTML && !canPreview { return "This file is too large to preview." }
+        if isPreviewable && !canPreview { return "This file is too large to preview." }
         if model.isOfflineDocument { return "Showing the last downloaded copy. Editing is disabled." }
         if model.document?.truncated == true { return "Only the start of this file is here, so it can't be saved." }
         return nil
@@ -295,13 +322,23 @@ private struct AidenWorkspaceFileEditorView: View {
             // leaving edit mode; switching to another file resets the view.
             guard !isDirty else { return }
             isEditing = false
-            mode = model.document.map(AidenWorkspaceHTMLPreview.initialMode(for:)) ?? .source
+            mode = model.document.map {
+                AidenWorkspaceMarkdownPreview.initialMode(for: $0, targetLine: targetLine)
+            } ?? .source
         }
     }
 
     @ViewBuilder private var page: some View {
-        if showsPreview {
+        if showsPreview && isHTML {
             AidenWorkspaceHTMLPreviewPane(html: model.draft)
+        } else if showsPreview && isMarkdown {
+            ScrollView {
+                AidenMarkdownView(content: model.draft)
+                    .padding(.horizontal, AidenSpacing.xl)
+                    .padding(.vertical, AidenSpacing.m)
+                    .aidenReadableColumn()
+            }
+            .accessibilityIdentifier("aiden.workspaceFile.markdownPreview")
         } else if isEditing {
             TextEditor(text: $model.draft)
                 .disabled(!model.canEditDocument || isReloading)
@@ -314,7 +351,7 @@ private struct AidenWorkspaceFileEditorView: View {
                 .focused($isWriting)
                 .onAppear { isWriting = true }
         } else {
-            AidenSourceText(text: model.draft)
+            AidenSourceText(text: model.draft, highlightedLine: targetLine)
         }
     }
 
@@ -345,7 +382,7 @@ private struct AidenWorkspaceFileEditorView: View {
                 }
             }
         }
-        if isHTML {
+        if isPreviewable {
             ToolbarItem(placement: .principal) {
                 Picker("View", selection: modeSelection) {
                     Text("Preview").tag(AidenWorkspaceHTMLPreview.Mode.preview)
@@ -354,6 +391,7 @@ private struct AidenWorkspaceFileEditorView: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 .disabled(!canPreview)
+                .accessibilityIdentifier("aiden.workspaceFile.modePicker")
             }
         }
         ToolbarItem(placement: .confirmationAction) {
@@ -422,42 +460,62 @@ private struct AidenWorkspaceFileEditorView: View {
 }
 
 /// A file's text with quiet line numbers. Long lines scroll sideways.
+/// When `highlightedLine` is provided (1-based), scrolls to and softly marks it.
 private struct AidenSourceText: View {
     let text: String
+    var highlightedLine: Int? = nil
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenCodeTypography) private var codeTypography
 
     var body: some View {
         let lines = AidenWorkspaceSourcePreview.lines(text)
         let widest = String(lines.count)
-        ScrollView([.vertical, .horizontal]) {
-            // A lazy stack is only as wide as the lines it has drawn, so the
-            // longest one holds the width.
-            row(number: widest, last: widest, line: lines.max { $0.count < $1.count } ?? "")
-                .hidden()
-                .accessibilityHidden(true)
-                .frame(height: 0)
+        let target = highlightedLine.flatMap { (1...max(lines.count, 1)).contains($0) ? $0 : nil }
+        ScrollViewReader { proxy in
+            ScrollView([.vertical, .horizontal]) {
+                // A lazy stack is only as wide as the lines it has drawn, so the
+                // longest one holds the width.
+                row(number: widest, last: widest, line: lines.max { $0.count < $1.count } ?? "", isHighlighted: false)
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .frame(height: 0)
+                    .padding(.horizontal, AidenSpacing.xl)
+                LazyVStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { line in
+                        let lineNumber = line.offset + 1
+                        row(
+                            number: String(lineNumber),
+                            last: widest,
+                            line: line.element,
+                            isHighlighted: target == lineNumber
+                        )
+                        .id(lineNumber)
+                    }
+                }
                 .padding(.horizontal, AidenSpacing.xl)
-            LazyVStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { line in
-                    row(number: String(line.offset + 1), last: widest, line: line.element)
+                .padding(.vertical, AidenSpacing.m)
+            }
+            // Short files start at the top, where the page did.
+            .defaultScrollAnchor(.topLeading)
+            .font(codeTypography.swiftUIFont(relativeTo: .footnote))
+            .onAppear {
+                guard let target else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    proxy.scrollTo(target, anchor: .center)
                 }
             }
-            .padding(.horizontal, AidenSpacing.xl)
-            .padding(.vertical, AidenSpacing.m)
         }
-        // Short files start at the top, where the page did.
-        .defaultScrollAnchor(.topLeading)
-        .font(codeTypography.swiftUIFont(relativeTo: .footnote))
     }
 
-    private func row(number: String, last: String, line: String) -> some View {
+    private func row(number: String, last: String, line: String, isHighlighted: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.l) {
             // As wide as the last number, so the text keeps one edge.
             Text(verbatim: last)
                 .hidden()
                 .overlay(alignment: .trailing) {
-                    Text(verbatim: number).foregroundStyle(palette.secondary)
+                    Text(verbatim: number)
+                        .foregroundStyle(isHighlighted ? palette.accent : palette.secondary)
                 }
                 .accessibilityHidden(true)
             // An empty text has no baseline to sit the number on.
@@ -466,6 +524,12 @@ private struct AidenSourceText: View {
                 .fixedSize()
                 .textSelection(.enabled)
         }
+        .padding(.vertical, isHighlighted ? 2 : 0)
+        .padding(.horizontal, isHighlighted ? 4 : 0)
+        .background(
+            isHighlighted ? palette.softFill : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
     }
 }
 

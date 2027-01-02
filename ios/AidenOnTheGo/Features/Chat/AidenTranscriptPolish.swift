@@ -62,7 +62,6 @@ enum AidenTurnElapsed {
 /// month/day (and year when it differs) plus time.
 enum AidenMessageTimestamp {
     private static let formatterCache = OSAllocatedUnfairLock<[String: DateFormatter]>(initialState: [:])
-    private static let relativeDayWordCache = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     static func label(
         for date: Date,

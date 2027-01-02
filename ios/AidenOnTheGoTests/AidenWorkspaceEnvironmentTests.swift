@@ -108,6 +108,85 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
         }
     }
 
+    func testWorkspaceFileLinkParseExtractsOptionalLineNumbersAndRejectsEscapes() {
+        XCTAssertEqual(
+            AidenWorkspaceFileLink.parse("./src/App.swift"),
+            AidenWorkspaceFileTarget(reference: "./src/App.swift", path: "src/App.swift", line: nil)
+        )
+        XCTAssertEqual(
+            AidenWorkspaceFileLink.parse("./src/App.swift:42"),
+            AidenWorkspaceFileTarget(reference: "./src/App.swift", path: "src/App.swift", line: 42)
+        )
+        XCTAssertEqual(
+            AidenWorkspaceFileLink.parse("./src/App.swift:42:10"),
+            AidenWorkspaceFileTarget(reference: "./src/App.swift", path: "src/App.swift", line: 42)
+        )
+        XCTAssertEqual(
+            AidenWorkspaceFileLink.parse("./src/App.swift#L88"),
+            AidenWorkspaceFileTarget(reference: "./src/App.swift", path: "src/App.swift", line: 88)
+        )
+        XCTAssertEqual(
+            AidenWorkspaceFileLink.parse("./src/App.swift#L12-L20"),
+            AidenWorkspaceFileTarget(reference: "./src/App.swift", path: "src/App.swift", line: 12)
+        )
+        for invalid in [
+            "./src/App.swift:0",
+            "./src/App.swift:-1",
+            "./src/App.swift:abc",
+            "./src/App.swift#L0",
+            "./src/App.swift#heading",
+            "./../secret.swift:10",
+            "/etc/passwd:1",
+            "https://example.com/a:10",
+        ] {
+            XCTAssertNil(AidenWorkspaceFileLink.parse(invalid), invalid)
+        }
+    }
+
+    func testMarkdownPreviewOpensRenderedUnlessTruncatedOrTargetingALine() {
+        let md = AidenWorkspaceFileDocument(
+            id: "file_\(String(repeating: "a", count: 43))",
+            displayPath: "docs/README.md",
+            content: "# Hello\n",
+            version: "v1",
+            truncated: false,
+            warning: nil
+        )
+        let markdown = AidenWorkspaceFileDocument(
+            id: "file_\(String(repeating: "b", count: 43))",
+            displayPath: "docs/Guide.MARKDOWN",
+            content: "## Guide\n",
+            version: "v1",
+            truncated: false,
+            warning: nil
+        )
+        let truncated = AidenWorkspaceFileDocument(
+            id: "file_\(String(repeating: "c", count: 43))",
+            displayPath: "docs/Large.md",
+            content: "# Big",
+            version: "v1",
+            truncated: true,
+            warning: nil
+        )
+        let swift = AidenWorkspaceFileDocument(
+            id: "file_\(String(repeating: "d", count: 43))",
+            displayPath: "src/App.swift",
+            content: "let x = 1",
+            version: "v1",
+            truncated: false,
+            warning: nil
+        )
+
+        XCTAssertTrue(AidenWorkspaceMarkdownPreview.isMarkdown(md.displayPath))
+        XCTAssertTrue(AidenWorkspaceMarkdownPreview.isMarkdown(markdown.displayPath))
+        XCTAssertFalse(AidenWorkspaceMarkdownPreview.isMarkdown(swift.displayPath))
+        XCTAssertEqual(AidenWorkspaceMarkdownPreview.initialMode(for: md), .preview)
+        XCTAssertEqual(AidenWorkspaceMarkdownPreview.initialMode(for: markdown), .preview)
+        XCTAssertEqual(AidenWorkspaceMarkdownPreview.initialMode(for: md, targetLine: 15), .source)
+        XCTAssertEqual(AidenWorkspaceMarkdownPreview.initialMode(for: truncated), .source)
+        XCTAssertEqual(AidenWorkspaceMarkdownPreview.initialMode(for: swift), .source)
+    }
+
     func testLazyPageContractRejectsForeignChildrenAndBadCursors() throws {
         var page = AidenWorkspaceFileIndex(snapshotId: "page", entries: [], truncated: false, maxEntries: 4_000, maxDepth: 20, directoryPath: "")
         XCTAssertNoThrow(try AidenWorkspaceEnvironmentValidation.validatedPage(page))

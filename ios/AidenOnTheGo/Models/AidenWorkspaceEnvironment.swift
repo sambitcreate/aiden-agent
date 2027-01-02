@@ -356,9 +356,48 @@ enum AidenWorkspaceHTMLPreview {
     }
 }
 
+/// Markdown preview policy for `.md` / `.markdown` workspace files.
+/// Truncated files and explicit `file:line` jumps open in Source.
+enum AidenWorkspaceMarkdownPreview {
+    static func isMarkdown(_ displayPath: String) -> Bool {
+        let fileExtension = (displayPath as NSString).pathExtension.lowercased()
+        return fileExtension == "md" || fileExtension == "markdown"
+    }
+
+    static func canPreview(_ document: AidenWorkspaceFileDocument) -> Bool {
+        isMarkdown(document.displayPath) && !document.truncated
+    }
+
+    static func isPreviewable(_ displayPath: String) -> Bool {
+        AidenWorkspaceHTMLPreview.isHTML(displayPath) || isMarkdown(displayPath)
+    }
+
+    static func canPreviewAny(_ document: AidenWorkspaceFileDocument) -> Bool {
+        AidenWorkspaceHTMLPreview.canPreview(document) || canPreview(document)
+    }
+
+    static func initialMode(
+        for document: AidenWorkspaceFileDocument,
+        targetLine: Int? = nil
+    ) -> AidenWorkspaceHTMLPreview.Mode {
+        guard targetLine == nil else { return .source }
+        return canPreviewAny(document) ? .preview : .source
+    }
+}
+
+/// Parsed workspace-relative file target, carrying the clean `./relative`
+/// reference expected by the Mac plus an optional 1-based line number.
+struct AidenWorkspaceFileTarget: Equatable, Sendable {
+    let reference: String
+    let path: String
+    let line: Int?
+}
+
 /// Only explicit workspace-relative references are eligible. Absolute/home paths
 /// are never sent to the Mac or handed to another application.
 enum AidenWorkspaceFileLink {
+    static let maximumLineNumber = 1_000_000
+
     static func path(_ raw: String) -> String? {
         guard raw.hasPrefix("./"), let decoded = raw.removingPercentEncoding,
               !decoded.contains("\\"), !decoded.contains("?"), !decoded.contains("#"),
@@ -368,5 +407,63 @@ enum AidenWorkspaceFileLink {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !parts.isEmpty, parts.count <= 21, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
         return path
+    }
+
+    /// Parses `./path/to/file.swift`, `./path/to/file.swift:42`,
+    /// `./path/to/file.swift:42:10`, or `./path/to/file.swift#L42` into a safe
+    /// workspace reference and optional 1-based line number.
+    static func parse(_ raw: String) -> AidenWorkspaceFileTarget? {
+        if let cleanPath = path(raw) {
+            return AidenWorkspaceFileTarget(reference: raw, path: cleanPath, line: nil)
+        }
+        guard raw.hasPrefix("./") else { return nil }
+
+        // Support `#L42` (or `#L42-L50`) fragments.
+        if let hashIndex = raw.firstIndex(of: "#") {
+            let base = String(raw[..<hashIndex])
+            let fragment = raw[raw.index(after: hashIndex)...]
+            guard let cleanPath = path(base),
+                  let line = parseHashLine(fragment) else { return nil }
+            return AidenWorkspaceFileTarget(reference: base, path: cleanPath, line: line)
+        }
+
+        // Support `:42` or `:42:10` line/column suffixes.
+        if let colonIndex = raw.firstIndex(of: ":") {
+            let base = String(raw[..<colonIndex])
+            let suffix = raw[raw.index(after: colonIndex)...]
+            guard let cleanPath = path(base),
+                  let line = parseColonLine(suffix) else { return nil }
+            return AidenWorkspaceFileTarget(reference: base, path: cleanPath, line: line)
+        }
+
+        return nil
+    }
+
+    private static func parseHashLine(_ fragment: Substring) -> Int? {
+        let lower = fragment.lowercased()
+        guard lower.hasPrefix("l") else { return nil }
+        let rest = lower.dropFirst()
+        let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
+        guard !digits.isEmpty else { return nil }
+        let trailing = rest.dropFirst(digits.count)
+        if !trailing.isEmpty {
+            // Optional range suffix `-l50`
+            guard trailing.hasPrefix("-l") else { return nil }
+            let endDigits = trailing.dropFirst(2)
+            guard !endDigits.isEmpty, endDigits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        }
+        return validLineNumber(digits)
+    }
+
+    private static func parseColonLine(_ suffix: Substring) -> Int? {
+        let parts = suffix.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return nil }
+        guard parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else { return nil }
+        return validLineNumber(parts[0])
+    }
+
+    private static func validLineNumber(_ digits: Substring) -> Int? {
+        guard digits.count <= 7, let value = Int(digits), value >= 1, value <= maximumLineNumber else { return nil }
+        return value
     }
 }
