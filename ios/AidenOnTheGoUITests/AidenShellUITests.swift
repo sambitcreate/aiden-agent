@@ -1258,7 +1258,9 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertFalse(AidenStateMatrix.bottomTabs(in: app).isHittable, "The tab bar stayed over a workspace's chat")
         AidenStateMatrix.capture("tabs-workspace-chat", in: self)
 
-        barButton("More", in: app).tap()
+        let titleCapsule = app.buttons["chat-title-capsule"].firstMatch
+        XCTAssertTrue(titleCapsule.waitForExistence(timeout: 5), "No chat title capsule")
+        titleCapsule.tap()
         let fork = app.buttons["Fork"].firstMatch
         XCTAssertTrue(fork.waitForExistence(timeout: 5), "No Fork in the chat's menu")
         fork.tap()
@@ -2144,13 +2146,34 @@ final class AidenShellUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "The chat did not open")
 
-        // The title capsule's status line names it.
+        // The title capsule sits in the navigation bar, names the machine on
+        // its status line, has no trailing avatar or More button, and opens
+        // the native chat actions menu on tap.
         let title = app.buttons["chat-title-capsule"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5), "No title capsule")
         XCTAssertTrue(
             (title.value as? String)?.contains("Studio Mac") == true,
             "The toolbar doesn't name the machine: \(String(describing: title.value))"
         )
+        let navBar = app.navigationBars.firstMatch
+        XCTAssertTrue(navBar.exists, "No navigation bar")
+        XCTAssertTrue(
+            navBar.frame.intersects(title.frame),
+            "Title capsule \(title.frame) should sit inside the navigation bar \(navBar.frame)"
+        )
+        XCTAssertFalse(app.buttons["chat-avatar"].exists, "Workspace chat should not show a trailing avatar or More button")
+        XCTAssertFalse(navBar.buttons["More"].exists, "Workspace chat should not show a trailing More button")
+
+        title.tap()
+        let rename = app.buttons["Rename"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 5), "Title capsule menu did not list Rename")
+        XCTAssertTrue(app.buttons["Fork"].firstMatch.exists, "Title capsule menu did not list Fork")
+        XCTAssertTrue(app.buttons["Read response aloud"].firstMatch.exists, "Title capsule menu did not list Read response aloud")
+        XCTAssertTrue(app.buttons["Files"].firstMatch.exists, "Title capsule menu did not list Files")
+
+        rename.tap()
+        XCTAssertTrue(app.alerts["Rename chat"].waitForExistence(timeout: 5), "Rename action did not open the rename alert")
+        app.alerts["Rename chat"].buttons["Cancel"].tap()
     }
 
     func testCaptureMachineChromeScreens() {

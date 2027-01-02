@@ -167,7 +167,7 @@ struct AidenSessionActions {
 }
 
 /// The conversation's own actions as native menu items, shared by Workspace
-/// chats' toolbar `Menu`. Keeps unavailable actions listed and disabled.
+/// chats' title capsule `Menu`. Keeps unavailable actions listed and disabled.
 struct AidenSessionMenuContent: View {
     let config: AidenSessionSheetConfig
     let actions: AidenSessionActions

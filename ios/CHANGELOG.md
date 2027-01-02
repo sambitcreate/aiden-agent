@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **2027-01-02 — Workspace chat title capsule menu in top navigation bar.** Client-only; no Remote wire or revision change.
+  - Moved the Workspace chat title and coloured status line back into a centred glass capsule in the top navigation bar (`AidenChatTitleMenu` in `ToolbarItem(placement: .principal)`), removing the empty-nav-bar top `safeAreaBar` header and removing both the trailing workspace avatar and trailing `...` button.
+  - Tapping the title capsule opens the native chat actions `Menu` (`Rename`, `Fork`, `Read response aloud`, `Files`), while durable and legacy Bot chats keep their face header, stacked capsule, and action sheet.
+
 - **2027-01-01 — Foundation cleanup, silent reconnect scoping, and accessibility pass.** Client-only; no Remote wire or revision change.
   - Removed retired legacy primitives (`AidenStatusChip`, `AidenSummaryChip`, `AidenBotActionTiles`, `AidenBetaBadge`, `AidenListCardPosition`, `aidenListCardRow`, unused `AidenLaunchSendMachine`) and aligned the component gallery with `AidenSettingsSection` rows.
   - Forwarded `errorReporting` through `AidenHostConnection` capability negotiation so silent (`.none`) foreground reconnects never raise capability-negotiation alerts; unified remaining motion paths (`AidenChatImages`, `AidenAmbientActivity`) under `AidenMotion` / Reduce Motion.
