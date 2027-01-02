@@ -446,8 +446,82 @@ final class AidenToolStepGroupingTests: XCTestCase {
         let elements = accessibleElements(in: window)
         XCTAssertEqual(group.accessibilityLabel, "Explored 4 files, ran 2 commands, expanded")
         XCTAssertTrue(group.accessibilityTraits.contains(.button))
-        XCTAssertTrue(elements.contains { $0.accessibilityLabel?.contains("a0.swift") == true }, "The steps did not appear")
-        XCTAssertEqual(Set(elements.compactMap(\.accessibilityLabel).filter { $0.hasPrefix("Read ") }).count, 4)
+        let readLabels = Set(elements.compactMap(\.accessibilityLabel).filter { $0.hasPrefix("Read ") })
+        XCTAssertEqual(readLabels, ["Read a0.swift, a1.swift, a2.swift, a3.swift"])
+    }
+
+    func testDisplayProjectorFoldsConsecutiveSettledReadsAndKeepsNonSettledSeparate() {
+        let steps = [
+            step(1, "read_file", detail: "Sources/AidenChat.swift"),
+            step(2, "read_file", detail: "Sources/AidenRunViews.swift"),
+            step(3, "read_file", detail: "Sources/AidenChatCards.swift"),
+            step(4, "read_file", status: .failed, detail: "Sources/Broken.swift"),
+            step(5, "read_file", detail: "Sources/One.swift"),
+            step(6, "run_command", detail: "swift test"),
+            step(7, "read_file", status: .running, detail: "Sources/Live.swift"),
+            step(8, "read_file", detail: "Sources/After.swift"),
+        ]
+
+        let projected = AidenToolStepDisplayRow.project(steps)
+
+        XCTAssertEqual(projected.count, 6)
+        if case .mergedReads(let merged) = projected[0].kind {
+            XCTAssertEqual(merged.map(\.id), ["tool-1", "tool-2", "tool-3"])
+            let summary = AidenToolStepDisplayRow.mergedReadsSummary(for: merged)
+            XCTAssertEqual(summary.display, "Read AidenChat.swift, AidenRunViews.swift, …")
+            XCTAssertEqual(summary.accessibility, "Read AidenChat.swift, AidenRunViews.swift, AidenChatCards.swift")
+        } else {
+            XCTFail("Expected first three consecutive settled reads to merge")
+        }
+        XCTAssertEqual(projected[1].kind, .step(steps[3]))
+        XCTAssertEqual(projected[2].kind, .step(steps[4]))
+        XCTAssertEqual(projected[3].kind, .step(steps[5]))
+        XCTAssertEqual(projected[4].kind, .step(steps[6]))
+        XCTAssertEqual(projected[5].kind, .step(steps[7]))
+        XCTAssertTrue(AidenToolStepDisplayRow.isShellCommand(steps[5]))
+        XCTAssertFalse(AidenToolStepDisplayRow.isShellCommand(steps[0]))
+    }
+
+    func testReadFileTargetResolvesSafeWorkspaceLinkAndOpensViaCallback() throws {
+        let valid = AidenAgentStep(
+            id: "r1", order: 0, kind: .tool, toolCallId: "c1", toolName: "read_file", label: "read_file",
+            status: .completed, startedAt: 1, updatedAt: 2, finishedAt: 2, contentOffset: 0,
+            durationMs: 10, target: "Sources/Upload/Uploader.swift", detail: nil, lineChanges: nil
+        )
+        let dotSlash = AidenAgentStep(
+            id: "r2", order: 1, kind: .tool, toolCallId: "c2", toolName: "read_file", label: "read_file",
+            status: .completed, startedAt: 1, updatedAt: 2, finishedAt: 2, contentOffset: 0,
+            durationMs: 10, target: "./README.md", detail: nil, lineChanges: nil
+        )
+        let absolute = AidenAgentStep(
+            id: "r3", order: 2, kind: .tool, toolCallId: "c3", toolName: "read_file", label: "read_file",
+            status: .completed, startedAt: 1, updatedAt: 2, finishedAt: 2, contentOffset: 0,
+            durationMs: 10, target: "/etc/passwd", detail: nil, lineChanges: nil
+        )
+        let traversal = AidenAgentStep(
+            id: "r4", order: 3, kind: .tool, toolCallId: "c4", toolName: "read_file", label: "read_file",
+            status: .completed, startedAt: 1, updatedAt: 2, finishedAt: 2, contentOffset: 0,
+            durationMs: 10, target: "../secret.txt", detail: nil, lineChanges: nil
+        )
+
+        XCTAssertEqual(AidenActivityStepFileLink.url(for: valid)?.relativeString, "./Sources/Upload/Uploader.swift")
+        XCTAssertEqual(AidenActivityStepFileLink.url(for: dotSlash)?.relativeString, "./README.md")
+        XCTAssertNil(AidenActivityStepFileLink.url(for: absolute))
+        XCTAssertNil(AidenActivityStepFileLink.url(for: traversal))
+
+        var opened: [URL] = []
+        let window = try show(
+            AidenActivityStepLine(step: valid, shimmer: false, onOpenFile: { opened.append($0) })
+                .padding(16)
+        )
+        defer { close(window) }
+
+        let button = try XCTUnwrap(accessibleElements(in: window).first {
+            $0.accessibilityTraits.contains(.button) && ($0.accessibilityLabel?.contains("Uploader.swift") == true)
+        })
+        XCTAssertTrue(button.accessibilityActivate())
+        XCTAssertTrue(runMainLoop(until: { opened.count == 1 }))
+        XCTAssertEqual(opened.first?.relativeString, "./Sources/Upload/Uploader.swift")
     }
 
     func testAnOpenedGroupStaysOpenAfterTheViewIsRebuilt() throws {

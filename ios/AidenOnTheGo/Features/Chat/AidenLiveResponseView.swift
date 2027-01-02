@@ -1,11 +1,147 @@
 import SwiftUI
 import UIKit
 
+/// Pure presentation for the live transcript's steady bottom working line.
+/// When the person taps Stop (`isStopping`), the line immediately switches to
+/// `"Stopping…"` with a still mark and paused shimmer.
+struct AidenLiveWorkingAnchorPresentation: Equatable, Sendable {
+    let label: String
+    let mark: AidenActivityMarkKind
+    let isMarkActive: Bool
+    let pausesShimmer: Bool
+
+    static func resolve(
+        isStopping: Bool,
+        isWaitingForNetwork: Bool,
+        streamState: AidenStreamState?,
+        runningToolName: String?,
+        hasLiveText: Bool
+    ) -> Self {
+        if isStopping {
+            return Self(
+                label: String(localized: "Stopping…"),
+                mark: .triStep,
+                isMarkActive: false,
+                pausesShimmer: true
+            )
+        }
+        if isWaitingForNetwork {
+            return Self(
+                label: String(localized: "Waiting for network"),
+                mark: .glance,
+                isMarkActive: false,
+                pausesShimmer: true
+            )
+        }
+        let activity = AidenActivityMarkKind.liveResponse(
+            streamState: streamState,
+            runningToolName: runningToolName,
+            hasLiveText: hasLiveText
+        )
+        return Self(
+            label: activity.label,
+            mark: activity.mark,
+            isMarkActive: true,
+            pausesShimmer: false
+        )
+    }
+}
+
+/// Calm bottom working anchor matching `AidenMessageFooter.minimumHeight` so
+/// settling never jumps. Pairs a baseline-aligned `AidenActivityMark`, the
+/// current phase, and a visibility-gated tabular elapsed counter.
+struct AidenLiveWorkingAnchor: View {
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isOnScreen = true
+
+    @ScaledMetric(relativeTo: .subheadline) private var markSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .subheadline) private var capHeight: CGFloat = 10
+
+    let presentation: AidenLiveWorkingAnchorPresentation
+    let start: Date?
+
+    private var shouldTickElapsed: Bool {
+        start != nil && presentation.isMarkActive && tabPresence.isShowing && scenePhase == .active && isOnScreen
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
+            AidenActivityMark(
+                mark: presentation.mark,
+                size: markSize,
+                active: presentation.isMarkActive,
+                color: palette.secondary
+            )
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + capHeight / 2 }
+
+            Text(presentation.label)
+                .fontWeight(.medium)
+                .foregroundStyle(palette.secondary)
+                .contentTransition(.opacity)
+                .aidenAnimation(.fade, value: presentation.label)
+
+            if let start, !presentation.pausesShimmer {
+                Text("·")
+                    .foregroundStyle(palette.secondary)
+                    .accessibilityHidden(true)
+
+                elapsedText(start: start)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .aidenType(.footnote)
+        .frame(minHeight: AidenMessageFooter.minimumHeight)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("aiden.live.workingFor")
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if isOnScreen != visible { isOnScreen = visible }
+        }
+        .onAppear { isOnScreen = true }
+        .onDisappear { isOnScreen = false }
+    }
+
+    @ViewBuilder
+    private func elapsedText(start: Date) -> some View {
+        if shouldTickElapsed {
+            TimelineView(.periodic(from: start, by: 1)) { context in
+                let formatted = AidenTurnElapsed.format(context.date.timeIntervalSince(start))
+                Text(verbatim: formatted)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.secondary)
+                    .aidenValueTransition()
+                    .aidenAnimation(.fade, value: formatted)
+            }
+        } else {
+            Text(verbatim: AidenTurnElapsed.format(Date().timeIntervalSince(start)))
+                .monospacedDigit()
+                .foregroundStyle(palette.secondary)
+        }
+    }
+}
+
 struct AidenLiveResponseView: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Bindable var model: AidenChatViewModel
     let presentationStyle: AidenChatPresentationStyle
+    /// Explicit override for immediate `"Stopping…"` presentation; defaults to
+    /// `false` and ORs with `model.isStopping`.
+    var isStopping: Bool = false
+
+    /// Tracks the approval already present when this view first appeared so
+    /// only newly arrived live approvals trigger `AidenRequestArrivalGuard`.
+    @State private var initialApprovalID: String?
+    @State private var hasCapturedInitialApproval = false
+    @State private var attemptedApprovalID: String?
+    @State private var pendingTypedButton: AidenApprovalCardButton?
+    @State private var pendingLegacyDecision: AidenApprovalDecision?
+
+    private var effectiveIsStopping: Bool {
+        isStopping || model.isStopping
+    }
 
     /// Plays a browser recording while the Mac serves them (revision 46).
     private var liveRecordingLoader: ((AidenBrowserRecordingRecap) async -> AidenBrowserRecordingLoad)? {
@@ -24,7 +160,7 @@ struct AidenLiveResponseView: View {
     }
 
     private var reasoningActive: Bool {
-        guard model.isStreaming else { return false }
+        guard model.isStreaming && !effectiveIsStopping else { return false }
         if AidenAgentActivityPresentation.hasActiveThinkingStep(model.activityTimeline) {
             return true
         }
@@ -40,7 +176,7 @@ struct AidenLiveResponseView: View {
     }
 
     private var visualizingLabel: String? {
-        guard model.isLiveReplyUnsettled else { return nil }
+        guard model.isLiveReplyUnsettled && !effectiveIsStopping else { return nil }
         return AidenAgentActivityPresentation.visualizingLabel(model.activityTimeline)
     }
 
@@ -61,12 +197,18 @@ struct AidenLiveResponseView: View {
         return AidenImageGenerationPlaceholderState.items(model.activityTimeline)
     }
 
-    private var activity: (label: String, mark: AidenActivityMarkKind) {
-        AidenActivityMarkKind.liveResponse(
+    private var workingAnchorPresentation: AidenLiveWorkingAnchorPresentation {
+        AidenLiveWorkingAnchorPresentation.resolve(
+            isStopping: effectiveIsStopping,
+            isWaitingForNetwork: model.isWaitingForNetwork,
             streamState: model.streamState,
             runningToolName: model.tools.last(where: { $0.status == nil })?.name,
             hasLiveText: !model.liveText.isEmpty
         )
+    }
+
+    private func shouldGuardApproval(_ approvalID: String) -> Bool {
+        hasCapturedInitialApproval && approvalID != initialApprovalID
     }
 
     var body: some View {
@@ -76,39 +218,50 @@ struct AidenLiveResponseView: View {
         let chronologicalRows = chronologicalRows
         let visibleText = botReply?.finalText ?? model.liveText
         let visibleActivitySteps = chronologicalRows == nil ? visibleActivitySteps : []
+        let workingAnchor = workingAnchorPresentation
         // Laid out like a settled message: content, then, while the run goes
-        // on, a "Working for" row at the footer's height. A settled message
-        // hides its footer until tapped, so the row folds away when the run
-        // ends and the hand-off to the settled reply doesn't move it.
+        // on, a calm bottom working anchor at the footer's height. A settled
+        // message hides its footer until tapped, so the row folds away when
+        // the run ends and the hand-off to the settled reply doesn't move it.
         VStack(alignment: .leading, spacing: 2) {
             content(
                 botReply: botReply,
                 chronologicalRows: chronologicalRows,
                 visibleText: visibleText,
-                visibleActivitySteps: visibleActivitySteps
+                visibleActivitySteps: visibleActivitySteps,
+                workingAnchor: workingAnchor
             )
-            if model.isStreaming && presentationStyle == .botMessages {
-                liveFooter
-                    .transition(.opacity)
+            if model.isStreaming {
+                AidenLiveWorkingAnchor(
+                    presentation: workingAnchor,
+                    start: AidenTurnElapsed.liveStart(
+                        timeline: model.activityTimeline,
+                        messages: model.chat.messages
+                    )
+                )
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // A short fade the bottom scroll anchor follows, so settling never jumps.
         .aidenAnimation(.fade, value: model.isStreaming)
-    }
-
-    /// "Working for" sits where the settled footer would, at the footer's height.
-    private var liveFooter: some View {
-        HStack(spacing: 0) {
-            if let start = AidenTurnElapsed.liveStart(
-                   timeline: model.activityTimeline,
-                   messages: model.chat.messages
-               ) {
-                AidenLiveElapsedLabel(start: start)
+        .onAppear {
+            if !hasCapturedInitialApproval {
+                initialApprovalID = model.pendingApproval?.id
+                hasCapturedInitialApproval = true
             }
-            Spacer(minLength: 0)
         }
-        .frame(minHeight: AidenMessageFooter.minimumHeight)
+        .onChange(of: model.isRespondingToApproval) { _, responding in
+            if !responding {
+                pendingTypedButton = nil
+                pendingLegacyDecision = nil
+            }
+        }
+        .onChange(of: model.pendingApproval?.id) { _, _ in
+            attemptedApprovalID = nil
+            pendingTypedButton = nil
+            pendingLegacyDecision = nil
+        }
     }
 
     @ViewBuilder
@@ -116,11 +269,15 @@ struct AidenLiveResponseView: View {
         botReply: AidenBotReplyProjection?,
         chronologicalRows: [AidenChronologicalRow]?,
         visibleText: String,
-        visibleActivitySteps: [AidenAgentStep]
+        visibleActivitySteps: [AidenAgentStep],
+        workingAnchor: AidenLiveWorkingAnchorPresentation
     ) -> some View {
+        let liveActive = model.isStreaming && !workingAnchor.pausesShimmer
+        let unsettledActive = model.isLiveReplyUnsettled && !workingAnchor.pausesShimmer
+
         // The settled message's spacing, so rows don't shift when it settles.
         VStack(alignment: .leading, spacing: 10) {
-            if model.isStreaming && model.isWaitingForNetwork {
+            if model.isStreaming && model.isWaitingForNetwork && !effectiveIsStopping {
                 HStack(spacing: AidenSpacing.s) {
                     Image(systemName: "wifi.slash")
                         .accessibilityHidden(true)
@@ -130,16 +287,6 @@ struct AidenLiveResponseView: View {
                 .foregroundStyle(palette.secondary)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Aiden is waiting for the network to return")
-                .transition(.opacity)
-            } else if chronologicalRows == nil && model.isStreaming && model.reasoning.isEmpty && model.activityTimeline?.steps.isEmpty != false {
-                let activity = activity
-                HStack(spacing: AidenSpacing.s) {
-                    AidenActivityMark(mark: activity.mark, size: 20, color: palette.foreground)
-                    Text(activity.label)
-                        .foregroundStyle(palette.secondary)
-                }
-                .aidenType(.control)
-                .accessibilityElement(children: .combine)
                 .transition(.opacity)
             }
 
@@ -158,7 +305,7 @@ struct AidenLiveResponseView: View {
             if chronologicalRows == nil, let timeline = model.activityTimeline, !visibleActivitySteps.isEmpty {
                 AidenActivityFeed(
                     timeline: timeline,
-                    active: model.isStreaming,
+                    active: liveActive,
                     progressText: botReply?.progressText,
                     showsRunningRowsWhenCollapsed: presentationStyle != .botMessages,
                     steps: visibleActivitySteps
@@ -193,7 +340,7 @@ struct AidenLiveResponseView: View {
             if let chronologicalRows {
                 AidenChronologicalTranscript(
                     rows: chronologicalRows,
-                    active: model.isLiveReplyUnsettled,
+                    active: unsettledActive,
                     stoppedStepIDs: model.activityTimeline?.userStoppedStepIDs ?? [],
                     loadRecording: liveRecordingLoader,
                     imageSlotContent: { call in
@@ -251,8 +398,14 @@ struct AidenLiveResponseView: View {
                             hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
                             canAllow: card.canAllow
                         )?.text,
-                        answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping),
+                        answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || effectiveIsStopping),
+                        guardArrival: shouldGuardApproval(approval.id),
+                        guardRequestID: approval.id,
+                        inlineError: attemptedApprovalID == approval.id ? model.presentedError : nil,
+                        pendingDecision: model.isRespondingToApproval ? pendingTypedButton : nil,
                         onAnswer: { button in
+                            attemptedApprovalID = approval.id
+                            pendingTypedButton = button
                             Task { await model.respondToApproval(button: button, approvalID: approval.id) }
                         }
                     )
@@ -272,12 +425,22 @@ struct AidenLiveResponseView: View {
                         canAllow: approval.canAllow,
                         scopes: approval.scopes,
                         schedule: approval.schedule,
-                        onDeny: { Task { await model.respondToApproval(.deny, approvalID: approval.id) } },
+                        answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || effectiveIsStopping),
+                        guardArrival: shouldGuardApproval(approval.id),
+                        guardRequestID: approval.id,
+                        inlineError: attemptedApprovalID == approval.id ? model.presentedError : nil,
+                        pendingDecision: model.isRespondingToApproval ? pendingLegacyDecision : nil,
+                        onDeny: {
+                            attemptedApprovalID = approval.id
+                            pendingLegacyDecision = .deny
+                            Task { await model.respondToApproval(.deny, approvalID: approval.id) }
+                        },
                         onAllow: { scope in
+                            attemptedApprovalID = approval.id
+                            pendingLegacyDecision = .allow
                             Task { await model.respondToApproval(.allow, approvalID: approval.id, scope: scope) }
                         }
                     )
-                    .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping)
                     .id(approval.id)
                     .transition(model.hasApprovalArrived(approval.id) ? .identity : .aidenArrive(reduceMotion: reduceMotion))
                     .onAppear { model.markApprovalArrived(approval.id) }
@@ -286,12 +449,12 @@ struct AidenLiveResponseView: View {
             .aidenAnimation(.choose, value: model.pendingApproval?.id ?? model.approvalAnsweredButton?.label)
 
             if chronologicalRows == nil && !visibleText.isEmpty {
-                AidenMarkdownView(content: visibleText, isStreaming: model.isLiveReplyUnsettled)
+                AidenMarkdownView(content: visibleText, isStreaming: unsettledActive)
                     .padding(presentationStyle == .botMessages ? 12 : 0)
                     .background {
                         if presentationStyle == .botMessages {
                             AidenBotMessageBubbleShape()
-                            .fill(Color(uiColor: .secondarySystemFill))
+                            .fill(palette.raised)
                         }
                     }
                     .frame(
