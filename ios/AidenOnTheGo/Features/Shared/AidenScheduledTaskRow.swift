@@ -1,153 +1,156 @@
 import SwiftUI
 
-/// A scheduled task as a row of the Scheduled list: its name and, at the
-/// trailing edge, its switch, with "Failed" beside it when the last run
-/// failed, or "Running" in words while a run is out. Tapping the
-/// name opens it; the switch is its own control beside that button, never
-/// nested inside it. The switch moves as soon as it's flipped: the caller
-/// saves in the background and passes the wanted value back as `enabled`.
+/// A scheduled task as a row of the Scheduled list: its name over when it
+/// runs, and its switch. "Failed" or "Running" leads the line under the name,
+/// so the switch is always there to pause the task. Tapping the name opens it;
+/// the switch is its own control beside that button, never nested inside it.
+/// The switch moves as soon as it's flipped: the caller saves in the
+/// background and passes the wanted value back as `enabled`.
 struct AidenScheduledTaskRow: View {
-    /// What the trailing edge shows.
-    enum Status: Equatable, Sendable {
-        /// The task's switch; `lastRunFailed` puts "Failed" beside it.
-        case toggle(isOn: Bool, lastRunFailed: Bool = false)
-        case running
+    struct Status: Equatable, Sendable {
+        enum Word: Equatable, Sendable { case running, failed }
 
-        /// Running wins. Every other task keeps its switch, so it can always
-        /// be paused or resumed from the list, at the value the person just
-        /// chose while that save settles. A failed last run is said beside
-        /// the switch, never in its place.
+        var isOn: Bool
+        var word: Word?
+
+        /// The value the person just chose holds while it's being saved, and a
+        /// run going on now says more than how the last one ended.
         static func resolve(_ task: AidenScheduledTask, enabled pending: Bool? = nil) -> Status {
-            if task.running { return .running }
-            return .toggle(isOn: pending ?? task.enabled, lastRunFailed: task.lastResult == .error)
+            Status(
+                isOn: pending ?? task.enabled,
+                word: task.running ? .running : task.lastResult == .error ? .failed : nil
+            )
+        }
+
+        var line: AidenRowStatus? {
+            switch word {
+            case .running: AidenRowStatus(String(localized: "Running"), tone: .working)
+            case .failed: AidenRowStatus(String(localized: "Failed"), tone: .danger)
+            case nil: nil
+            }
         }
     }
 
     let name: String
     let detail: String?
-    let icon: String?
     let status: Status
     /// False leaves the switch showing its value but not taking a flip, as
     /// offline or without write access. The name still opens the task.
-    let canToggle: Bool
+    var canToggle = true
     let onOpen: () -> Void
     let onToggle: (Bool) -> Void
 
-    @Environment(\.aidenPalette) private var palette
-
-    init(
-        name: String,
-        detail: String? = nil,
-        icon: String? = "calendar.badge.clock",
-        status: Status,
-        canToggle: Bool = true,
-        onOpen: @escaping () -> Void,
-        onToggle: @escaping (Bool) -> Void
-    ) {
-        self.name = name
-        self.detail = detail
-        self.icon = icon
-        self.status = status
-        self.canToggle = canToggle
-        self.onOpen = onOpen
-        self.onToggle = onToggle
-    }
-
-    /// A row for a host's task. `enabled` is the value a flip is saving, if any.
-    init(
-        task: AidenScheduledTask,
-        detail: String? = nil,
-        icon: String? = "calendar.badge.clock",
-        enabled: Bool? = nil,
-        canToggle: Bool = true,
-        onOpen: @escaping () -> Void,
-        onToggle: @escaping (Bool) -> Void
-    ) {
-        self.init(
-            name: task.name, detail: detail, icon: icon,
-            status: Status.resolve(task, enabled: enabled), canToggle: canToggle,
-            onOpen: onOpen, onToggle: onToggle
-        )
-    }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 0) {
+        // Accessibility sizes: the name takes the line, its switch goes under it.
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
+        layout {
             Button(action: onOpen) {
-                HStack(spacing: AidenSpacing.m) {
-                    if let icon {
-                        Image(systemName: icon)
-                            .aidenType(.rowTitle)
-                            .foregroundStyle(palette.secondary)
-                            .frame(width: AidenSettingsTokens.iconColumnWidth)
-                            .accessibilityHidden(true)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: name)
-                            .aidenType(.rowTitle)
-                            .foregroundStyle(palette.foreground)
-                        if let detail {
-                            Text(verbatim: detail)
-                                .aidenType(.footnote)
-                                .foregroundStyle(palette.secondary)
+                AidenTextRow(title: name, status: status.line, detail: detail)
+            }
+            .buttonStyle(AidenTextRowButtonStyle())
+            Toggle(isOn: Binding(get: { status.isOn }, set: onToggle)) {
+                Text(verbatim: name)
+            }
+            .labelsHidden()
+            .aidenSwitchStyle()
+            .disabled(!canToggle)
+            .padding(.horizontal, stacked ? AidenSpacing.s : 0)
+            .padding(.bottom, stacked ? AidenSpacing.m : 0)
+            .padding(.trailing, stacked ? 0 : AidenSpacing.xs)
+        }
+        // The row's words start on the page margin; its pressed fill passes it.
+        .padding(.leading, -AidenSpacing.xs)
+        .aidenAnimation(.change, value: status.word)
+    }
+}
+
+/// Rows on the page itself, with a hairline between each two.
+struct AidenRuledRows<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Group(subviews: content()) { rows in
+            VStack(spacing: 0) {
+                ForEach(rows) { row in
+                    VStack(spacing: 0) {
+                        row
+                        if row.id != rows.last?.id {
+                            Rectangle()
+                                .fill(AidenSettingsTokens.separator(palette))
+                                .frame(height: 1 / displayScale)
+                                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                                .accessibilityHidden(true)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
                 }
-                .padding(.leading, AidenSettingsTokens.rowHPadding)
-                .padding(.vertical, AidenSettingsTokens.rowVPadding)
-                .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(AidenSettingsRowButtonStyle())
-            .accessibilityElement(children: .combine)
-            .accessibilityValue(accessibilityStatus)
-
-            trailing
-                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-        }
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: icon == nil ? nil : AidenSettingsTokens.iconColumnWidth))
-    }
-
-    @ViewBuilder private var trailing: some View {
-        switch status {
-        case let .toggle(isOn, lastRunFailed):
-            HStack(spacing: AidenSpacing.m) {
-                if lastRunFailed {
-                    Text("Failed")
-                        .aidenType(.rowValue)
-                        .foregroundStyle(palette.dangerText)
-                        .accessibilityHidden(true)
-                }
-                Toggle(isOn: Binding(get: { isOn }, set: onToggle)) {
-                    Text(verbatim: name)
-                }
-                .labelsHidden()
-                .aidenSwitchStyle()
-                .disabled(!canToggle)
-            }
-        case .running:
-            Text("Running")
-                .aidenType(.rowValue)
-                .foregroundStyle(palette.foreground)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private var accessibilityStatus: Text {
-        switch status {
-        case .toggle(_, lastRunFailed: true): Text("Last run failed")
-        case .toggle: Text("")
-        case .running: Text("Running")
         }
     }
 }
 
+/// A row on the page that opens something: words, an optional line under
+/// them, and a chevron that gives way to a spinner while the thing is on its way.
+struct AidenPageLinkRow: View {
+    let title: String
+    var detail: String?
+    var isBusy = false
+    let action: () -> Void
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: AidenSpacing.m) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title)
+                        .aidenType(.rowTitle)
+                        .foregroundStyle(isEnabled || isBusy ? palette.foreground : palette.secondary)
+                    if let detail {
+                        Text(verbatim: detail)
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                ZStack {
+                    Image(systemName: "chevron.right")
+                        .aidenType(.footnote)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(AidenSettingsTokens.chevron(palette))
+                        .opacity(isBusy ? 0 : 1)
+                    if isBusy { ProgressView().controlSize(.small) }
+                }
+                .aidenAnimation(.fade, value: isBusy)
+                .accessibilityHidden(true)
+            }
+            .padding(.horizontal, AidenSpacing.s)
+            .padding(.vertical, AidenSpacing.m)
+            .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AidenTextRowButtonStyle())
+        .padding(.horizontal, -AidenSpacing.xs)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 #Preview("Scheduled task rows") {
-    AidenGroupedCard {
-        AidenScheduledTaskRow(name: "Morning briefing", icon: nil, status: .toggle(isOn: true), onOpen: {}, onToggle: { _ in })
-        AidenScheduledTaskRow(name: "Triage crash reports", icon: nil, status: .running, onOpen: {}, onToggle: { _ in })
-        AidenScheduledTaskRow(name: "Nightly test sweep", icon: nil, status: .toggle(isOn: false, lastRunFailed: true), onOpen: {}, onToggle: { _ in })
-        AidenScheduledTaskRow(name: "Weekly report", detail: "Off", status: .toggle(isOn: false), onOpen: {}, onToggle: { _ in })
+    AidenRuledRows {
+        AidenScheduledTaskRow(name: "Morning briefing", detail: "Weekdays at 8:00 AM", status: .init(isOn: true), onOpen: {}, onToggle: { _ in })
+        AidenScheduledTaskRow(name: "Triage crash reports", detail: "Every hour", status: .init(isOn: true, word: .running), onOpen: {}, onToggle: { _ in })
+        AidenScheduledTaskRow(name: "Nightly test sweep", detail: "Every day at 2:00 AM", status: .init(isOn: false, word: .failed), onOpen: {}, onToggle: { _ in })
     }
     .padding()
 }

@@ -18,6 +18,10 @@ struct AidenDockRecent: Identifiable, Equatable {
     let route: AidenAppRoute
     let title: String
     let subtitle: String?
+    /// True when `subtitle` is already the row's status reason (e.g. a Bot's
+    /// attention reason), so the popover renders it directly in status tone
+    /// without duplicating or parsing English text.
+    var subtitleIsStatus: Bool = false
     let icon: Icon
     let status: Status
 
@@ -47,20 +51,18 @@ struct AidenDockRecentsList: Identifiable, Equatable {
     /// VoiceOver's name for the list.
     var title: String {
         switch tab {
-        case .chats: String(localized: "Recent chats")
+        case .chats, .inbox: String(localized: "Recent chats")
         case .bots: String(localized: "Recent Bots")
         case .workspaces: String(localized: "Recent workspaces")
-        case .inbox: String(localized: "Latest in Inbox")
         }
     }
 
     /// What it says with no rows.
     var emptyText: String {
         switch tab {
-        case .chats: String(localized: "No chats yet")
+        case .chats, .inbox: String(localized: "No chats yet")
         case .bots: String(localized: "No Bots yet")
         case .workspaces: String(localized: "No workspaces yet")
-        case .inbox: String(localized: "You’re all caught up")
         }
     }
 }
@@ -105,10 +107,12 @@ enum AidenDockRecents {
         }
         let rows = runningFirst(newest, isRunning: { AidenBotAttention.isRunning($0.bot) }).prefix(cap).map { row in
             let purpose = row.bot.purpose.trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = AidenBotAttention.reason(row.bot)
             return AidenDockRecent(
                 route: .bot(row.id),
                 title: row.bot.name,
-                subtitle: AidenBotAttention.reason(row.bot) ?? (purpose.isEmpty ? nil : purpose),
+                subtitle: reason ?? (purpose.isEmpty ? nil : purpose),
+                subtitleIsStatus: reason != nil,
                 icon: .bot(row.bot.avatar.semantic),
                 status: status(
                     running: AidenBotAttention.isRunning(row.bot),
@@ -161,37 +165,6 @@ enum AidenDockRecents {
             )
         }
         return AidenDockRecentsList(tab: .workspaces, rows: rows, footer: canStart ? .newWorkspaceChat : nil)
-    }
-
-    /// The top of the Inbox, in its own order: what needs the person, then
-    /// the updates.
-    static func inbox(_ inbox: AidenUnifiedInbox) -> AidenDockRecentsList {
-        let needsYou = inbox.needsYou.map { row(for: $0, needsYou: true) }
-        let updates = inbox.updates.map { row(for: $0, needsYou: false) }
-        var seen: Set<AidenAppRoute> = []
-        let rows = (needsYou + updates).filter { seen.insert($0.route).inserted }
-        return AidenDockRecentsList(tab: .inbox, rows: Array(rows.prefix(cap)), footer: nil)
-    }
-
-    private static func row(for row: AidenUnifiedInboxRow, needsYou: Bool) -> AidenDockRecent {
-        switch row.content {
-        case .chat(let chat, _):
-            AidenDockRecent(
-                route: row.route,
-                title: chat.title,
-                subtitle: row.workspaceName,
-                icon: .symbol("bubble"),
-                status: needsYou ? .needsYou : .none
-            )
-        case .bot(let bot):
-            AidenDockRecent(
-                route: row.route,
-                title: bot.name,
-                subtitle: AidenBotAttention.reason(bot),
-                icon: .bot(bot.avatar.semantic),
-                status: needsYou ? .needsYou : .none
-            )
-        }
     }
 
     private static func status(running: Bool, needsYou: Bool) -> AidenDockRecent.Status {

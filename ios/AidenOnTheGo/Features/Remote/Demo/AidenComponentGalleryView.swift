@@ -7,7 +7,7 @@ import SwiftUI
 /// control is live but answers only locally.
 struct AidenComponentGalleryView: View {
     enum Section: String, CaseIterable {
-        case bots, chat, inbox, workspace, git, devices, voice, kit
+        case bots, chat, inbox, workspace, git, devices, voice, rows, decisions, kit
     }
 
     static let launchArgument = "-AidenComponentGallery"
@@ -33,6 +33,8 @@ struct AidenComponentGalleryView: View {
                 case .git: AidenGalleryGit()
                 case .devices: AidenGalleryDevices()
                 case .voice: AidenGalleryVoice()
+                case .rows: AidenGalleryRows()
+                case .decisions: AidenGalleryDecisions()
                 case .kit: AidenGalleryKit()
                 }
             }
@@ -59,20 +61,13 @@ private struct AidenGalleryBots: View {
     var body: some View {
         ScrollView {
             VStack(spacing: AidenSpacing.xxl) {
-                AidenBotProfileHeader(avatar: .recipe(look), name: "Relay", line: "Working on Release notes", state: .writing)
+                AidenBotProfileHeader(avatar: .recipe(look), name: "Relay", purpose: "Keeps the release on track", stateLine: "Working", state: .writing)
                 VStack(spacing: AidenSpacing.xxl) {
-                    AidenBotActionTiles([
-                        AidenBotActionTile(id: "chat", symbol: "bubble.left", title: "Chat", action: {}),
-                        AidenBotActionTile(id: "memory", symbol: "sdcard", title: "Memory", badge: "3", action: {}),
-                        AidenBotActionTile(id: "routines", symbol: "repeat", title: "Routines", action: {}),
-                    ])
-                    AidenBotCanUseCard(items: [
-                        AidenBotCapabilityItem(id: "mac", symbol: "desktopcomputer", title: "This Mac", access: .allowed),
-                        AidenBotCapabilityItem(id: "shell", symbol: "terminal", title: "Shell commands", access: .asksFirst),
-                        AidenBotCapabilityItem(id: "mail", symbol: "envelope", title: "Mail", access: .allowed),
-                        AidenBotCapabilityItem(id: "web", symbol: "globe", title: "The web", access: .off),
-                        AidenBotCapabilityItem(id: "files", symbol: "folder", title: "Files", access: .allowed),
-                    ], onManage: {})
+                    AidenSettingsSection {
+                        AidenSettingsRow(icon: "bubble.left", title: "Chat", accessory: .chevron) {}
+                        AidenSettingsRow(icon: "sdcard", title: "Memory", accessory: .valueChevron("3")) {}
+                        AidenSettingsRow(icon: "repeat", title: "Routines", accessory: .chevron) {}
+                    }
                     AidenSettingsSection("Look") {
                         AidenBotLookPicker(selection: $look, onMore: {})
                     }
@@ -82,7 +77,7 @@ private struct AidenGalleryBots: View {
                                 icon: "circle.fill",
                                 title: LocalizedStringKey(bot.name),
                                 subtitle: LocalizedStringKey(bot.purpose),
-                                accessory: .chip(LocalizedStringKey(bot.sessionState.rawValue), tone: bot.health == .ready ? .neutral : .warning)
+                                accessory: .status(LocalizedStringKey(bot.sessionState.rawValue), tone: bot.health == .ready ? .neutral : .warning)
                             )
                         }
                     }
@@ -120,14 +115,8 @@ private struct AidenGalleryChat: View {
                     AidenRunChangedFile(path: "docs/release-notes.md", additions: 3, deletions: 1),
                     AidenRunChangedFile(path: "README.md", additions: 1, deletions: 1),
                 ],
-                isCommitting: busy,
-                onReview: {},
-                onCommit: { busy.toggle() }
+                onReview: {}
             )
-            AidenSummaryChipRow {
-                AidenSummaryChip(symbol: "folder", title: "Aiden Agent", action: {})
-                AidenSummaryChip(symbol: "arrow.triangle.branch", title: "feature/mobile")
-            }
         }
     }
 }
@@ -172,17 +161,18 @@ private struct AidenGalleryWorkspace: View {
     var body: some View {
         AidenLargeTitlePage("Workspace", subtitle: "Aiden Agent · feature/mobile") {
             AidenSearchScopeBar(selection: $scope)
-            AidenSettingsSection("Scheduled") {
+            AidenSectionCaption("Scheduled")
+            AidenRuledRows {
                 AidenScheduledTaskRow(
-                    name: "Morning brief", detail: "Next: tomorrow 8:00 AM",
-                    status: .toggle(isOn: tasks["brief"] ?? false),
+                    name: "Morning brief", detail: "Weekdays at 8:00 AM",
+                    status: .init(isOn: tasks["brief"] ?? false),
                     onOpen: {}, onToggle: { tasks["brief"] = $0 }
                 )
-                AidenScheduledTaskRow(name: "Back up notes", detail: "Running now", status: .running, onOpen: {}, onToggle: { _ in })
-                AidenScheduledTaskRow(name: "Triage new issues", detail: "Last run failed 2h ago", status: .toggle(isOn: false, lastRunFailed: true), onOpen: {}, onToggle: { _ in })
+                AidenScheduledTaskRow(name: "Back up notes", detail: "Every hour", status: .init(isOn: true, word: .running), onOpen: {}, onToggle: { _ in })
+                AidenScheduledTaskRow(name: "Triage new issues", detail: "Every day at 2:00 AM", status: .init(isOn: false, word: .failed), onOpen: {}, onToggle: { _ in })
                 AidenScheduledTaskRow(
-                    name: "Weekly report", detail: "Off",
-                    status: .toggle(isOn: tasks["report"] ?? false),
+                    name: "Weekly report", detail: "Mondays at 9:00 AM",
+                    status: .init(isOn: tasks["report"] ?? false),
                     onOpen: {}, onToggle: { tasks["report"] = $0 }
                 )
             }
@@ -191,7 +181,7 @@ private struct AidenGalleryWorkspace: View {
 }
 
 private struct AidenGalleryGit: View {
-    @State private var included: Set<String> = ["Sources/Upload/Uploader.swift", "Tests/UploaderTests.swift"]
+    private let included: Set<String> = ["Sources/Upload/Uploader.swift", "Tests/UploaderTests.swift"]
     @State private var message = ""
 
     var body: some View {
@@ -204,9 +194,6 @@ private struct AidenGalleryGit: View {
             ],
             included: included,
             message: $message,
-            onToggleFile: { file in
-                if included.contains(file.id) { included.remove(file.id) } else { included.insert(file.id) }
-            },
             onCommit: {}
         )
     }
@@ -229,7 +216,6 @@ private struct AidenGalleryDevices: View {
                         machine: computer.kind == .mac ? AidenMachineLook(kind: index == 0 ? .imac : .macbook, finish: finish) : nil,
                         title: LocalizedStringKey(computer.name),
                         subtitle: LocalizedStringKey(computer.power.title),
-                        statusTone: computer.power.tone,
                         isSelected: selected == computer.id,
                         isEnabled: computer.power == .online,
                         action: { selected = computer.id }
@@ -237,12 +223,12 @@ private struct AidenGalleryDevices: View {
                 }
             }
             AidenStatHero(value: "48,210", caption: "Tokens this week")
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             AidenStatHero(value: "", caption: "Tokens on Build Server", isPlaceholder: true)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             Button("Edit Studio Mac") { editing = true }
                 .buttonStyle(AidenCapsuleButtonStyle(kind: .raised, fullWidth: true))
-            AidenScanViewfinder()
-                .frame(maxWidth: 260)
-                .frame(maxWidth: .infinity)
+            AidenGalleryScanFrames()
         }
         .sheet(isPresented: $editing) {
             AidenMachineEditSheet(
@@ -253,6 +239,27 @@ private struct AidenGalleryDevices: View {
                 onCancel: { editing = false }
             )
         }
+    }
+}
+
+/// The pairing frame at rest, on a code, and once the computer agreed.
+private struct AidenGalleryScanFrames: View {
+    var body: some View {
+        HStack(spacing: AidenSpacing.m) {
+            frame(code: false, isConnected: false)
+            frame(code: true, isConnected: false)
+            frame(code: true, isConnected: true)
+        }
+        .frame(height: 140)
+        .aidenDarkSurface()
+    }
+
+    private func frame(code: Bool, isConnected: Bool) -> some View {
+        GeometryReader { proxy in
+            let quad = AidenScanQuad(CGRect(origin: .zero, size: proxy.size).insetBy(dx: 24, dy: 40))
+            AidenScanFrame(resting: quad, code: code ? quad : nil, isConnected: isConnected)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
     }
 }
 
@@ -278,10 +285,138 @@ private struct AidenGalleryVoice: View {
     }
 }
 
+/// A compact page as the areas build it: its own header, then rows straight
+/// on the canvas under quiet headings.
+private struct AidenGalleryRows: View {
+    @State private var selected = "triage"
+    @State private var stepsShown = false
+    @Environment(\.aidenPalette) private var palette
+    private let now = Date()
+
+    var body: some View {
+        List {
+            AidenListSectionHeader(title: "Needs you", count: 2)
+            row("approval", AidenTextRow(
+                title: "Fix the flaky upload test", status: AidenRowStatus("Needs approval", tone: .warning),
+                detail: "Aiden Agent", time: time(300), spokenTime: spoken(300), isUnread: true
+            ))
+            row("failed", AidenTextRow(
+                title: "Refactor the settings screen", status: AidenRowStatus("Failed", tone: .danger),
+                detail: "Aiden Agent · Offline", time: time(3 * 3600), spokenTime: spoken(3 * 3600), isDimmed: true
+            ))
+            AidenListSectionHeader(title: "Recent", action: {})
+            row("draft", AidenTextRow(title: "Draft release notes", time: time(20), spokenTime: spoken(20)))
+            row("triage", AidenTextRow(
+                title: "Triage new crash reports before the next build", time: time(26 * 3600),
+                spokenTime: spoken(26 * 3600), marks: [.fork, .pinned]
+            ))
+            row("scout", AidenTextRow(
+                title: "Scout", status: AidenRowStatus("Working", tone: .working), detail: "Reading 3 new emails",
+                time: time(5 * 24 * 3600), spokenTime: spoken(5 * 24 * 3600),
+                leading: { AidenMachineChipImage(kind: .imac, finish: .blue, size: 40) }
+            ))
+            VStack(alignment: .leading, spacing: 0) {
+                AidenQuietLine(
+                    "Worked for 3m, 6 steps", detail: "1 failed", detailTone: .danger, isExpanded: stepsShown
+                ) { stepsShown.toggle() }
+                if stepsShown { AidenQuietLine("Read 4 files") }
+                AidenQuietLine("1 running in the background") {}
+            }
+            .padding(.horizontal, AidenSpacing.s)
+            .aidenListRow()
+            AidenPlainNotice("Bots unavailable", message: "Allow Bots for this phone in Aiden on Studio Mac.") {
+                Button("Open Computers") {}.buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            }
+            .padding(.vertical, AidenSpacing.xxl)
+            .aidenListRow()
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(palette.canvas.ignoresSafeArea())
+        .safeAreaInset(edge: .top, spacing: 0) {
+            AidenPageHeader(title: "Needs you", backIdentifier: "gallery.back", onBack: {}) {
+                Button("Catch up") {}.buttonStyle(AidenChromeTextButtonStyle())
+            }
+            .background(palette.canvas)
+        }
+    }
+
+    private func row(_ id: String, _ content: some View) -> some View {
+        Button { selected = id } label: { content }
+            .buttonStyle(AidenTextRowButtonStyle())
+            .accessibilityAddTraits(selected == id ? .isSelected : [])
+            .aidenListRow(isSelected: selected == id)
+    }
+
+    private func time(_ age: TimeInterval) -> String { AidenRowTime.text(for: now - age, now: now) }
+    private func spoken(_ age: TimeInterval) -> String { AidenRowTime.spoken(for: now - age, now: now) }
+}
+
+private struct AidenGalleryDecisions: View {
+    @State private var address = "192.168.1.20"
+    @State private var name = ""
+    @State private var period = "Weekly"
+    @State private var scope = AidenSearchScope.all
+    @State private var showsError = true
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenCodeTypography) private var codeTypography
+
+    var body: some View {
+        AidenLargeTitlePage("Decisions") {
+            AidenDecisionCard(title: "Run this on Studio Mac?", message: "Runs the upload tests in this project.") {
+                Text(verbatim: "npm run test:upload")
+                    .font(codeTypography.swiftUIFont())
+                    .foregroundStyle(palette.foreground)
+                    .padding(AidenSpacing.m)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.canvas, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
+            } actions: {
+                Button("Deny") {}.buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                Button("Allow once") {}.buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+            }
+            AidenDecisionCard(title: "Make this a routine?", message: "Every day at 9:00.") {
+                Button("Not now") {}.buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                Button("Turn on") {}.buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+            }
+            AidenLabeledField("Address", error: showsError ? "That isn't an address on this network." : nil) {
+                TextField("Address", text: $address)
+                    .onChange(of: address) { showsError = false }
+            }
+            AidenLabeledField("What should it help with?") {
+                TextField(
+                    "What should it help with?",
+                    text: $name,
+                    prompt: Text("You can also tell it in chat").foregroundStyle(palette.secondary),
+                    axis: .vertical
+                )
+                .lineLimit(3...6)
+            }
+            AidenPillSegmentedControl(
+                selection: $period, options: ["Daily", "Weekly", "Monthly"], accessibilityLabel: "Period"
+            ) { "\($0)" }
+            AidenSearchScopeBar(selection: $scope)
+            Capsule()
+                .fill(AidenSettingsTokens.track(palette))
+                .frame(height: AidenSpacing.xxxl)
+                .overlay(alignment: .leading) { Capsule().fill(palette.accent).frame(width: 140) }
+                .accessibilityHidden(true)
+            Text("Point at the code on your computer")
+                .aidenType(.control)
+                .foregroundStyle(.white)
+                .padding(AidenSpacing.l)
+                .frame(maxWidth: .infinity)
+                .background(AidenPalette.cameraScrim)
+                .background(.white)
+            AidenDangerTextRow("Forget this computer") {}
+        }
+    }
+}
+
 private struct AidenGalleryKit: View {
     var body: some View {
         AidenLargeTitlePage("Kit", subtitle: "Shared pieces every lane builds on") {
             AidenStatHero(value: "1,284", caption: "Messages this month")
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             AidenSettingsSection("Buttons") {
                 VStack(spacing: AidenSpacing.m) {
                     Button("Primary") {}.buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
@@ -293,9 +428,10 @@ private struct AidenGalleryKit: View {
             }
             AidenSettingsSection("Chips") {
                 HStack(spacing: AidenSpacing.s) {
-                    AidenStatusChip("Online", tone: .success)
-                    AidenStatusChip("Asleep", tone: .warning)
-                    AidenStatusChip("Failed", tone: .danger)
+                    AidenStatusText("Online", tone: .success)
+                    AidenStatusText("Working", tone: .working)
+                    AidenStatusText("Asleep", tone: .warning)
+                    AidenStatusText("Failed", tone: .danger, detail: "Studio Mac")
                 }
                 .padding(AidenSpacing.l)
             }

@@ -70,7 +70,7 @@ private struct AidenConfirmCoverStage<Card: View>: View {
             return
         }
         let hiding = change
-        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.22)) {
+        withAnimation(AidenMotion.change.animation(reduceMotion: reduceMotion)) {
             isShown = false
         } completion: {
             if change == hiding { onGone() }

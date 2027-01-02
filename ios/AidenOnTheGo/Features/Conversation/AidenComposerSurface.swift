@@ -1,42 +1,15 @@
 import SwiftUI
 import UIKit
-
-/// Short, single-line sample prompts for Home's empty composer so the field
-/// stays single-line at rest on every compact iPhone width.
-enum AidenHomeComposerPlaceholder {
-    static let prompts: [String] = [
-        String(localized: "Ask anything…"),
-        String(localized: "Let’s build…"),
-        String(localized: "Plan something…"),
-        String(localized: "Start a task…"),
-    ]
-
-    static var defaultPrompt: String { prompts[0] }
-
-    static func prompt(at index: Int) -> String {
-        guard !prompts.isEmpty else { return "" }
-        return prompts[abs(index) % prompts.count]
-    }
-}
+import UIKit.UIGestureRecognizerSubclass
 
 /// What a composer offers. Everything that changes with the conversation's
 /// moment-to-moment state is in `AidenComposerControls`.
 struct AidenComposerConfig: Equatable {
     var placeholder: String
-    /// Stable VoiceOver label for the text field when `placeholder` cycles visually.
-    var fieldAccessibilityLabel: String? = nil
-    /// Renders the placeholder as an animatable SwiftUI overlay instead of UIKit's
-    /// static `prompt:`, allowing smooth fade-out / fade-in transitions.
-    var usesAnimatedPlaceholderOverlay = false
-    /// Opacity of the animated placeholder overlay (`0...1`).
-    var placeholderOpacity: Double = 1
     var showsModelChip: Bool
     var showsMic: Bool
     var showsAttachments: Bool
     var maxLines: Int
-    /// One round button for Send and Talk: tap Talk for the mic's own action,
-    /// or hold it to dictate into the field, with the level meter beside it.
-    var holdToTalk = false
 
     /// `model` names the chat's model; nil when the chat has no model to show.
     static func chat(model: String?) -> Self {
@@ -59,27 +32,6 @@ struct AidenComposerConfig: Equatable {
             maxLines: 6
         )
     }
-
-    /// Home's composer starts a new chat: no model to show yet and nothing to
-    /// attach to. Tapping Talk starts a voice chat; holding it dictates into
-    /// the field, and the words stay there when it's let go. The mic beside
-    /// it dictates with a tap.
-    static func home(
-        placeholder: String = AidenHomeComposerPlaceholder.defaultPrompt,
-        placeholderOpacity: Double = 1
-    ) -> Self {
-        Self(
-            placeholder: placeholder,
-            fieldAccessibilityLabel: AidenHomeComposerPlaceholder.defaultPrompt,
-            usesAnimatedPlaceholderOverlay: true,
-            placeholderOpacity: placeholderOpacity,
-            showsModelChip: false,
-            showsMic: true,
-            showsAttachments: false,
-            maxLines: 5,
-            holdToTalk: true
-        )
-    }
 }
 
 /// The conversation's current say over the composer's controls.
@@ -93,12 +45,8 @@ struct AidenComposerControls: Equatable {
     /// False while another control takes the mic's place.
     var offersMic = true
     var micIsEnabled = true
-    /// What the mic does when it isn't dictating into the field: Home's
-    /// starts a voice chat instead.
-    var micLabel = String(localized: "Start voice input")
-    var micHint: String? = nil
     var submitsOnReturn = false
-    /// What takes Send's place while there's nothing to send (Home's Live call).
+    /// What takes Send's place while there's nothing to send (a Live call).
     var idleAction: AidenComposerIdleAction? = nil
 }
 
@@ -169,10 +117,10 @@ struct AidenComposerSurface<
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     @AidenComposerActionSize private var actionSize
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
     @Bindable private var session: AidenComposerSession
+    @State private var fieldBridge = AidenComposerFieldBridge()
 
     private let config: AidenComposerConfig
     private let controls: AidenComposerControls
@@ -180,7 +128,6 @@ struct AidenComposerSurface<
     private let onStop: (() -> Void)?
     private let onToggleVoice: (() -> Void)?
     private let onIdleAction: (() -> Void)?
-    private let onFocusChange: ((Bool) -> Void)?
     private let accessory: Accessory
     private let attachButton: AttachButton
     private let modelChip: ModelChip
@@ -195,7 +142,6 @@ struct AidenComposerSurface<
         onStop: (() -> Void)?,
         onToggleVoice: (() -> Void)? = nil,
         onIdleAction: (() -> Void)? = nil,
-        onFocusChange: ((Bool) -> Void)? = nil,
         @ViewBuilder accessory: () -> Accessory = { EmptyView() },
         @ViewBuilder attachButton: () -> AttachButton = { EmptyView() },
         @ViewBuilder modelChip: () -> ModelChip = { EmptyView() },
@@ -209,7 +155,6 @@ struct AidenComposerSurface<
         self.onStop = onStop
         self.onToggleVoice = onToggleVoice
         self.onIdleAction = onIdleAction
-        self.onFocusChange = onFocusChange
         self.accessory = accessory()
         self.attachButton = attachButton()
         self.modelChip = modelChip()
@@ -256,12 +201,9 @@ struct AidenComposerSurface<
             // The surface is stable around its own controls: plain, not
             // interactive, glass, so streamed updates don't recompute it.
             .aidenComposerGlass()
-        }
-        // A finger can't let go of a button that's gone, or of a phone that
-        // left the app: either ends the hold, and keeps what was said.
-        .onDisappear(perform: endAbandonedHold)
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { endAbandonedHold() }
+            .background { AidenComposerKeyboardDismissal() }
+            .environment(\.aidenComposerFieldBridge, fieldBridge)
+            .environment(\.aidenComposerDoubleTapGuard, fieldBridge)
         }
     }
 
@@ -271,7 +213,7 @@ struct AidenComposerSurface<
         if let error = session.voiceErrorMessage, !session.isRecording {
             Text(error)
                 .font(.caption)
-                .foregroundStyle(.red)
+                .foregroundStyle(palette.dangerText)
         }
     }
 
@@ -309,33 +251,23 @@ struct AidenComposerSurface<
     }
 
     /// The run controls take a further line of their own if they need it.
-    /// The primary action never moves between layouts: a layout change would
-    /// make a new button under a finger that's holding it.
     private var chipLineControls: some View {
         VStack(alignment: .leading, spacing: AidenSpacing.xs) {
             chip
-            if usesPrimaryAction {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: AidenSpacing.xs) {
                     attachment
                     Spacer(minLength: 0)
-                    holdToTalkActions
+                    actions
                 }
-            } else {
-                ViewThatFits(in: .horizontal) {
+                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
                     HStack(spacing: AidenSpacing.xs) {
                         attachment
-                        Spacer(minLength: 0)
-                        actions
+                        mic
                     }
-                    VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                        HStack(spacing: AidenSpacing.xs) {
-                            attachment
-                            mic
-                        }
-                        HStack(spacing: AidenSpacing.xs) {
-                            Spacer(minLength: 0)
-                            runControls
-                        }
+                    HStack(spacing: AidenSpacing.xs) {
+                        Spacer(minLength: 0)
+                        runControls
                     }
                 }
             }
@@ -355,28 +287,22 @@ struct AidenComposerSurface<
     private var field: some View {
         let verticalInset = AidenSpacing.s
         return TextField(
-            config.fieldAccessibilityLabel ?? config.placeholder,
-            text: fieldText,
-            prompt: config.usesAnimatedPlaceholderOverlay
-                ? Text("")
-                : Text(config.placeholder).foregroundStyle(palette.secondary),
+            config.placeholder,
+            text: $session.text,
+            prompt: Text(config.placeholder).foregroundStyle(palette.secondary),
             axis: .vertical
         )
-            .overlay(alignment: .leading) {
-                if config.usesAnimatedPlaceholderOverlay, session.text.isEmpty {
-                    Text(config.placeholder)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
-                        .opacity(config.placeholderOpacity)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
             .lineLimit(AidenComposerLayout.lineRange(maxLines: config.maxLines))
-            .background(AidenComposerFieldReach(request: session.keyboardRequest, onFocusChange: onFocusChange))
+            .background(AidenComposerFieldReach(request: session.keyboardRequest))
             .padding(.horizontal, isStacked ? AidenSpacing.m : AidenSpacing.xs)
             .padding(.leading, !isStacked && !config.showsAttachments ? AidenSpacing.s : 0)
             .padding(.vertical, verticalInset)
+            .aidenComposerTextReach(isStacked ? AidenSpacing.s : 0) {
+                guard !controls.fieldIsDisabled, !session.isVoiceBusy else { return }
+                if !fieldBridge.consumeDriftedDoubleTap() {
+                    session.raiseKeyboard()
+                }
+            }
             .frame(
                 minHeight: isStacked ? nil : actionSize,
                 maxHeight: AidenComposerLayout.fieldHeight(
@@ -387,9 +313,7 @@ struct AidenComposerSurface<
                 )
             )
             .fixedSize(horizontal: false, vertical: true)
-            // Hold to talk keeps the field, and so the keyboard, while the mic
-            // works; the words it writes are the only edit until it's done.
-            .disabled(controls.fieldIsDisabled || (session.isVoiceBusy && !usesPrimaryAction))
+            .disabled(controls.fieldIsDisabled || session.isVoiceBusy)
             .submitLabel(controls.submitsOnReturn ? .send : .return)
             .onSubmit {
                 guard controls.submitsOnReturn, onStop == nil else { return }
@@ -397,26 +321,10 @@ struct AidenComposerSurface<
             }
     }
 
-    /// While dictation writes the field, typing waits for it.
-    private var fieldText: Binding<String> {
-        guard usesPrimaryAction else { return $session.text }
-        return Binding(
-            get: { session.text },
-            set: { newValue in
-                guard !session.isVoiceBusy else { return }
-                session.text = newValue
-            }
-        )
-    }
-
     @ViewBuilder
     private var actions: some View {
-        if usesPrimaryAction {
-            holdToTalkActions
-        } else {
-            mic
-            runControls
-        }
+        mic
+        runControls
     }
 
     @ViewBuilder
@@ -474,103 +382,13 @@ struct AidenComposerSurface<
             .frame(width: actionSize, height: actionSize)
         }
         .disabled(!session.isRecording && (!controls.micIsEnabled || session.isVoiceBusy))
-        .accessibilityLabel(session.isRecording ? String(localized: "Stop voice input") : controls.micLabel)
-        .accessibilityHint(session.isRecording ? "" : controls.micHint ?? "")
+        .accessibilityLabel(session.isRecording ? String(localized: "Stop voice input") : String(localized: "Start voice input"))
     }
 
     /// Dictation ends before Send reads the words, so nothing lands after it.
     private func send() {
         session.stopVoice()
         onSend()
-    }
-
-    // MARK: Hold to talk
-
-    /// A run's Stop keeps the usual controls.
-    private var usesPrimaryAction: Bool { config.holdToTalk && onStop == nil }
-
-    @ViewBuilder
-    private var holdToTalkActions: some View {
-        if session.isRecording {
-            AidenAudioLevelMeter(levels: session.audioLevels, maxHeight: 20)
-                .padding(.horizontal, AidenSpacing.xs)
-                // As tall as Talk, so a bottom-aligned row centres it on Stop.
-                .frame(height: actionSize)
-                .transition(reduceMotion ? .identity : .opacity)
-        } else if config.showsMic, controls.offersMic {
-            dictateButton
-        }
-        // Live voice takes Talk's place while the field is empty, as it takes
-        // Send's in a chat; the mic beside it still dictates.
-        if let idle = controls.idleAction, let onIdleAction,
-           !session.hasContent, !session.isRecording {
-            AidenComposerIdleActionButton(idle: idle, action: onIdleAction)
-        } else {
-            holdToTalkPrimaryAction
-        }
-    }
-
-    private var holdToTalkPrimaryAction: some View {
-        AidenComposerPrimaryAction(
-            state: .resolve(
-                hasText: session.hasContent,
-                canSend: controls.canSend ?? session.hasContent,
-                isRunning: false,
-                canStop: false,
-                // Talk stays put while the mic starts, so a hold isn't cut short.
-                voiceAvailable: config.showsMic && controls.offersMic && controls.micIsEnabled,
-                isRecording: session.isRecording
-            ),
-            onSend: send,
-            onTalkTap: talkTapped,
-            onHoldBegan: { Task { await session.beginHoldToTalk() } },
-            onHoldEnded: { Task { await session.endHoldToTalk() } },
-            onDictate: dictate,
-            sendLabel: controls.sendLabel,
-            talkLabel: controls.micLabel,
-            talkHint: controls.micHint
-        )
-    }
-
-    /// The mic beside Talk dictates with a tap, the way a hold does, for
-    /// anyone who'd rather not hold, VoiceOver among them.
-    private var dictateButton: some View {
-        Button(action: dictate) {
-            Image(systemName: "mic")
-                .font(.body.weight(.medium))
-                .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
-                .frame(width: actionSize, height: actionSize)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.primary)
-        .disabled(!controls.micIsEnabled || session.isVoiceBusy)
-        .accessibilityLabel(Text("Dictate"))
-        .accessibilityHint(Text("Turns what you say into text in the field."))
-    }
-
-    private func dictate() {
-        guard !session.isVoiceBusy else { return }
-        Task { await session.toggleVoice() }
-    }
-
-    private func endAbandonedHold() {
-        guard session.isHoldingToTalk else { return }
-        Task { await session.endHoldToTalk() }
-    }
-
-    /// A tap while recording ends it and keeps the words; otherwise it's the
-    /// mic's own action (Home's voice chat), once the mic is free.
-    private func talkTapped() {
-        if session.isRecording {
-            Task { await session.toggleVoice() }
-        } else if session.isVoiceBusy {
-            return
-        } else if let onToggleVoice {
-            onToggleVoice()
-        } else {
-            Task { await session.toggleVoice() }
-        }
     }
 }
 
@@ -617,23 +435,85 @@ struct AidenComposerIdleActionButton: View {
 /// Stop stays its own control, apart from the busy pill.
 struct AidenComposerStopButton: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @AidenComposerActionSize private var actionSize
     let label: String
     let isEnabled: Bool
     let action: () -> Void
 
     var body: some View {
+        let solid = palette.solidFill(.accent)
         Button(action: action) {
             Image(systemName: "stop.fill")
                 .font(.body.weight(.semibold))
                 .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
-                .foregroundStyle(palette.danger)
+                .foregroundStyle(isEnabled ? Color(aidenHex: solid.contentHex) : palette.secondary)
                 .frame(width: actionSize, height: actionSize)
-                .background(palette.danger.opacity(0.14), in: Circle())
+                .background(
+                    isEnabled
+                        ? Color(aidenHex: solid.fillHex)
+                        : palette.foreground.opacity(colorScheme == .dark ? 0.18 : 0.12),
+                    in: Circle()
+                )
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .accessibilityLabel(label)
+    }
+}
+
+/// Steer or Queue while a response runs. A tap on the mode's name sends in that
+/// mode (touch and hold for the menu), and the chevron opens the same menu.
+/// Shared by Workspace chats and Bot chats.
+struct AidenComposerRunInputPill<ModeMenu: View>: View {
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let title: String
+    let actionLabel: String
+    let canSubmit: Bool
+    let onSubmit: () -> Void
+    @ViewBuilder let modeMenu: () -> ModeMenu
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Menu {
+                modeMenu()
+            } label: {
+                Text(title)
+                    .aidenType(.control)
+                    .fontWeight(.semibold)
+                    .contentTransition(reduceMotion ? .opacity : .interpolate)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 4)
+                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+            } primaryAction: {
+                onSubmit()
+            }
+            .accessibilityLabel(actionLabel)
+            .accessibilityHint(String(localized: "Touch and hold to choose Steer or Queue"))
+
+            Menu {
+                modeMenu()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.bold))
+                    .padding(.leading, 4)
+                    .padding(.trailing, 12)
+                    .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
+            }
+            .accessibilityLabel(String(localized: "Choose message action"))
+        }
+        .foregroundStyle(canSubmit ? palette.foreground : palette.secondary)
+        .background(
+            palette.softFill,
+            // Large text fills the pill's height, so its tint gives back the inset.
+            in: Capsule().inset(by: dynamicTypeSize.isAccessibilitySize ? 0 : 7)
+        )
+        .aidenAnimation(.choose, value: title)
+        .aidenAnimation(.fade, value: canSubmit)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
     }
 }
 
@@ -680,7 +560,7 @@ struct AidenComposerAttachButton: View {
                 .foregroundStyle(palette.foreground)
                 .frame(width: actionSize, height: actionSize)
                 .rotationEffect(.degrees(isOpen ? 45 : 0))
-                .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.1), value: isOpen)
+                .aidenAnimation(.choose, value: isOpen)
                 .opacity(isBusy ? 0.48 : 1)
                 .overlay(alignment: .bottomTrailing) {
                     if isBusy, showsSpinner {
@@ -709,10 +589,7 @@ struct AidenComposerAttachButton: View {
                 },
             including: (!isOpen && onLongPress != nil) ? .all : .none
         )
-        .sensoryFeedback(
-            .impact(flexibility: .soft, intensity: 0.7),
-            trigger: longPressFeedbackSequence
-        )
+        .aidenHaptic(.soft, trigger: longPressFeedbackSequence)
         .accessibilityLabel("Add attachment")
         .accessibilityValue(isOpen ? "Open" : "Closed")
         .accessibilityHint(hint)
@@ -796,7 +673,7 @@ struct AidenComposerListeningBar: View {
                 .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: session.isRecording)
+        .aidenAnimation(.fade, value: session.isRecording)
     }
 }
 
@@ -917,6 +794,210 @@ extension View {
             if bottomInset != nil { action() }
         }
     }
+
+    /// Extends the field's tap-to-focus reach `gap` points downward across the
+    /// vertical row gap to the controls row below without creating an extra
+    /// accessibility element. Sits behind the row's own 44pt control targets.
+    func aidenComposerTextReach(_ gap: CGFloat, onTap: @escaping () -> Void) -> some View {
+        background(alignment: .bottom) {
+            Color.clear
+                .frame(height: max(0, gap))
+                .contentShape(.rect)
+                .onTapGesture(perform: onTap)
+                .offset(y: max(0, gap))
+                .allowsHitTesting(gap > 0.5)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+// MARK: - Keyboard Dismiss Padding
+
+/// Sets `keyboardLayoutGuide.keyboardDismissPadding` on the window's root view
+/// to the composer's height so dragging down from any transcript begins
+/// lowering the keyboard the instant the finger hits the composer's top edge.
+/// Uses 100% public UIKit APIs with zero negative safe-area intrusion.
+struct AidenComposerKeyboardDismissal: UIViewRepresentable {
+    var isActive: Bool = true
+
+    func makeUIView(context: Context) -> PaddingView {
+        let view = PaddingView()
+        view.isActive = isActive
+        return view
+    }
+
+    func updateUIView(_ view: PaddingView, context: Context) {
+        guard view.isActive != isActive else { return }
+        view.isActive = isActive
+        view.setNeedsLayout()
+    }
+
+    static func dismantleUIView(_ view: PaddingView, coordinator: ()) {
+        view.detach()
+    }
+
+    final class PaddingView: UIView {
+        private final class OwnerStack {
+            private struct Entry {
+                weak var view: PaddingView?
+            }
+            private var entries: [Entry] = []
+
+            func pushOrPromote(_ view: PaddingView) {
+                entries.removeAll { $0.view == nil || $0.view === view }
+                entries.append(Entry(view: view))
+            }
+
+            func remove(_ view: PaddingView) {
+                entries.removeAll { $0.view == nil || $0.view === view }
+            }
+
+            var top: PaddingView? {
+                entries.removeAll { $0.view == nil }
+                return entries.last?.view
+            }
+        }
+
+        private static let stacksByOwner = NSMapTable<UIView, OwnerStack>.weakToStrongObjects()
+
+        var isActive: Bool = true
+        private weak var owner: UIView?
+
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            accessibilityElementsHidden = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            owner = window?.rootViewController?.view
+            setNeedsLayout()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard let owner else { return }
+            let stack = Self.stack(for: owner)
+            if isActive, window != nil, !isHidden, alpha > 0.01, bounds.height > 0 {
+                stack.pushOrPromote(self)
+                Self.applyTopPadding(in: owner, stack: stack)
+            } else {
+                stack.remove(self)
+                Self.applyTopPadding(in: owner, stack: stack)
+            }
+        }
+
+        func detach() {
+            if let owner {
+                let stack = Self.stack(for: owner)
+                stack.remove(self)
+                Self.applyTopPadding(in: owner, stack: stack)
+            }
+            owner = nil
+        }
+
+        private static func stack(for owner: UIView) -> OwnerStack {
+            if let existing = stacksByOwner.object(forKey: owner) {
+                return existing
+            }
+            let created = OwnerStack()
+            stacksByOwner.setObject(created, forKey: owner)
+            return created
+        }
+
+        private static func applyTopPadding(in owner: UIView, stack: OwnerStack) {
+            let targetHeight: CGFloat = if let active = stack.top, active.window != nil, !active.isHidden, active.alpha > 0.01 {
+                active.bounds.height
+            } else {
+                0
+            }
+            if abs(owner.keyboardLayoutGuide.keyboardDismissPadding - targetHeight) > 0.5 {
+                owner.keyboardLayoutGuide.keyboardDismissPadding = targetHeight
+            }
+        }
+    }
+}
+
+// MARK: - Composer Double-Tap Policy
+
+/// Pure rules detecting a drifted second half of a double-tap on the last
+/// visible line of the composer that slipped downward onto the controls row
+/// (such as the model chip). Pointer clicks and VoiceOver activations never match.
+nonisolated enum AidenComposerDoubleTapPolicy {
+    struct TextTap: Equatable, Sendable {
+        let point: CGPoint
+        let began: TimeInterval
+        let ended: TimeInterval
+        let text: String
+    }
+
+    struct WindowTouch: Equatable, Sendable {
+        let pointInField: CGPoint
+        let time: TimeInterval
+        let isDirectTouch: Bool
+    }
+
+    static let maxFirstTapDuration: TimeInterval = 0.35
+    static let maxTapInterval: TimeInterval = 0.4
+    static let maxStaleAge: TimeInterval = 0.6
+    static let maxHorizontalDrift: CGFloat = 30
+    static let maxVerticalDriftBelowField: CGFloat = 34
+    static let maxFirstTapMovement: CGFloat = 10
+
+    static func isDriftedSecondTap(
+        firstTap: TextTap,
+        currentText: String,
+        fieldMaxY: CGFloat,
+        secondTouch: WindowTouch,
+        now: TimeInterval
+    ) -> Bool {
+        guard secondTouch.isDirectTouch,
+              !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              firstTap.text == currentText,
+              secondTouch.time > firstTap.began,
+              secondTouch.time - firstTap.ended < maxTapInterval,
+              now - secondTouch.time < maxStaleAge
+        else {
+            return false
+        }
+        let dx = abs(secondTouch.pointInField.x - firstTap.point.x)
+        let y = secondTouch.pointInField.y
+        return dx <= maxHorizontalDrift
+            && y > fieldMaxY
+            && y <= fieldMaxY + maxVerticalDriftBelowField
+    }
+}
+
+/// Allows controls sitting directly beneath the composer's last text line
+/// (such as the model chip) to yield a drifted double-tap back to word
+/// selection in the text field.
+@MainActor
+protocol AidenComposerDoubleTapGuard: AnyObject {
+    func consumeDriftedDoubleTap() -> Bool
+}
+
+extension EnvironmentValues {
+    @Entry var aidenComposerDoubleTapGuard: (any AidenComposerDoubleTapGuard)?
+    @Entry var aidenComposerFieldBridge: AidenComposerFieldBridge?
+}
+
+/// Live UIKit inspection bridge owned by `AidenComposerSurface` and fed by
+/// `AidenComposerFieldReach` so the double-tap guard can query the real
+/// `UITextView` without private APIs.
+@MainActor
+final class AidenComposerFieldBridge: AidenComposerDoubleTapGuard {
+    weak var reachView: AidenComposerFieldReach.ReachView?
+    var onFocusChange: ((Bool) -> Void)?
+
+    func consumeDriftedDoubleTap() -> Bool {
+        reachView?.consumeDriftedDoubleTap() ?? false
+    }
 }
 
 private struct AidenKeepsPlaceOnPrepend: ViewModifier {
@@ -950,25 +1031,43 @@ private struct AidenKeepsPlaceOnPrepend: ViewModifier {
 /// An ask from before this view appeared is never carried out: the composer
 /// coming back after a question card mustn't raise a keyboard nobody asked for.
 struct AidenComposerFieldReach: UIViewRepresentable {
+    @Environment(\.aidenComposerFieldBridge) private var environmentBridge
     let request: AidenComposerKeyboardRequest?
     var onFocusChange: ((Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> ReachView {
         let view = ReachView()
         view.handled = request
-        view.onFocusChange = onFocusChange
+        view.onFocusChange = effectiveFocusHandler
         view.isUserInteractionEnabled = false
         view.isAccessibilityElement = false
         view.accessibilityElementsHidden = true
+        environmentBridge?.reachView = view
         return view
     }
 
     func updateUIView(_ view: ReachView, context: Context) {
-        view.onFocusChange = onFocusChange
+        view.onFocusChange = effectiveFocusHandler
+        environmentBridge?.reachView = view
+        view.attachInputObserversIfNeeded()
         guard let request, request != view.handled else { return }
         view.handled = request
         // After this update's layout, so the field is where it will be.
         DispatchQueue.main.async { view.carryOut(request) }
+    }
+
+    private var effectiveFocusHandler: ((Bool) -> Void)? {
+        let explicit = onFocusChange
+        let bridgeHandler = environmentBridge?.onFocusChange
+        guard explicit != nil || bridgeHandler != nil else { return nil }
+        return { focused in
+            explicit?(focused)
+            bridgeHandler?(focused)
+        }
+    }
+
+    static func dismantleUIView(_ view: ReachView, coordinator: ()) {
+        view.detachInputObservers()
     }
 
     final class ReachView: UIView {
@@ -984,6 +1083,10 @@ struct AidenComposerFieldReach: UIViewRepresentable {
         }
         private var focusObservers: [NSObjectProtocol] = []
         private var lastReportedFocus: Bool?
+        private weak var observedTextView: UITextView?
+        private weak var tapObserver: AidenComposerTapObserver?
+        private weak var windowTouchObserver: AidenComposerWindowTouchObserver?
+        fileprivate var lastTextTap: AidenComposerDoubleTapPolicy.TextTap?
 
         deinit {
             for observer in focusObservers {
@@ -994,10 +1097,100 @@ struct AidenComposerFieldReach: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil {
+                detachInputObservers()
                 reportFocus(false)
-            } else if onFocusChange != nil {
-                startObservingFocusIfNeeded()
+            } else {
+                if onFocusChange != nil {
+                    startObservingFocusIfNeeded()
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.attachInputObserversIfNeeded()
+                }
             }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            attachInputObserversIfNeeded()
+        }
+
+        var primaryField: UIView? {
+            ownFields().max(by: { $0.overlap < $1.overlap })?.input
+        }
+
+        func attachInputObserversIfNeeded() {
+            guard let window else { return }
+            if windowTouchObserver?.view === window,
+               let observedTextView,
+               observedTextView.window === window {
+                return
+            }
+            if windowTouchObserver?.view !== window {
+                if let existing = window.gestureRecognizers?.lazy.compactMap({ $0 as? AidenComposerWindowTouchObserver }).first {
+                    windowTouchObserver = existing
+                } else {
+                    let observer = AidenComposerWindowTouchObserver()
+                    window.addGestureRecognizer(observer)
+                    windowTouchObserver = observer
+                }
+            }
+            guard let textView = primaryField as? UITextView else { return }
+            guard observedTextView !== textView else { return }
+            if let previous = observedTextView, let tapObserver {
+                previous.removeGestureRecognizer(tapObserver)
+            }
+            let observer = AidenComposerTapObserver { [weak self] tap in
+                self?.lastTextTap = tap
+            }
+            textView.addGestureRecognizer(observer)
+            observedTextView = textView
+            tapObserver = observer
+        }
+
+        func detachInputObservers() {
+            if let textView = observedTextView, let tapObserver {
+                textView.removeGestureRecognizer(tapObserver)
+            }
+            observedTextView = nil
+            tapObserver = nil
+            lastTextTap = nil
+        }
+
+        func consumeDriftedDoubleTap(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+            guard let tap = lastTextTap,
+                  let textView = observedTextView ?? (primaryField as? UITextView),
+                  textView.window != nil
+            else {
+                return false
+            }
+            lastTextTap = nil
+            guard let second = windowTouchObserver?.latest, second.time > tap.began else {
+                return false
+            }
+            let point = textView.convert(second.point, from: nil)
+            let windowTouch = AidenComposerDoubleTapPolicy.WindowTouch(
+                pointInField: point,
+                time: second.time,
+                isDirectTouch: second.type == .direct
+            )
+            guard AidenComposerDoubleTapPolicy.isDriftedSecondTap(
+                firstTap: tap,
+                currentText: textView.text ?? "",
+                fieldMaxY: textView.bounds.maxY,
+                secondTouch: windowTouch,
+                now: now
+            ) else {
+                return false
+            }
+            guard let position = textView.closestPosition(to: tap.point) else { return false }
+            let word = textView.tokenizer.rangeEnclosingPosition(position, with: .word, inDirection: .storage(.backward))
+                ?? textView.tokenizer.rangeEnclosingPosition(position, with: .word, inDirection: .storage(.forward))
+            guard let word, !word.isEmpty else { return false }
+            if !textView.isFirstResponder {
+                _ = textView.becomeFirstResponder()
+            }
+            textView.selectedTextRange = word
+            return true
         }
 
         private func startObservingFocusIfNeeded() {
@@ -1062,7 +1255,9 @@ struct AidenComposerFieldReach: UIViewRepresentable {
                 // The field the reach covers most: a text view scrolling behind the
                 // dock overlaps it far less than the composer's own field does.
                 guard let field = fields.max(by: { $0.overlap < $1.overlap })?.input else { return }
-                if !field.isFirstResponder { field.becomeFirstResponder() }
+                // A sheet can hide the keyboard without ending the edit, so
+                // the field says nothing when it comes back. Say it here.
+                if field.isFirstResponder { onFocusChange?(true) } else { field.becomeFirstResponder() }
             } else if let field = fields.first(where: { $0.input.isFirstResponder })?.input {
                 field.resignFirstResponder()
             }
@@ -1091,4 +1286,107 @@ struct AidenComposerFieldReach: UIViewRepresentable {
             return view.subviews.flatMap(textInputs(in:))
         }
     }
+}
+
+/// Passive observer on the composer's `UITextView` that records quick direct
+/// finger taps on the last visible line without ever recognizing or interfering
+/// with `UITextView`'s own gestures.
+private final class AidenComposerTapObserver: UIGestureRecognizer {
+    private let onLastLineTap: (AidenComposerDoubleTapPolicy.TextTap) -> Void
+    private var start: (point: CGPoint, time: TimeInterval)?
+
+    init(onLastLineTap: @escaping (AidenComposerDoubleTapPolicy.TextTap) -> Void) {
+        self.onLastLineTap = onLastLineTap
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard touches.count == 1, let touch = touches.first, touch.type == .direct, let view else {
+            state = .failed
+            return
+        }
+        let point = touch.location(in: view)
+        let onControl = sequence(first: touch.view, next: { $0 === view ? nil : $0?.superview })
+            .contains { $0 is UIControl }
+        guard !onControl else {
+            state = .failed
+            return
+        }
+        start = (point, touch.timestamp)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let start, let touch = touches.first, let view else { return }
+        let point = touch.location(in: view)
+        if hypot(point.x - start.point.x, point.y - start.point.y) > AidenComposerDoubleTapPolicy.maxFirstTapMovement {
+            state = .failed
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let start, let touch = touches.first,
+           touch.timestamp - start.time < AidenComposerDoubleTapPolicy.maxFirstTapDuration,
+           let textView = view as? UITextView,
+           let text = textView.text,
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           Self.isOnLastVisibleLine(start.point, in: textView) {
+            onLastLineTap(
+                AidenComposerDoubleTapPolicy.TextTap(
+                    point: start.point,
+                    began: start.time,
+                    ended: touch.timestamp,
+                    text: text
+                )
+            )
+        }
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
+    }
+
+    override func reset() {
+        start = nil
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    private static func isOnLastVisibleLine(_ point: CGPoint, in textView: UITextView) -> Bool {
+        guard let position = textView.closestPosition(to: point) else { return false }
+        let caret = textView.caretRect(for: position)
+        let lineHeight = (textView.font ?? .preferredFont(forTextStyle: .body)).lineHeight
+        let visibleBottom = textView.bounds.maxY - textView.textContainerInset.bottom
+        let lastLine = textView.caretRect(for: textView.endOfDocument)
+        return caret.maxY + lineHeight > visibleBottom + 1
+            || abs(lastLine.midY - caret.midY) < lineHeight / 2
+    }
+}
+
+/// Passive window-level touch recorder that distinguishes direct finger taps
+/// from pointer clicks or VoiceOver activations without ever recognizing.
+private final class AidenComposerWindowTouchObserver: UIGestureRecognizer {
+    private(set) var latest: (point: CGPoint, time: TimeInterval, type: UITouch.TouchType)?
+
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        requiresExclusiveTouchType = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch = touches.first {
+            latest = (touch.location(in: nil), touch.timestamp, touch.type)
+        }
+        state = .failed
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }

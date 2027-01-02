@@ -19,6 +19,8 @@ struct AidenHostInboxSnapshot: Equatable, Sendable {
     /// The machine's Bots as `GET /bots` last listed them. Empty for a machine
     /// that hasn't granted this phone `bot:read`, which is never asked.
     var bots: [AidenBotSummary] = []
+    /// It can be reached, and hasn't said yet which Bots it has.
+    var isWaitingForBots = false
 }
 
 /// When a Bot is the Inbox's business (spec, decision 2). Bot triage doesn't
@@ -103,8 +105,11 @@ struct AidenUnifiedInbox: Equatable {
     var running: [AidenUnifiedInboxRow] = []
     var earlierOverflow = 0
     /// Chats marked Done with nothing newer since, newest first, capped at
-    /// `AidenInbox.earlierLimit`. Only the Inbox's Done segment lists them.
+    /// `AidenInbox.earlierLimit`. Only the Inbox's Done segment or Put away page lists them.
     var done: [AidenUnifiedInboxRow] = []
+    /// Chats snoozed until a future time on this phone's clock, soonest first,
+    /// capped at `AidenInbox.earlierLimit`. A chat that is both Done and snoozed stays in Done.
+    var snoozed: [AidenUnifiedInboxRow] = []
     /// Rows that need the person on online, visible machines. Ignores the
     /// machine filter and the search text.
     var needsYouCount = 0
@@ -134,9 +139,11 @@ struct AidenUnifiedInbox: Equatable {
         var earlier: [Entry] = []
         var running: [Entry] = []
         var done: [Entry] = []
+        var snoozed: [Entry] = []
         var seenHosts = Set<HostKey>()
         var seenRows = Set<AidenHostObjectID>()
         var seenDone = Set<AidenHostObjectID>()
+        var seenSnoozed = Set<AidenHostObjectID>()
 
         for snapshot in snapshots {
             guard !snapshot.isBlocked, !hiddenMachines.contains(snapshot.instanceId) else { continue }
@@ -180,12 +187,20 @@ struct AidenUnifiedInbox: Equatable {
                     entry(row.summary, placement: row.placement, isPinned: isPinned)
                 }
             }
-            func entry(_ summary: AidenChatSummary, placement: AidenInboxPlacement, isPinned: Bool = false, isDone: Bool = false) -> Entry? {
+            func entry(
+                _ summary: AidenChatSummary,
+                placement: AidenInboxPlacement,
+                isPinned: Bool = false,
+                bucket: EntryBucket = .main
+            ) -> Entry? {
                 let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: summary.id)
-                if isDone {
-                    guard seenDone.insert(id).inserted else { return nil }
-                } else {
+                switch bucket {
+                case .main:
                     guard seenRows.insert(id).inserted else { return nil }
+                case .done:
+                    guard seenDone.insert(id).inserted else { return nil }
+                case .snoozed:
+                    guard seenSnoozed.insert(id).inserted else { return nil }
                 }
                 return Entry(
                     row: AidenUnifiedInboxRow(
@@ -210,12 +225,17 @@ struct AidenUnifiedInbox: Equatable {
             pinned += entries(projection.pinned, isPinned: true)
             updates += entries(projection.updates)
             earlier += entries(projection.earlier)
-            // Done is its own list: a search also brings Done chats into
-            // Earlier for All, and that mustn't empty the Done segment.
+            // Done and Snoozed are their own lists: a search also brings triaged
+            // chats into Earlier for All, and that mustn't empty Put away.
             done += snapshot.chats.compactMap { summary in
                 guard let doneAt = Self.doneAt(summary, now: now),
                       !searching || Self.matches(summary, workspaceName: snapshot.workspaceNames[summary.workspaceId], searchText) else { return nil }
-                return entry(summary, placement: .hidden(doneAt), isDone: true)
+                return entry(summary, placement: .hidden(doneAt), bucket: .done)
+            }
+            snoozed += snapshot.chats.compactMap { summary in
+                guard let until = Self.snoozedUntil(summary, now: now),
+                      !searching || Self.matches(summary, workspaceName: snapshot.workspaceNames[summary.workspaceId], searchText) else { return nil }
+                return entry(summary, placement: .hidden(until), bucket: .snoozed)
             }
             if snapshot.isOnline {
                 running += entries(projection.working)
@@ -264,11 +284,13 @@ struct AidenUnifiedInbox: Equatable {
         earlier.sort(by: Self.newestFirst)
         running.sort(by: Self.oldestFirst)
         done.sort(by: Self.newestFirst)
+        snoozed.sort(by: Self.oldestFirst)
 
         inbox.needsYou = needsYou.map(\.row)
         inbox.updates = (pinned + updates).map(\.row)
         inbox.running = running.map(\.row)
         inbox.done = Array(done.prefix(AidenInbox.earlierLimit)).map(\.row)
+        inbox.snoozed = Array(snoozed.prefix(AidenInbox.earlierLimit)).map(\.row)
         let earlierRows = earlier.map(\.row)
         if searching || showAllEarlier {
             inbox.earlier = earlierRows
@@ -286,6 +308,20 @@ struct AidenUnifiedInbox: Equatable {
         guard summary.displayRowState == .idle, let doneAt = summary.inbox.doneAt,
               AidenInbox.triageHold(AidenInbox.Signals(summary: summary, isOpen: false), now: now).done else { return nil }
         return doneAt
+    }
+
+    /// When a snoozed chat wakes, while the snooze holds on this phone's clock
+    /// and the chat is neither active nor held Done. A chat that is both Done
+    /// and snoozed stays in Done only.
+    static func snoozedUntil(_ summary: AidenChatSummary, now: Date) -> Date? {
+        guard summary.displayRowState == .idle, let until = summary.inbox.snoozedUntil, until > now else { return nil }
+        let hold = AidenInbox.triageHold(AidenInbox.Signals(summary: summary, isOpen: false), now: now)
+        guard !hold.done, hold.snoozed else { return nil }
+        return until
+    }
+
+    private enum EntryBucket {
+        case main, done, snoozed
     }
 
     /// The same match the Inbox's search uses: the title or the workspace's name.

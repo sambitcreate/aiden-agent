@@ -502,6 +502,190 @@ extension AidenBotUXTests {
         }
     }
 
+    func testBotApprovalConfirmationEmitsSuccessOnAllowAndSoftOnDenyOnce() async throws {
+        final class SpyHaptics: AidenHapticEmitting {
+            struct Record: Equatable { let event: AidenHapticEvent; let dedupeKey: String? }
+            var activeScopes: Set<UUID> = []
+            var records: [Record] = []
+            func activate(scope: UUID) { activeScopes.insert(scope) }
+            func deactivate(scope: UUID) { activeScopes.remove(scope) }
+            func emit(_ event: AidenHapticEvent, scope: UUID?, dedupeKey: String?) {
+                if let scope, !activeScopes.contains(scope) { return }
+                records.append(Record(event: event, dedupeKey: dedupeKey))
+            }
+        }
+
+        let haptics = SpyHaptics()
+        let (model, transport) = try await loadedModel(
+            approval: botApprovalObject(card: try card("botAlways"), alwaysCount: 4),
+            haptics: haptics
+        )
+        model.setHapticsActive(true)
+
+        // Allow confirmed -> .success once AFTER Mac confirms (not before).
+        let allowOnce = try XCTUnwrap(model.approval?.card?.allowButtons.first)
+        let gate = UXGate()
+        transport.gate = gate
+        let allowTask = Task { await model.answerApproval(button: allowOnce) }
+        await gate.entered()
+        XCTAssertTrue(haptics.records.filter { $0.event == .success }.isEmpty, "Must not fire before confirmation")
+        await gate.release()
+        await allowTask.value
+        XCTAssertEqual(haptics.records.filter { $0.event == .success }.count, 1)
+
+        // Second approval arrives -> .warning; Deny confirmed -> .soft once.
+        _ = await model.apply(frame(2, .approval(try approval("wait-deny-1"))))
+        XCTAssertEqual(haptics.records.filter { $0.event == .warning }.count, 1)
+        let denyButton = try XCTUnwrap(model.approval?.card?.denyButton)
+        await model.answerApproval(button: denyButton)
+        XCTAssertEqual(haptics.records.filter { $0.event == .soft }.count, 1)
+
+        // Failed confirmation emits .error and never .success/.soft.
+        _ = await model.apply(frame(3, .approval(try approval("wait-fail-1"))))
+        transport.failure = URLError(.timedOut)
+        let allowAgain = try XCTUnwrap(model.approval?.card?.allowButtons.first)
+        await model.answerApproval(button: allowAgain)
+        XCTAssertEqual(haptics.records.filter { $0.event == .success }.count, 1)
+        XCTAssertEqual(haptics.records.filter { $0.event == .error }.count, 1)
+    }
+
+    // MARK: One approval's answer against what the Mac sends meanwhile
+
+    private func approval(_ waitID: String? = nil) throws -> AidenRemoteBotApproval {
+        var object = botApprovalObject(card: try card("botAlways"), alwaysCount: 4)
+        if let waitID { object["waitId"] = waitID }
+        return try decode(AidenRemoteBotApproval.self, object)
+    }
+
+    private func frame(_ seq: Int, _ kind: AidenBotSessionEvent.Kind) -> AidenBotSessionEvent {
+        AidenBotSessionEvent(botId: "bot_fixture_01", epoch: "epoch_61", seq: seq, kind: kind)
+    }
+
+    /// A snapshot of a running turn, as the next connection opens with.
+    private func snapshot(_ seq: Int, approval: AidenRemoteBotApproval?) throws -> AidenBotSessionEvent {
+        frame(seq, .snapshot(AidenBotSession(
+            botId: "bot_fixture_01", epoch: "epoch_61", seq: seq, stateView: try AidenBotSessionStateView(state: .running),
+            partial: nil, entries: [], hasOlder: false, approval: approval
+        )))
+    }
+
+    /// A model of a running turn whose first allow is held on its way to the Mac.
+    private func answering() async throws -> (AidenBotSessionModel, UXTransport, UXGate, Task<Void, Never>) {
+        let (model, transport) = try await loadedModel()
+        _ = await model.apply(try snapshot(1, approval: try approval()))
+        let once = try XCTUnwrap(model.approval?.card?.allowButtons.first)
+        let gate = UXGate()
+        transport.gate = gate
+        let task = Task { await model.answerApproval(button: once) }
+        await gate.entered()
+        XCTAssertNil(model.approval)
+        XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
+        return (model, transport, gate, task)
+    }
+
+    func testAnotherApprovalThatArrivesMidAnswerShowsAndWaitsForTheAnswerToEnd() async throws {
+        for fails in [false, true] {
+            let (model, transport, gate, task) = try await answering()
+            if fails { transport.failure = URLError(.timedOut) }
+            _ = await model.apply(frame(2, .approval(try approval("second"))))
+            XCTAssertEqual(model.approval?.waitId, "second")
+            XCTAssertNil(model.approvalAnsweredButton)
+            XCTAssertFalse(model.canAnswerApproval, "one answer at a time")
+            await gate.release()
+            await task.value
+            XCTAssertEqual(model.approval?.waitId, "second", "the late result leaves the new card alone")
+            XCTAssertNil(model.approvalAnsweredButton)
+            XCTAssertTrue(model.canAnswerApproval)
+            XCTAssertEqual(model.errorMessage != nil, fails)
+        }
+    }
+
+    func testTheMacClearingTheCardMidAnswerKeepsTheLineOnlyWhenTheAnswerLands() async throws {
+        for fails in [false, true] {
+            let (model, transport, gate, task) = try await answering()
+            if fails { transport.failure = URLError(.timedOut) }
+            _ = await model.apply(frame(2, .approval(nil)))
+            XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
+            await gate.release()
+            await task.value
+            XCTAssertNil(model.approval, "the Mac's word stands")
+            XCTAssertEqual(model.approvalAnsweredButton?.answered, fails ? nil : "Allowed once")
+            XCTAssertEqual(model.errorMessage != nil, fails)
+        }
+    }
+
+    func testACancelledApprovalAnswerComesBackQuietlyAndKeepsItsKey() async throws {
+        let (model, transport, gate, task) = try await answering()
+        task.cancel()
+        await gate.release()
+        await task.value
+        XCTAssertNotNil(model.approval)
+        XCTAssertNil(model.approvalAnsweredButton)
+        XCTAssertNil(model.errorMessage)
+        await model.answerApproval(.allow)
+        XCTAssertEqual(Set(transport.approvals.map(\.key)).count, 1, "it may have reached the Mac")
+        XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
+    }
+
+    func testASnapshotThatStillShowsTheAnsweredCardGivesWayToItsLine() async throws {
+        let (model, _, gate, task) = try await answering()
+        _ = await model.apply(try snapshot(2, approval: try approval()))
+        XCTAssertNotNil(model.approval, "the Mac still waited when it sent this")
+        await gate.release()
+        await task.value
+        XCTAssertNotNil(model.approval)
+        _ = await model.apply(frame(3, .approval(nil)))
+        XCTAssertNil(model.approval)
+        XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
+    }
+
+    func testAnApprovalReopenedMidAnswerCanBeAnsweredAgainUnderItsKey() async throws {
+        let (model, transport, gate, task) = try await answering()
+        model.reopenFeed()
+        _ = await model.apply(try snapshot(2, approval: try approval()))
+        XCTAssertTrue(model.canAnswerApproval, "the answer before the reopen no longer holds the card")
+        await model.answerApproval(.allow)
+        XCTAssertEqual(transport.approvals.count, 2)
+        XCTAssertEqual(transport.approvals.first?.key, transport.approvals.last?.key)
+        transport.failure = URLError(.timedOut)
+        await gate.release()
+        await task.value
+        XCTAssertNil(model.approval)
+        XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once", "the earlier answer can't take the newer one's line")
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testAnAnswerThatFailsAfterTheFeedOpenedAgainLeavesNoAnsweredLine() async throws {
+        let (model, transport, gate, task) = try await answering()
+        model.reopenFeed()
+        transport.failure = URLError(.timedOut)
+        await gate.release()
+        await task.value
+        XCTAssertNil(model.approvalAnsweredButton, "nothing was allowed on the Mac")
+        _ = await model.apply(try snapshot(2, approval: try approval()))
+        XCTAssertTrue(model.canAnswerApproval)
+    }
+
+    func testTheAnsweredLineGoesOnceTheTurnMovesOn() async throws {
+        let reply = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "entry_reply", role: .assistant, text: "Done.", createdAt: nil, label: nil, interrupted: false
+        ))
+        for kind in [AidenBotSessionEvent.Kind.entry(reply), .activity(nil)] {
+            let (model, _, gate, task) = try await answering()
+            await gate.release()
+            await task.value
+            _ = await model.apply(frame(2, .activity(AidenBotSessionActivity(phase: "reading", startedAt: 1))))
+            XCTAssertNotNil(model.approvalAnsweredButton)
+            _ = await model.apply(frame(3, kind))
+            XCTAssertNil(model.approvalAnsweredButton)
+        }
+        let (model, _, gate, task) = try await answering()
+        await gate.release()
+        await task.value
+        _ = await model.send("And then?")
+        XCTAssertNil(model.approvalAnsweredButton)
+    }
+
     func testBotApprovalWithoutAnAllowButtonNeverSendsAllow() async throws {
         let (model, transport) = try await loadedModel(approval: botApprovalObject(card: try card("allowOnMac"), canAllow: true))
         await model.answerApproval(.allow)
@@ -564,6 +748,37 @@ extension AidenBotUXTests {
         let removed = await model.remove(macRow)
         XCTAssertTrue(removed)
         XCTAssertTrue(model.rows(in: .mac).isEmpty)
+    }
+
+    /// Only its words change: a row that jumped to another group would leave
+    /// the finger that moved it.
+    func testARuleStaysInItsPlaceAndItsLineSaysWhatHappensNow() async throws {
+        let rules = try decode(AidenApprovalRulesView.self, section("approvalRules"))
+        let transport = ApprovalSettingsTransport(mode: AidenApprovalModeView(mode: .ask, autoAvailable: true), rules: rules)
+        let model = AidenApprovalSettingsModel(transport: transport)
+        await model.load()
+        let before = model.decided
+        let gate = UXGate()
+        transport.gate = gate
+        let task = Task { await model.change(rules.rows[1], to: .ask) }
+        await gate.entered()
+        XCTAssertEqual(model.decided.map(\.ref), before.map(\.ref))
+        XCTAssertTrue(AidenApprovalSettingsCopy.line(before[1]).hasPrefix("Blocked · "))
+        XCTAssertTrue(AidenApprovalSettingsCopy.line(model.decided[1]).hasPrefix("Always ask · "))
+        XCTAssertFalse(model.decided.contains { $0.group == .mac }, "What a card allowed is listed on its own")
+        await gate.release()
+        _ = await task.value
+    }
+
+    /// A rule holds in every mode only when it blocks, so the sheet says so before Add.
+    func testTheAddRuleSheetSaysWhatEachChoiceDoes() throws {
+        let option = try XCTUnwrap(decode(AidenApprovalRulePicker.self, section("approvalRulePicker")).options.first)
+        XCTAssertTrue(AidenApprovalSettingsCopy.outcome(.allow, for: option).contains("without asking"))
+        XCTAssertTrue(AidenApprovalSettingsCopy.outcome(.ask, for: option).contains("asks each time"))
+        XCTAssertTrue(AidenApprovalSettingsCopy.outcome(.block, for: option).contains("every mode"))
+        for decision in AidenApprovalRuleDecision.allCases {
+            XCTAssertTrue(AidenApprovalSettingsCopy.outcome(decision, for: option).contains(option.label))
+        }
     }
 
     func testOverlappingRuleWritesSettleOnWhatTheMacHolds() async throws {
@@ -651,10 +866,13 @@ extension AidenBotUXTests {
          "entries": entries, "hasOlder": false, "question": NSNull(), "approval": approval]
     }
 
-    fileprivate func loadedModel(approval: Any = NSNull()) async throws -> (AidenBotSessionModel, UXTransport) {
+    fileprivate func loadedModel(
+        approval: Any = NSNull(),
+        haptics: (any AidenHapticEmitting)? = nil
+    ) async throws -> (AidenBotSessionModel, UXTransport) {
         let samples = try XCTUnwrap(fixture()["botSessionEntries"] as? [[String: Any]])
         let transport = UXTransport(snapshot: try decode(AidenBotSession.self, sessionObject(entries: samples, approval: approval)))
-        let model = AidenBotSessionModel(botID: "bot_fixture_01", transport: transport, owner: .noMachine)
+        let model = AidenBotSessionModel(botID: "bot_fixture_01", transport: transport, owner: .noMachine, haptics: haptics)
         await model.load()
         XCTAssertEqual(model.entries.count, 7)
         return (model, transport)
@@ -725,7 +943,7 @@ private actor UXGate {
 
 private final class UXTransport: AidenBotSessionTransport, @unchecked Sendable {
     struct SettingsCall { let changeId: String; let decision: AidenBotSettingsChangeDecision }
-    struct ApprovalCall { let decision: AidenApprovalDecision; let scope: AidenApprovalScope? }
+    struct ApprovalCall { let waitID: String; let decision: AidenApprovalDecision; let scope: AidenApprovalScope?; let key: UUID }
     let snapshot: AidenBotSession
     var gate: UXGate?
     var failure: Error?
@@ -772,7 +990,7 @@ private final class UXTransport: AidenBotSessionTransport, @unchecked Sendable {
     }
 
     func respondToApproval(id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID) async throws -> AidenApprovalResponse {
-        approvals.append(ApprovalCall(decision: decision, scope: scope))
+        approvals.append(ApprovalCall(waitID: id, decision: decision, scope: scope, key: idempotencyKey))
         try await pass()
         return try AidenRemoteJSONDecoder.decode(AidenApprovalResponse.self, from: Data(#"{"approvalId":"\#(id)","decision":"\#(decision.rawValue)","resolvedAt":"2026-11-13T09:00:00.000Z"}"#.utf8))
     }

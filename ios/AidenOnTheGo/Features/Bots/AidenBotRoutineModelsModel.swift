@@ -14,6 +14,8 @@ extension AidenRoutineModelAttempt: AidenDurablePendingAttempt {
     var pendingAttemptCreatedAt: Date { createdAt }
 }
 
+extension AidenRoutineModelSettings: AidenBotReviewedSettings {}
+
 @MainActor @Observable
 final class AidenBotRoutineModelsModel {
     let botID: String; let routineID: String
@@ -24,13 +26,15 @@ final class AidenBotRoutineModelsModel {
     private var mutation: AidenDurablePendingMutation<AidenRoutineModelAttempt>
     private(set) var settings: AidenRoutineModelSettings?
     private(set) var baseline: AidenRoutineModelSettings?
-    var draft: AidenRoutineModelSelection? { didSet { if !restoring { persistDraft() } } }
+    var draft: AidenRoutineModelSelection? { get { shownDraft } set { shownDraft = newValue; persistDraft() } }
+    private var shownDraft: AidenRoutineModelSelection?
     private(set) var catalog: AidenRoutineModelCatalog?
     private(set) var runs: [AidenRoutineModelRun] = []
     private(set) var loading = false; private(set) var needsReview = false
     var message: String?
-    @ObservationIgnored private var restoring = true
-    private var generation = 0
+    @ObservationIgnored private var review: AidenBotSettingsReviewMachine<AidenRoutineModelSettings>
+    /// Settings, runs and catalog, read one after another and published as they come.
+    @ObservationIgnored private var read = AidenReadPhase<Void>()
 
     var pending: AidenRoutineModelAttempt? { mutation.pending }
     var busy: Bool { mutation.isInFlight }
@@ -52,9 +56,9 @@ final class AidenBotRoutineModelsModel {
             readErrorMessage: "This phone couldn’t read its saved model change. Inspect the computer before making changes."
         )
         self.mutation = restored.mutation
-        if let saved = restored.state { baseline = saved.baseline; draft = saved.draft }
+        self.review = AidenBotSettingsReviewMachine(base: restored.state?.baseline)
+        baseline = restored.state?.baseline; shownDraft = restored.state?.draft
         if let readErrorMessage = restored.message { message = readErrorMessage }
-        restoring = false
     }
 
     private var scopeIsCurrent: Bool { isCurrent() && mutation.storageIsCurrent }
@@ -68,43 +72,53 @@ final class AidenBotRoutineModelsModel {
     /// Only called while the foreground model sheet is open. No global catalogs or credentials.
     func load() async {
         guard scopeIsCurrent else { return }
-        generation += 1; let current = generation; loading = true
-        defer { if generation == current { loading = false } }
+        let token = read.begin(); publishLoading()
+        defer { read.cancel(token); publishLoading() }
         do {
+            let mark = review.readMark
             let loaded = try await transport.routineModelSettings(botId: botID, routineId: routineID)
-            guard scopeIsCurrent, generation == current else { return }
-            try apply(loaded)
+            guard scopeIsCurrent, read.isCurrent(token) else { return }
+            try apply(loaded, as: .read(loaded, sentAt: mark))
             let recent = try await transport.routineModelRuns(botId: botID, routineId: routineID)
-            guard scopeIsCurrent, generation == current else { return }
+            guard scopeIsCurrent, read.isCurrent(token) else { return }
             guard recent.count <= 64, Set(recent.map(\.runId)).count == recent.count else { throw AidenRemoteClientError.invalidResponse }
             runs = recent
             if mayWrite() {
                 let offered = try await transport.routineModelCatalog(botId: botID, routineId: routineID)
-                guard scopeIsCurrent, mayWrite(), generation == current else { return }
+                guard scopeIsCurrent, mayWrite(), read.isCurrent(token) else { return }
                 catalog = offered
             } else { catalog = nil }
-        } catch { if scopeIsCurrent, generation == current { message = "Routine models couldn’t be loaded. Your draft and pending request are kept." } }
+            read.finish(token, ())
+        } catch {
+            let failure = "Routine models couldn’t be loaded. Your draft and pending request are kept."
+            if scopeIsCurrent, read.fail(token, failure) { message = failure }
+        }
     }
 
-    private func apply(_ loaded: AidenRoutineModelSettings) throws {
+    private func publishLoading() { if loading != read.isLoading { loading = read.isLoading } }
+
+    private func apply(_ loaded: AidenRoutineModelSettings, as event: AidenBotSettingsReviewMachine<AidenRoutineModelSettings>.Event) throws {
         guard loaded.botId == botID, loaded.routineId == routineID else { throw AidenRemoteClientError.invalidResponse }
-        settings = loaded
-        if let pending, loaded.lastMutationId == pending.request.mutationId {
-            settle(loaded, nonce: pending.request.mutationId); return
+        if let pending, loaded.lastMutationId == pending.request.mutationId { settle(loaded, nonce: pending.request.mutationId) }
+        else { send(event) }
+    }
+
+    private func send(_ event: AidenBotSettingsReviewMachine<AidenRoutineModelSettings>.Event) {
+        let effects = review.handle(event)
+        if settings != review.latest { settings = review.latest }
+        if baseline != review.base { baseline = review.base }
+        if needsReview != review.needsReview { needsReview = review.needsReview }
+        for effect in effects {
+            switch effect {
+            case .showDraft(let saved): shownDraft = saved.selection
+            case .persist: persistDraft()
+            }
         }
-        if baseline == nil { baseline = loaded; draft = loaded.selection; persistDraft() }
-        else if baseline?.revision != loaded.revision { needsReview = true }
     }
 
     /// Explicit owner review after CAS failure; keeps the authored selection.
-    func keepDraft() {
-        guard canEdit, let settings else { return }
-        baseline = settings; needsReview = false; persistDraft()
-    }
-    func useSaved() {
-        guard canEdit, let settings else { return }
-        baseline = settings; draft = settings.selection; needsReview = false; persistDraft()
-    }
+    func keepDraft() { if canEdit { send(.keptDraft) } }
+    func useSaved() { if canEdit { send(.usedSaved) } }
     func select(_ choice: AidenRoutineModelChoice, fallback: Bool) {
         guard canEdit, catalog?.admits(choice) == true else { return }
         if fallback { guard let primary = draft?.primary else { return }; draft = .selected(primary: primary, fallback: choice) }
@@ -144,12 +158,12 @@ final class AidenBotRoutineModelsModel {
                 guard replyNonce == nonce else { throw AidenRemoteClientError.invalidResponse }
                 settle(settings, nonce: replyNonce)
             case let .rejected(code, current):
-                if let current { try apply(current) }
+                if let current { try apply(current, as: .refused(with: current)) }
                 let resolution = mutation.resolveRejection(matching: nonce, isUncertainOutcome: code == .unavailable) { settlingID in
                     persistStore(pending: nil, settling: settlingID)
                 }
                 guard resolution != .superseded else { return }
-                if code == .conflict { needsReview = true }
+                if code == .conflict { send(.conflicted) }
                 if case .clearedDefiniteRefusal(let storageBlocked) = resolution, storageBlocked { return }
                 message = resolution == .retainedUncertain
                     ? "Your computer may have saved this change. Refresh or retry the same request before making another change."
@@ -174,9 +188,8 @@ final class AidenBotRoutineModelsModel {
     }
 
     private func settle(_ loaded: AidenRoutineModelSettings, nonce: UUID) {
-        restoring = true
-        settings = loaded; baseline = loaded; draft = loaded.selection; needsReview = false
-        restoring = false
+        send(.saved(loaded, reviewsDraft: false))
+        shownDraft = loaded.selection
         _ = mutation.settle(matching: nonce) { settlingID in
             persistStore(pending: nil, settling: settlingID)
         }
@@ -190,7 +203,6 @@ final class AidenBotRoutineModelsModel {
     }
 
     private func persistStore(pending: AidenRoutineModelAttempt?, settling nonce: UUID? = nil) -> AidenDurablePendingMutation<AidenRoutineModelAttempt>.PersistOutcome {
-        guard !restoring else { return .saved }
         guard let store, let scope else { return .saved }
         do {
             try store.save(.init(baseline: baseline, draft: draft, attempt: pending), scope: scope, settling: nonce, generation: storageGeneration)

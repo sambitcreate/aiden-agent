@@ -44,7 +44,14 @@ private actor RoutineModelsHost: AidenBotRoutineModelsTransport, AidenBotResumeT
     func setStatus(_ value: Bool, submissionId: String = "9007199254740993", receiptId: String = "cost_" + String(repeating: "a", count: 64)) { status = value; interruptedSubmissionId = submissionId; costReceiptId = receiptId }
     func hold() { holdSave = true }
     func release(_ reply: AidenRoutineModelResult) { held?.resume(returning: reply); held = nil }
-    func routineModelSettings(botId: String, routineId: String) async throws -> AidenRoutineModelSettings { settings }
+    var holdSettings = false
+    var heldSettings: CheckedContinuation<AidenRoutineModelSettings, Error>?
+    func holdSettingsRead() { holdSettings = true }
+    func releaseSettingsRead(_ result: Result<AidenRoutineModelSettings, Error>) { heldSettings?.resume(with: result); heldSettings = nil }
+    func routineModelSettings(botId: String, routineId: String) async throws -> AidenRoutineModelSettings {
+        if holdSettings { holdSettings = false; return try await withCheckedThrowingContinuation { heldSettings = $0 } }
+        return settings
+    }
     func routineModelCatalog(botId: String, routineId: String) async throws -> AidenRoutineModelCatalog { catalogReads += 1; return catalog }
     func routineModelRuns(botId: String, routineId: String) async throws -> [AidenRoutineModelRun] { runs }
     func saveRoutineModel(_ request: AidenRoutineModelSave) async throws -> AidenRoutineModelResult {
@@ -284,6 +291,65 @@ final class AidenBotRoutineModelsTests: XCTestCase {
         m.keepDraft(); XCTAssertTrue(m.canSave); await m.save()
         expectEqual(await h.saves.last?.expectedRevision, "remote_2")
     }
+    func testAReloadKeepsWhatWasReadAndOnlyTheNewestReadPublishes() async throws {
+        let h = try host(); let m = model(h); await m.load(); let first = try XCTUnwrap(m.settings)
+        await h.holdSettingsRead(); let older = Task { await m.load() }
+        while await h.heldSettings == nil { await Task.yield() }
+        XCTAssertTrue(m.loading); XCTAssertEqual(m.settings, first); XCTAssertNotNil(m.catalog)
+        await m.load(); XCTAssertFalse(m.loading)
+        await h.releaseSettingsRead(.success(try settings("older"))); await older.value
+        XCTAssertEqual(m.settings, first); XCTAssertFalse(m.needsReview)
+
+        await h.holdSettingsRead(); let replaced = Task { await m.load() }
+        while await h.heldSettings == nil { await Task.yield() }
+        await m.load(); await h.releaseSettingsRead(.failure(URLError(.timedOut))); await replaced.value
+        XCTAssertNil(m.message, "Only the newest read may report a failure")
+        await h.holdSettingsRead(); let failing = Task { await m.load() }
+        while await h.heldSettings == nil { await Task.yield() }
+        await h.releaseSettingsRead(.failure(URLError(.timedOut))); await failing.value
+        XCTAssertNotNil(m.message); XCTAssertFalse(m.loading); XCTAssertEqual(m.settings, first); XCTAssertNotNil(m.catalog)
+    }
+    func testLosingTheConnectionDuringAReadEndsLoadingWithoutAMessage() async throws {
+        let h = try host(); var current = true
+        let m = AidenBotRoutineModelsModel(botID: "bot_model", routineID: "routine_model", transport: h, isCurrent: { current })
+        await h.holdSettingsRead(); let read = Task { await m.load() }
+        while await h.heldSettings == nil { await Task.yield() }
+        current = false; await h.releaseSettingsRead(.success(try settings())); await read.value
+        XCTAssertFalse(m.loading); XCTAssertNil(m.settings); XCTAssertNil(m.message)
+    }
+    func testModelReviewStaysUntilThePersonChooses() async throws {
+        let h = try host(); let m = model(h); await m.load(); let original = try XCTUnwrap(m.settings)
+        await h.set(try settings("elsewhere", selection: .selected(primary: fallback, fallback: nil))); await m.load()
+        XCTAssertTrue(m.needsReview); XCTAssertEqual(m.draft, .inherit); XCTAssertEqual(m.baseline, original)
+        m.select(choice, fallback: false); XCTAssertTrue(m.needsReview); XCTAssertFalse(m.canSave)
+        await h.set(original); await m.load(); XCTAssertTrue(m.needsReview, "Only the person's choice settles a review")
+        m.useSaved(); XCTAssertFalse(m.needsReview); XCTAssertEqual(m.draft, .inherit)
+    }
+    func testAReadSentBeforeASaveAndLandingAfterItChangesNothing() async throws {
+        let h = try host(); let m = model(h); await m.load(); let old = try XCTUnwrap(m.settings)
+        await h.holdSettingsRead(); let read = Task { await m.load() }
+        while await h.heldSettings == nil { await Task.yield() }
+        m.select(choice, fallback: false); await h.hold(); let save = Task { await m.save() }
+        while await h.held == nil { await Task.yield() }
+        let nonce = try XCTUnwrap(m.pending?.request.mutationId); let selection = try XCTUnwrap(m.draft)
+        let saved = try settings("saved", selection: selection, nonce: nonce)
+        await h.release(.accepted(settings: saved, mutationId: nonce, replayed: false)); await save.value
+        XCTAssertNil(m.pending); let catalogReads = await h.catalogReads
+        await h.releaseSettingsRead(.success(old)); await read.value
+        XCTAssertEqual(m.settings, saved); XCTAssertEqual(m.draft, selection)
+        XCTAssertFalse(m.needsReview, "The person's own save was called someone else's change"); XCTAssertFalse(m.loading)
+        let after = await h.catalogReads; XCTAssertEqual(after, catalogReads + 1, "The rest of the page is still read")
+    }
+    func testAReadSentBeforeARefusedSaveDoesNotReplaceTheCopyToReview() async throws {
+        let h = try host(); let m = model(h); await m.load(); let old = try XCTUnwrap(m.settings)
+        await h.holdSettingsRead(); let read = Task { await m.load() }
+        while await h.heldSettings == nil { await Task.yield() }
+        m.select(choice, fallback: false); let latest = try settings("elsewhere")
+        await h.queue(.success(.rejected(code: .conflict, settings: latest))); await m.save(); XCTAssertEqual(m.settings, latest)
+        await h.releaseSettingsRead(.success(old)); await read.value
+        XCTAssertEqual(m.settings, latest); m.keepDraft(); XCTAssertEqual(m.baseline?.revision, "elsewhere")
+    }
+
     func testParsedUnavailableAndLaterPermissionRefusalKeepExactFrozenSave() async throws {
         let h = try host(); let m = model(h); await m.load(); m.select(choice, fallback: false)
         await h.queue(.success(.rejected(code: .unavailable, settings: nil))); await m.save()
@@ -617,25 +683,42 @@ final class AidenBotRoutineModelsTests: XCTestCase {
         XCTAssertEqual(consent?["expectedCostReceiptId"] as? String, "cost_" + String(repeating: "a", count: 64))
         XCTAssertEqual(consent?.count, 3); XCTAssertEqual(consent?["acknowledgeUnknownCost"] as? Bool, true)
     }
+    func testTheSavedChoiceReadsAsARowsValue() async throws {
+        let h = try host(); let m = model(h)
+        XCTAssertNil(m.choice(botName: "Scout"), "Nothing to say before the computer answers")
+        await m.load()
+        XCTAssertEqual(m.choice(botName: "Scout"), "Same as Scout")
+        m.select(choice, fallback: false)
+        XCTAssertEqual(m.choice(botName: "Scout"), "Same as Scout", "A pick not saved yet is not the routine's model")
+        await h.set(try settings("newer", selection: .selected(primary: choice, fallback: nil))); await m.load()
+        XCTAssertEqual(m.choice(botName: "Scout"), m.catalog?.modelLabel(choice))
+    }
     func testNativeModelFormAddsAndRemovesExplicitFallbackControls() async throws {
         let h = try host(); let m = model(h); await m.load()
-        let controller = UIHostingController(rootView: NavigationStack { AidenRoutineModelForm(model: m) })
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 430, height: 1800)); window.rootViewController = controller; window.makeKeyAndVisible()
+        let controller = UIHostingController(rootView: NavigationStack { AidenRoutineModelForm(model: m, botName: "Scout") })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene); window.frame = CGRect(x: 0, y: 0, width: 430, height: 1800); window.rootViewController = controller; window.makeKeyAndVisible()
         defer { window.isHidden = true }
         controller.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(200))
         func descendants(_ view: UIView) -> [UIView] { view.subviews + view.subviews.flatMap(descendants) }
-        func rows() -> Int {
-            descendants(controller.view).compactMap { $0 as? UICollectionView }.reduce(0) { total, collection in
-                total + (0..<collection.numberOfSections).reduce(0) { $0 + collection.numberOfItems(inSection: $1) }
+        func height() -> CGFloat { descendants(controller.view).compactMap { ($0 as? UIScrollView)?.contentSize.height }.max() ?? 0 }
+        /// The rows settle into place, so the page is measured once it has.
+        func settles(_ isDone: (CGFloat) -> Bool) async throws -> Bool {
+            for _ in 0..<60 {
+                controller.view.setNeedsLayout(); controller.view.layoutIfNeeded()
+                if isDone(height()) { return true }
+                try await Task.sleep(for: .milliseconds(50))
             }
+            return false
         }
-        let inheritedRows = rows(); XCTAssertGreaterThan(inheritedRows, 3)
+        let inherited = height(); XCTAssertGreaterThan(inherited, 100)
         m.select(choice, fallback: false); m.select(fallback, fallback: true)
-        controller.view.setNeedsLayout(); controller.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(200))
-        XCTAssertGreaterThan(rows(), inheritedRows, "An explicit fallback exposes its own model, thinking and removal controls")
+        let grew = try await settles { $0 > inherited + 100 }
+        XCTAssertTrue(grew, "An explicit fallback exposes its own model, thinking and removal controls: \(height())")
         XCTAssertTrue(m.canSave)
-        m.inherit(); controller.view.setNeedsLayout(); controller.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(rows(), inheritedRows, "Inherit removes the explicit primary/fallback controls")
+        m.inherit()
+        let shrank = try await settles { abs($0 - inherited) < 1 }
+        XCTAssertTrue(shrank, "Inherit removes the explicit primary/fallback controls: \(height())")
         XCTAssertFalse(m.canSave)
     }
 }

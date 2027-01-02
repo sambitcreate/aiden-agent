@@ -177,13 +177,133 @@ extension AidenRemoteCoordinator {
     }
 }
 
+/// One external "new chat" link from receipt through waiting for its machine,
+/// asking for single-use consent, and creating the chat. Only its own machine's
+/// disconnect invalidates a pending consent prompt, and an expired prompt tells
+/// the person instead of silently dropping the tap.
+struct AidenNewChatLinkMachine: Equatable, Sendable {
+    static let consentLifetime: TimeInterval = 60
+
+    enum State: Equatable, Sendable {
+        case idle
+        case waiting(AidenExternalNewChatQueue.Entry)
+        case asking(AidenNewChatLinkConsent.Target)
+        case creating(AidenNewChatLinkConsent.Target)
+    }
+
+    enum Event: Equatable, Sendable {
+        case received(AidenExternalNewChatQueue.Entry)
+        case becameReady(target: AidenNewChatLinkConsent.Target)
+        case targetUnavailable
+        case confirmed(id: UUID, now: Date, isValid: Bool)
+        case cancelled(id: UUID)
+        case finished(id: UUID, route: AidenNavigationRequest?, error: String?)
+        case machineDisconnected(instanceID: String)
+        case needsPairing
+        case invalidated
+    }
+
+    enum Effect: Equatable, Sendable {
+        case createChat(AidenNewChatLinkConsent.Target)
+        case open(AidenNavigationRequest)
+        case reportExpired
+        case reportError(String)
+    }
+
+    private(set) var state: State = .idle
+    private var lastRequest: AidenNavigationRequest?
+
+    var waitingEntry: AidenExternalNewChatQueue.Entry? {
+        if case .waiting(let entry) = state { return entry }
+        return nil
+    }
+
+    var askingTarget: AidenNewChatLinkConsent.Target? {
+        if case .asking(let target) = state { return target }
+        return nil
+    }
+
+    var activeTarget: AidenNewChatLinkConsent.Target? {
+        if case .creating(let target) = state { return target }
+        return nil
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (_, .received(let entry)):
+            if state != .idle, entry.request == lastRequest { return [] }
+            lastRequest = entry.request
+            state = .waiting(entry)
+            return []
+
+        case (.waiting, .becameReady(let target)):
+            state = .asking(target)
+            return []
+        case (.idle, .becameReady), (.asking, .becameReady), (.creating, .becameReady):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+
+        case (.waiting, .targetUnavailable):
+            state = .idle
+            return []
+        case (.idle, .targetUnavailable), (.asking, .targetUnavailable), (.creating, .targetUnavailable):
+            return []
+
+        case (.asking(let target), .confirmed(let id, let now, let isValid)):
+            guard target.id == id else { return [] }
+            guard (0..<Self.consentLifetime).contains(now.timeIntervalSince(target.createdAt)) else {
+                state = .idle
+                return [.reportExpired]
+            }
+            guard isValid else {
+                state = .idle
+                return []
+            }
+            state = .creating(target)
+            return [.createChat(target)]
+        case (.idle, .confirmed), (.waiting, .confirmed), (.creating, .confirmed):
+            return []
+
+        case (.asking(let target), .cancelled(let id)):
+            if target.id == id { state = .idle }
+            return []
+        case (.idle, .cancelled), (.waiting, .cancelled), (.creating, .cancelled):
+            return []
+
+        case (.creating(let target), .finished(let id, let route, let error)):
+            guard target.id == id else { return [] }
+            state = .idle
+            if let route { return [.open(route)] }
+            if let error { return [.reportError(error)] }
+            return []
+        case (.idle, .finished), (.waiting, .finished), (.asking, .finished):
+            return []
+
+        case (.asking(let target), .machineDisconnected(let instanceID)):
+            if target.instanceID == instanceID { state = .idle }
+            return []
+        case (.idle, .machineDisconnected), (.waiting, .machineDisconnected), (.creating, .machineDisconnected):
+            return []
+
+        case (.waiting, .needsPairing), (.asking, .needsPairing):
+            state = .idle
+            return []
+        case (.idle, .needsPairing), (.creating, .needsPairing):
+            return []
+
+        case (_, .invalidated):
+            lastRequest = nil
+            state = .idle
+            return []
+        }
+    }
+}
+
 struct ContentView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     var inboxStore: AidenUnifiedInboxStore
     @Environment(\.scenePhase) private var scenePhase
-    @State private var newChatConsent = AidenNewChatLinkConsent()
-    @State private var externalNewChats = AidenExternalNewChatQueue()
-    @State private var lastExternalNewChat: AidenNavigationRequest?
+    @State private var newChatLink = AidenNewChatLinkMachine()
     @State private var foregroundIntents = AidenForegroundIntentRouter.shared
     @State private var showsNewChatConsent = false
     @State private var navigationRequest: AidenNavigationRequest?
@@ -191,15 +311,17 @@ struct ContentView: View {
     @State private var shellRoute: AidenAppRoute?
     /// A tab root asked for by a Home Screen widget button or Quick Action.
     @State private var shellTab: AidenAppTab?
-    @State private var sceneConnectionRefreshInProgress = false
-    @State private var sceneRefreshGate = AidenSceneRefreshGate(refreshOnFirstActivation: true)
+    @State private var sceneRefresh = AidenSceneForegroundRefreshMachine(refreshOnFirstActivation: true)
     @State private var connectScheduler: AidenHostConnectScheduler?
     /// The pairing flow, opened from the recovery banner's Pair again.
     @State private var showsPairAgain = false
+    /// The page showing has its own line for a computer that's out of reach.
+    @State private var pageSaysOutOfReach = false
 
     @ViewBuilder
     private var connectionRecovery: some View {
-        if case .offline = coordinator.connectionState, let issue = coordinator.connectionIssue {
+        if case .offline = coordinator.connectionState, let issue = coordinator.connectionIssue,
+           !(issue.isOutOfReach && pageSaysOutOfReach) {
             // The Machines page reports each machine's own state, and makes
             // another the default or pairs a new one. Pair again opens the
             // pairing flow itself, as Machines' Add does.
@@ -226,10 +348,11 @@ struct ContentView: View {
                 inboxStore: inboxStore,
                 navigationRequest: $navigationRequest,
                 routeRequest: $shellRoute,
-                tabRequest: $shellTab
+                tabRequest: $shellTab,
+                onPageSaysOutOfReach: { pageSaysOutOfReach = $0 }
             )
         }
-        .sheet(isPresented: $showsPairAgain) {
+        .fullScreenCover(isPresented: $showsPairAgain) {
             AidenPairingView(
                 coordinator: coordinator,
                 onClose: { showsPairAgain = false },
@@ -265,24 +388,20 @@ struct ContentView: View {
                 return
             }
             if request.destination == .newChat {
-                if request == lastExternalNewChat,
-                   externalNewChats.waiting != nil || newChatConsent.pending != nil || newChatConsent.active != nil { return }
-                externalNewChats.invalidate()
-                newChatConsent.invalidate()
-                showsNewChatConsent = false
-                lastExternalNewChat = request
                 receiveExternalNewChat(request)
             } else {
-                externalNewChats.invalidate()
-                lastExternalNewChat = nil
-                newChatConsent.invalidate()
-                showsNewChatConsent = false
+                runNewChatLink(.invalidated)
                 open(request)
             }
         }
-        .alert("Create a new chat?", isPresented: $showsNewChatConsent, presenting: newChatConsent.pending) { target in
-            Button("Create Chat") { Task { await createNewChat(target) } }
-            Button("Cancel", role: .cancel) { newChatConsent.invalidate() }
+        .alert("Create a new chat?", isPresented: $showsNewChatConsent, presenting: newChatLink.askingTarget) { target in
+            Button("Create Chat") {
+                let valid = scenePhase == .active
+                    && target.origin.map(coordinator.isCurrent) == true
+                    && retainedNewChatTarget(target)
+                runNewChatLink(.confirmed(id: target.id, now: Date(), isValid: valid))
+            }
+            Button("Cancel", role: .cancel) { runNewChatLink(.cancelled(id: target.id)) }
         } message: { target in
             Text("Create a chat in \(target.workspaceName) on \(target.installationName)? Use the microphone button when you are ready to dictate.")
         }
@@ -290,17 +409,13 @@ struct ContentView: View {
         // always supersedes a waiting link before the shell shows the tab.
         .onChange(of: foregroundIntents.pendingTab, initial: true) {
             guard let tab = foregroundIntents.takePendingTab() else { return }
-            externalNewChats.invalidate()
-            newChatConsent.invalidate()
-            showsNewChatConsent = false
+            runNewChatLink(.invalidated)
             shellTab = tab
         }
         .task(id: foregroundIntents.actions.map(\.id)) {
             // A newer native intent supersedes a link still waiting for readiness.
             if foregroundIntents.pending != nil {
-                externalNewChats.invalidate()
-                newChatConsent.invalidate()
-                showsNewChatConsent = false
+                runNewChatLink(.invalidated)
             }
             await consumeForegroundIntentIfReady()
             // One still waiting gets its answer when its minute is up, even if
@@ -311,8 +426,7 @@ struct ContentView: View {
             await consumeForegroundIntentIfReady()
         }
         .onDisappear {
-            externalNewChats.invalidate()
-            newChatConsent.invalidate()
+            runNewChatLink(.invalidated)
             foregroundIntents.discardActions()
         }
         .onChange(of: connectedMachines) { previous, connected in
@@ -321,20 +435,23 @@ struct ContentView: View {
             Task { await consumeForegroundIntentIfReady() }
             let arrived = Set(connected).subtracting(previous)
             Task { await AidenRemoteLiveActivityManager.shared.reconcileConnectedMachines(of: coordinator, only: arrived) }
+            // Only the consent prompt's own machine dropping dismisses it.
+            for dropped in Set(previous).subtracting(connected) {
+                runNewChatLink(.machineDisconnected(instanceID: dropped))
+            }
         }
         .onChange(of: coordinator.installationStore.installations) {
             foregroundIntents.dropUnopenable(on: coordinator)
+            if let asking = newChatLink.askingTarget, !retainedNewChatTarget(asking) {
+                runNewChatLink(.machineDisconnected(instanceID: asking.instanceID))
+            }
         }
         .onChange(of: coordinator.connectionState) { _, state in
             if state == .needsPairing {
-                externalNewChats.invalidate()
-            }
-            if state == .connected {
+                runNewChatLink(.needsPairing)
+            } else if state == .connected {
                 consumeExternalNewChatIfReady()
                 Task { await consumeForegroundIntentIfReady() }
-            } else if newChatConsent.active == nil {
-                newChatConsent.invalidate()
-                showsNewChatConsent = false
             }
         }
         // A link can wait on a machine other than the selected one.
@@ -343,26 +460,33 @@ struct ContentView: View {
         }
         .onChange(of: coordinator.defaultInstanceId) { _, _ in
             consumeExternalNewChatIfReady()
-            if newChatConsent.active == nil {
-                newChatConsent.invalidate()
-                showsNewChatConsent = false
-            }
             // A machine the selection left mid-connect had that attempt stopped.
             if scenePhase == .active {
                 Task { await connectScheduler?.foregrounded() }
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            switch sceneRefreshGate.transition(to: phase) {
-            case .refresh:
+            let effects = sceneRefresh.handle(.phaseChanged(
+                AidenSceneForegroundRefreshMachine.Phase(phase),
+                needsPairing: coordinator.connectionState == .needsPairing
+            ))
+            runSceneRefreshEffects(effects)
+        }
+    }
+
+    @MainActor
+    private func runSceneRefreshEffects(_ effects: [AidenSceneForegroundRefreshMachine.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .startInbox:
                 inboxStore.start()
-                // A selected machine that needs pairing still releases the
-                // scheduler from its background state.
-                guard coordinator.connectionState != .needsPairing else {
-                    Task { await connectScheduler?.foregrounded() }
-                    return
-                }
-                sceneConnectionRefreshInProgress = true
+            case .suspendInbox:
+                inboxStore.suspend()
+            case .foregroundScheduler:
+                Task { await connectScheduler?.foregrounded() }
+            case .backgroundScheduler:
+                connectScheduler?.backgrounded()
+            case .reconnectActive(let attempt):
                 // The interactive connect is queued first, and it marks itself
                 // in flight before it first suspends. The scheduler's pass
                 // queued after it then skips the selected machine, so a foreground
@@ -370,39 +494,29 @@ struct ContentView: View {
                 // The wait stays on the selected machine alone, so no other
                 // machine can hold up the links it releases.
                 Task {
-                    await coordinator.connectActiveInstallation()
-                    sceneConnectionRefreshInProgress = false
-                    consumeExternalNewChatIfReady()
-                    await consumeForegroundIntentIfReady()
+                    await coordinator.reconnectActiveInstallation()
+                    let followUp = sceneRefresh.handle(.refreshFinished(attempt: attempt))
+                    runSceneRefreshEffects(followUp)
                     // Bot routine results land as local notifications when
                     // the app comes to the foreground (there is no push).
                     Task { await AidenBotRoutineNotifier.shared.deliverIfSupported(coordinator: coordinator) }
                     await AidenRemoteLiveActivityManager.shared.reconcileConnectedMachines(of: coordinator)
                 }
-                Task { await connectScheduler?.foregrounded() }
-            case .suspend:
-                inboxStore.suspend()
-                connectScheduler?.backgrounded()
-                externalNewChats.invalidate()
-                newChatConsent.invalidate()
-                showsNewChatConsent = false
+            case .consumeWaitingLinks:
+                consumeExternalNewChatIfReady()
+                Task { await consumeForegroundIntentIfReady() }
+            case .invalidateLinks:
+                runNewChatLink(.invalidated)
+            case .markLiveActivitiesStale:
                 // An intent that hasn't started stays queued: its minute still
                 // runs out, and nothing is made until the app is back in front.
                 Task { await AidenRemoteLiveActivityManager.shared.markAllStale() }
-            case .resume, .none:
-                if phase == .active {
-                    consumeExternalNewChatIfReady()
-                    Task { await consumeForegroundIntentIfReady() }
-                }
-                // Returning from a transient `.inactive` (Control Center,
-                // app switcher, system prompts) keeps the live connection.
-                break
             }
         }
     }
 
     private var waitingLinkConnectionState: AidenRemoteConnectionState? {
-        guard let instanceID = externalNewChats.waiting?.instanceID else { return nil }
+        guard let instanceID = newChatLink.waitingEntry?.instanceID else { return nil }
         return coordinator.hosts.connection(for: instanceID)?.connectionState
     }
 
@@ -416,24 +530,38 @@ struct ContentView: View {
             coordinator.presentedError = String(localized: "Connect to Aiden Agent before opening this link.")
             return
         }
-        externalNewChats.receive(.init(request: request, origin: origin, instanceID: instanceID,
-            deviceID: installation.deviceId, pairedAt: installation.createdAt))
+        let entry = AidenExternalNewChatQueue.Entry(
+            request: request, origin: origin, instanceID: instanceID,
+            deviceID: installation.deviceId, pairedAt: installation.createdAt
+        )
+        runNewChatLink(.received(entry))
         consumeExternalNewChatIfReady()
-        if externalNewChats.waiting != nil { connectScheduler?.connect(instanceId: instanceID) }
+        if newChatLink.waitingEntry != nil { connectScheduler?.connect(instanceId: instanceID) }
     }
 
     @MainActor
     private func consumeExternalNewChatIfReady() {
-        if foregroundIntents.pending != nil { externalNewChats.invalidate(); return }
-        if coordinator.connectionState == .needsPairing { externalNewChats.invalidate(); return }
-        let ready = coordinator.isConnected(forLink: externalNewChats.waiting?.instanceID) && scenePhase == .active && !sceneConnectionRefreshInProgress
-        guard let entry = externalNewChats.takeIfReady(ready, isValid: { entry in
-            entry.origin.map(coordinator.isCurrent) == true && coordinator.installationStore.installations.contains {
-                $0.id == entry.instanceID && $0.deviceId == entry.deviceID && $0.createdAt == entry.pairedAt
-            }
-        }) else { return }
-        proposeNewChat(.init(destination: .newChat, instanceId: entry.instanceID,
-            workspaceId: entry.request.workspaceId, startsVoice: false))
+        if foregroundIntents.pending != nil { runNewChatLink(.invalidated); return }
+        if coordinator.connectionState == .needsPairing { runNewChatLink(.needsPairing); return }
+        guard let entry = newChatLink.waitingEntry else { return }
+        let isValid = entry.origin.map(coordinator.isCurrent) == true && coordinator.installationStore.installations.contains {
+            $0.id == entry.instanceID && $0.deviceId == entry.deviceID && $0.createdAt == entry.pairedAt
+        }
+        guard isValid else {
+            runNewChatLink(.targetUnavailable)
+            return
+        }
+        let ready = coordinator.isConnected(forLink: entry.instanceID) && scenePhase == .active && !sceneRefresh.isRefreshing
+        guard ready else { return }
+        let request = AidenNavigationRequest(
+            destination: .newChat, instanceId: entry.instanceID,
+            workspaceId: entry.request.workspaceId, startsVoice: false
+        )
+        if let target = coordinator.newChatTarget(for: request, startsVoice: false) {
+            runNewChatLink(.becameReady(target: target))
+        } else {
+            runNewChatLink(.targetUnavailable)
+        }
     }
 
     @MainActor
@@ -451,28 +579,32 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func proposeNewChat(_ request: AidenNavigationRequest) {
-        guard let target = coordinator.newChatTarget(for: request, startsVoice: false) else { return }
-        guard newChatConsent.propose(target) else { return }
-        showsNewChatConsent = true
+    private func runNewChatLink(_ event: AidenNewChatLinkMachine.Event) {
+        let effects = newChatLink.handle(event)
+        showsNewChatConsent = newChatLink.askingTarget != nil
+        for effect in effects {
+            switch effect {
+            case .createChat(let target):
+                Task { await createNewChat(target) }
+            case .open(let request):
+                navigationRequest = request
+            case .reportExpired:
+                coordinator.presentedError = String(localized: "That link expired. Open the link again to start a new chat.")
+            case .reportError(let message):
+                coordinator.presentedError = message
+            }
+        }
     }
 
     @MainActor
     private func createNewChat(_ target: AidenNewChatLinkConsent.Target) async {
         do {
-            let request: AidenNavigationRequest? = try await newChatConsent.perform(id: target.id, isValid: {
-                scenePhase == .active && target.origin.map(coordinator.isCurrent) == true
-                    && retainedNewChatTarget(target)
-            }) { target in
-                guard newChatConsent.active?.id == target.id, scenePhase == .active else { return nil }
-                return try await coordinator.createChat(agreedTo: target, isForeground: { scenePhase == .active })
-            }
-            if let request { navigationRequest = request }
+            let request = try await coordinator.createChat(agreedTo: target, isForeground: { scenePhase == .active })
+            runNewChatLink(.finished(id: target.id, route: request, error: nil))
         } catch {
             // A mutation is never retried after an uncertain result.
-            if retainedNewChatTarget(target) {
-                coordinator.presentedError = error.localizedDescription
-            }
+            let message = retainedNewChatTarget(target) ? error.localizedDescription : nil
+            runNewChatLink(.finished(id: target.id, route: nil, error: message))
         }
     }
 

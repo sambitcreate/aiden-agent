@@ -24,7 +24,9 @@ struct AidenBotHandoffCard: View {
     var twoStep: Bool = false
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var tookControl = false
     @FocusState private var answerFocused: Bool
 
@@ -33,10 +35,11 @@ struct AidenBotHandoffCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: AidenSpacing.m) {
             Label {
                 Text(AidenBotSessionCopy.handoffTitle(handoff.action))
-                    .font(.headline)
+                    .aidenType(.rowTitle)
+                    .fontWeight(.semibold)
                     .foregroundStyle(palette.foreground)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
@@ -46,43 +49,44 @@ struct AidenBotHandoffCard: View {
             }
             if let why = handoff.why {
                 Text(why)
-                    .font(.subheadline)
+                    .aidenType(.control)
                     .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if handoff.onMac, macPrompt == nil {
                 Text(AidenBotSessionCopy.handoffOnMacDetail)
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let macPrompt {
                 Text(macPrompt)
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if showsTakeControl {
                 Button(AidenBotSessionCopy.takeControl) {
                     takeControl()
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
                 .disabled(!canAnswer || isFinishing)
             } else if twoStep {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) { secondStep }
-                    VStack(alignment: .leading, spacing: 8) { secondStep }
+                    HStack(spacing: AidenSpacing.s) { secondStep }
+                    VStack(alignment: .leading, spacing: AidenSpacing.s) { secondStep }
                 }
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) { actions }
-                    VStack(alignment: .leading, spacing: 8) { actions }
+                    HStack(spacing: AidenSpacing.s) { actions }
+                    VStack(alignment: .leading, spacing: AidenSpacing.s) { actions }
                 }
             }
         }
-        .padding(16)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+        .aidenAnimation(.change, value: showsTakeControl)
         .accessibilityElement(children: .contain)
     }
 
@@ -90,43 +94,56 @@ struct AidenBotHandoffCard: View {
     private var actions: some View {
         switch handoff.kind {
         case .signIn:
-            Button(AidenBotSessionCopy.finishOnMac, action: onFinishOnMac)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
-                .disabled(!canAnswer || isFinishing)
-            Button(AidenBotSessionCopy.handoffSkip, action: onSkip)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .disabled(!canAnswer)
+            Button(AidenBotSessionCopy.finishOnMac) {
+                haptics?.play(.selection)
+                onFinishOnMac()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+            .disabled(!canAnswer || isFinishing)
+            Button(AidenBotSessionCopy.handoffSkip) {
+                haptics?.play(.soft)
+                onSkip()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            .disabled(!canAnswer)
         case .action:
             if handoff.onMac {
-                Button(AidenBotSessionCopy.finishOnMac, action: onFinishOnMac)
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .disabled(!canAnswer || isFinishing)
+                Button(AidenBotSessionCopy.finishOnMac) {
+                    haptics?.play(.selection)
+                    onFinishOnMac()
+                }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                .disabled(!canAnswer || isFinishing)
             } else if let url = openURLValue {
-                Button(openLabel(url)) { openURL(url) }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
+                Button(openLabel(url)) {
+                    haptics?.play(.selection)
+                    openURL(url)
+                }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
             }
-            Button(AidenBotSessionCopy.handoffSkip, action: onSkip)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .disabled(!canAnswer)
-            Button(AidenBotSessionCopy.handoffDone, action: onDone)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
-                .disabled(!canAnswer)
+            Button(AidenBotSessionCopy.handoffSkip) {
+                haptics?.play(.soft)
+                onSkip()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            .disabled(!canAnswer)
+            Button(AidenBotSessionCopy.handoffDone) {
+                haptics?.play(.success)
+                onDone()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+            .disabled(!canAnswer)
         }
     }
 
     /// Opens what the step needs: the Bot's browser or computer on the Mac, or
     /// the page it names. Then the answers show, with focus on the first.
     private func takeControl() {
+        haptics?.play(.selection)
         AidenBotHandoffTaken.insert(handoff.waitId)
-        tookControl = true
+        withAidenMotion(.change, reduceMotion: reduceMotion) {
+            tookControl = true
+        }
         open()
         answerFocused = true
     }
@@ -147,29 +164,35 @@ struct AidenBotHandoffCard: View {
     private var secondStep: some View {
         if handoff.kind == .signIn {
             // A sign-in finishes on the Mac; Skip is its only answer here.
-            Button(AidenBotSessionCopy.handoffSkip, action: onSkip)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
-                .disabled(!canAnswer)
-                .focused($answerFocused)
+            Button(AidenBotSessionCopy.handoffSkip) {
+                haptics?.play(.soft)
+                onSkip()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+            .disabled(!canAnswer)
+            .focused($answerFocused)
         } else {
-            Button(AidenBotSessionCopy.handoffImDone, action: onDone)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
-                .disabled(!canAnswer)
-                .focused($answerFocused)
-            Button(AidenBotSessionCopy.handoffSkip, action: onSkip)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .disabled(!canAnswer)
+            Button(AidenBotSessionCopy.handoffImDone) {
+                haptics?.play(.success)
+                onDone()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+            .disabled(!canAnswer)
+            .focused($answerFocused)
+            Button(AidenBotSessionCopy.handoffSkip) {
+                haptics?.play(.soft)
+                onSkip()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            .disabled(!canAnswer)
         }
         if canOpenAgain {
-            Button(AidenBotSessionCopy.openAgain) { open() }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .disabled(!canAnswer || isFinishing)
+            Button(AidenBotSessionCopy.openAgain) {
+                haptics?.play(.selection)
+                open()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            .disabled(!canAnswer || isFinishing)
         }
     }
 
@@ -197,24 +220,28 @@ struct AidenBotPausedCard: View {
     let onResume: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: AidenSpacing.m) {
             Label(AidenBotSessionCopy.pausedTitle(botName), systemImage: "pause.circle")
-                .font(.headline)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
                 .foregroundStyle(palette.foreground)
             Text(AidenBotSessionCopy.pausedDetail(botName))
-                .font(.footnote)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
-            Button(AidenBotSessionCopy.resume, action: onResume)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
-                .disabled(isBusy || !canAct)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(AidenBotSessionCopy.resume) {
+                haptics?.play(.selection)
+                onResume()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+            .disabled(isBusy || !canAct)
         }
-        .padding(16)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 }
@@ -226,41 +253,52 @@ struct AidenBotAccessRequestCard: View {
     var showsApprovalCount = false
     let canAnswer: Bool
     let onAnswer: (AidenBotAccessChoice) -> Void
+
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: AidenSpacing.m) {
             Label("\(botName) wants to use \(request.label)", systemImage: request.target == .wholeMac ? "laptopcomputer" : "folder")
-                .font(.headline).foregroundStyle(palette.foreground)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.foreground)
                 .fixedSize(horizontal: false, vertical: true)
             if let place = request.place {
-                Text(verbatim: place).font(.footnote).foregroundStyle(palette.secondary)
+                Text(verbatim: place)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if showsApprovalCount, let count = request.approvalCount { Text("You’ve allowed this \(count) times in the last 2 weeks.").font(.footnote).foregroundStyle(palette.secondary) }
-            Text(verbatim: request.why).font(.subheadline).foregroundStyle(palette.secondary)
+            if showsApprovalCount, let count = request.approvalCount {
+                Text("You’ve allowed this \(count) times in the last 2 weeks.")
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
+            }
+            Text(verbatim: request.why)
+                .aidenType(.control)
+                .foregroundStyle(palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { actions }
-                VStack(alignment: .leading, spacing: 8) { actions }
+                HStack(spacing: AidenSpacing.s) { actions }
+                VStack(alignment: .leading, spacing: AidenSpacing.s) { actions }
             }
         }
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(AidenSpacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bot_session_access_request_card")
     }
 
     @ViewBuilder private var actions: some View {
         ForEach(request.choices, id: \.rawValue) { choice in
-            if choice == .once {
-                Button(choice.title) { onAnswer(choice) }
-                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).aidenSolidFillTint()
-                    .disabled(!canAnswer)
-            } else {
-                Button(choice.title) { onAnswer(choice) }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(!canAnswer)
+            Button(choice.title) {
+                haptics?.play(choice == .once ? .success : .soft)
+                onAnswer(choice)
             }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: choice == .once ? .primary : .soft))
+            .disabled(!canAnswer)
         }
     }
 }
@@ -272,31 +310,52 @@ struct AidenBotPlanCard: View {
     let canAnswer: Bool
     let error: String?
     let onRespond: (AidenBotPlanDecision) -> Void
+
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var detailsShown = false
+    @State private var frozenNow = Date()
+
+    private var ticksExpiry: Bool {
+        AidenTurnElapsed.shouldTickLiveTimer(isTabShowing: tabPresence.isShowing, scenePhase: scenePhase)
+    }
 
     var body: some View {
         if plan.status != .pending && plan.status != .active {
-            Text("Plan ended · \(plan.completedSteps) of \(plan.steps.count) steps")
-                .font(.footnote).foregroundStyle(palette.secondary)
-                .accessibilityIdentifier("bot_plan_ended")
+            AidenInlineActionRow(
+                symbol: "list.bullet.clipboard",
+                text: "Plan ended · \(plan.completedSteps) of \(plan.steps.count) steps"
+            )
+            .accessibilityIdentifier("bot_plan_ended")
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: AidenSpacing.m) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: AidenSpacing.s) {
                         Text(plan.from.map { "\($0) asked \(botName) to do this" } ?? "\(botName) has a plan")
-                            .font(.caption).foregroundStyle(palette.secondary)
-                        Text(verbatim: plan.title).font(.headline).foregroundStyle(palette.foreground)
-                        Text(verbatim: plan.why).font(.subheadline).foregroundStyle(palette.secondary)
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                        Text(verbatim: plan.title)
+                            .aidenType(.rowTitle)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.foreground)
+                        Text(verbatim: plan.why)
+                            .aidenType(.control)
+                            .foregroundStyle(palette.secondary)
                         if plan.status == .active {
-                            TimelineView(.periodic(from: .now, by: 60)) { context in
-                                Text(plan.expiry.map { "Approved · ends in \(max(0, Int(ceil($0.timeIntervalSince(context.date) / 60)))) min" } ?? "Approved")
-                                    .font(.footnote).foregroundStyle(palette.secondary)
+                            if ticksExpiry {
+                                TimelineView(.periodic(from: .now, by: 60)) { context in
+                                    approvedExpiryText(at: context.date)
+                                }
+                            } else {
+                                approvedExpiryText(at: frozenNow)
                             }
                         }
                         ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
-                            HStack(alignment: .top, spacing: 8) {
+                            HStack(alignment: .top, spacing: AidenSpacing.s) {
                                 if plan.status == .pending {
                                     Text("\(index + 1).").accessibilityHidden(true)
                                 } else {
@@ -305,54 +364,93 @@ struct AidenBotPlanCard: View {
                                 }
                                 Text(verbatim: step.text).fixedSize(horizontal: false, vertical: true)
                             }
-                            .font(.subheadline).foregroundStyle(palette.foreground)
+                            .aidenType(.control)
+                            .foregroundStyle(palette.foreground)
                             .accessibilityElement(children: .combine)
                         }
                         ForEach(Array(plan.items.enumerated()), id: \.offset) { _, item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: item.line).font(.subheadline).foregroundStyle(palette.foreground)
+                            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                                Text(verbatim: item.line)
+                                    .aidenType(.control)
+                                    .foregroundStyle(palette.foreground)
                                 if plan.status == .active, let used = item.used, let max = item.max {
-                                    Text("\(used) of \(max) used").font(.caption).foregroundStyle(palette.secondary)
+                                    Text("\(used) of \(max) used")
+                                        .aidenType(.footnote)
+                                        .foregroundStyle(palette.secondary)
                                 }
                                 if detailsShown {
                                     ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in
-                                        Text(verbatim: detail).font(.footnote).foregroundStyle(palette.secondary)
+                                        Text(verbatim: detail)
+                                            .aidenType(.footnote)
+                                            .foregroundStyle(palette.secondary)
                                     }
                                 }
                             }
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: dynamicTypeSize.isAccessibilitySize ? 180 : 240)
                 .accessibilityLabel("Plan review")
-                if let error { Text(error).font(.footnote).foregroundStyle(palette.danger).accessibilityIdentifier("bot_plan_error") }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { actions }
-                    VStack(alignment: .leading, spacing: 8) { actions }
+                if let error {
+                    Text(error)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.dangerText)
+                        .accessibilityIdentifier("bot_plan_error")
                 }
-                .controlSize(.large)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AidenSpacing.s) { actions }
+                    VStack(alignment: .leading, spacing: AidenSpacing.s) { actions }
+                }
             }
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(AidenSpacing.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("bot_session_plan_card")
+            .onChange(of: ticksExpiry) { _, active in
+                if !active { frozenNow = Date() }
+            }
         }
     }
+
+    private func approvedExpiryText(at date: Date) -> some View {
+        Text(plan.expiry.map { "Approved · ends in \(max(0, Int(ceil($0.timeIntervalSince(date) / 60)))) min" } ?? "Approved")
+            .aidenType(.footnote)
+            .foregroundStyle(palette.secondary)
+            .monospacedDigit()
+    }
+
     @ViewBuilder private var actions: some View {
         if plan.status == .pending {
-            Button("Approve plan") { onRespond(.approve) }
-                .padding(.horizontal, 16).frame(minHeight: 44)
-                .buttonStyle(AidenSolidFillButtonStyle(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
-                .disabled(!canAnswer)
-            Button("Not now") { onRespond(.notNow) }
-                .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 16)).disabled(!canAnswer)
+            Button("Approve plan") {
+                haptics?.play(.success)
+                onRespond(.approve)
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+            .disabled(!canAnswer)
+            Button("Not now") {
+                haptics?.play(.soft)
+                onRespond(.notNow)
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            .disabled(!canAnswer)
         } else {
-            Button("Stop plan") { onRespond(.stop) }
-                .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 16)).disabled(!canAnswer)
+            Button("Stop plan") {
+                haptics?.play(.soft)
+                onRespond(.stop)
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .softDanger))
+            .disabled(!canAnswer)
         }
-        Button(detailsShown ? "Hide details" : "Show details") { detailsShown.toggle() }
-            .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 16))
-            .accessibilityValue(detailsShown ? "Expanded" : "Collapsed")
+        Button(detailsShown ? "Hide details" : "Show details") {
+            haptics?.play(.selection)
+            withAidenMotion(.change, reduceMotion: reduceMotion) {
+                detailsShown.toggle()
+            }
+        }
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+        .accessibilityValue(detailsShown ? "Expanded" : "Collapsed")
     }
 }
 

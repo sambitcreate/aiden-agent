@@ -15,6 +15,11 @@ enum AidenDemoBotUX {
         ProcessInfo.processInfo.arguments.contains("-AidenDemoBotUXHandoff")
     }
 
+    /// `-AidenDemoNoBots`: the `one` Mac has no Bots yet, for the first-Bot page.
+    static var hasNoBots: Bool {
+        ProcessInfo.processInfo.arguments.contains("-AidenDemoNoBots")
+    }
+
     static func handoff() -> [String: Any] {
         [
             "waitId": "9e2f3a4b-5c6d-4e7f-8a9b-b2c3d4e5f6a7", "kind": "action",
@@ -130,7 +135,10 @@ enum AidenDemoBotUX {
         return [
             "revision": "catalog_demo_61",
             "providers": [["id": "provider_demo", "label": "Demo provider", "available": true,
-                           "models": [["id": "model_demo", "label": "Demo model", "available": true, "supportsImages": true]]]],
+                           "models": [
+                               ["id": "model_demo", "label": "Demo model", "available": true, "supportsImages": true],
+                               ["id": "model_demo_fast", "label": "Demo model Fast", "available": true, "supportsImages": true],
+                           ]]],
             "fileScopes": [
                 ["id": "scope_full", "label": "Your whole Mac", "available": true, "kind": "full_mac"],
                 ["id": "scope_home", "label": "Its own folder", "available": true, "kind": "bot_home"],

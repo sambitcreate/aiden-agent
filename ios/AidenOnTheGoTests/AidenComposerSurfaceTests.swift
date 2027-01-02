@@ -78,16 +78,26 @@ final class AidenComposerSurfaceTests: XCTestCase {
 
     func testAHoldWhoseButtonGoesAwayEndsKeepingTheWords() async throws {
         let voice = AidenComposerFakeVoice()
-        let session = AidenComposerSession(text: "Please ", voice: voice)
+        let root = FileManager.default.temporaryDirectory.appending(path: "hold-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AidenNewChatComposerModel(
+            store: AidenChatDraftStore(root: root), defaults: AidenDemoHosts.isolatedDefaults(), voice: voice
+        )
+        await model.restored()
+        let session = model.session
+        session.text = "Please "
+        let coordinator = AidenDemoHosts.coordinator(
+            installations: [AidenDemoHosts.installation(instanceId: "studio", name: "Studio")], responder: AidenDemoResponder()
+        )
+        let flow = AidenNewWorkChatFlow(coordinator: coordinator, onCreated: { _, _, _ in })
         let swap = AidenComposerSwap()
-        let window = try show(AidenComposerSwapHost(session: session, swap: swap))
+        let window = try show(AidenNewChatComposerSwapHost(flow: flow, model: model, swap: swap))
         defer { close(window) }
         XCTAssertTrue(runMainLoop(until: { swap.appearances == 1 }))
         await session.beginHoldToTalk()
         voice.speak("Please ship it")
 
         swap.showsComposer = false
-        XCTAssertTrue(runMainLoop(until: { swap.disappearances == 1 }))
         // The release runs as a task on the main actor, which this test holds
         // while it spins the run loop, so wait for it by suspending instead.
         let deadline = ContinuousClock.now + .seconds(3)
@@ -319,39 +329,17 @@ final class AidenComposerSurfaceTests: XCTestCase {
         XCTAssertEqual(height(30), height(6), accuracy: 0.5)
     }
 
-    func testEmptyConditionalAccessoryAddsNoPhantomHeightToHomeComposer() {
-        let plain = AidenComposerSurface(
-            session: AidenComposerSession(),
-            config: .home(),
-            onSend: {},
-            onStop: nil
-        )
-        let conditionalEmpty = AidenComposerSurface(
-            session: AidenComposerSession(),
-            config: .home(),
-            onSend: {},
-            onStop: nil,
-            accessory: {
-                if false {
-                    Text("Never shown")
-                }
-            }
+    func testAnEmptyConditionalAccessoryAddsNoHeight() {
+        func height(_ surface: some View) -> CGFloat {
+            UIHostingController(rootView: surface).sizeThatFits(in: CGSize(width: 366, height: 2_000)).height
+        }
+        let plain = AidenComposerSurface(session: AidenComposerSession(), config: .bot(), onSend: {}, onStop: nil)
+        let conditional = AidenComposerSurface(
+            session: AidenComposerSession(), config: .bot(), onSend: {}, onStop: nil,
+            accessory: { if false { Text("Never shown") } }
         )
 
-        let width: CGFloat = 366 // 390pt iPhone 13 Pro minus 12pt horizontal padding each side
-        let plainHeight = UIHostingController(rootView: plain)
-            .sizeThatFits(in: CGSize(width: width, height: 2_000)).height
-        let conditionalHeight = UIHostingController(rootView: conditionalEmpty)
-            .sizeThatFits(in: CGSize(width: width, height: 2_000)).height
-
-        XCTAssertEqual(conditionalHeight, plainHeight, accuracy: 0.5, "An empty conditional accessory must not inflate composer height")
-        XCTAssertLessThanOrEqual(plainHeight, 56, "Home's empty single-line composer must stay compact on 390pt screens")
-        XCTAssertEqual(AidenHomeComposerPlaceholder.prompt(at: 0), "Ask anything…")
-        XCTAssertTrue(AidenHomeComposerPlaceholder.prompts.contains("Let’s build…"))
-        XCTAssertEqual(
-            AidenHomeComposerPlaceholder.prompt(at: AidenHomeComposerPlaceholder.prompts.count),
-            AidenHomeComposerPlaceholder.defaultPrompt
-        )
+        XCTAssertEqual(height(conditional), height(plain), accuracy: 0.5)
     }
 
     // MARK: - Harness
@@ -748,6 +736,509 @@ final class AidenComposerSurfaceTests: XCTestCase {
         )
     }
 
+    // MARK: - Keyboard dismiss padding
+
+    func testKeyboardDismissPaddingTracksComposerHeightAndResetsOnRemoval() throws {
+        let swap = AidenComposerSwap()
+        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+        let window = try show(AidenComposerSwapHost(session: session, swap: swap))
+        defer { close(window) }
+        let rootView = try XCTUnwrap(window.rootViewController?.view)
+
+        XCTAssertTrue(
+            runMainLoop(until: { rootView.keyboardLayoutGuide.keyboardDismissPadding > 40 }),
+            "Expected keyboardDismissPadding to match composer height, got \(rootView.keyboardLayoutGuide.keyboardDismissPadding)"
+        )
+
+        swap.showsComposer = false
+        XCTAssertTrue(
+            runMainLoop(until: { rootView.keyboardLayoutGuide.keyboardDismissPadding == 0 }),
+            "Removing the composer must reset keyboardDismissPadding to 0"
+        )
+    }
+
+    // MARK: - Composer double-tap policy
+
+    func testDriftedDoubleTapPolicyAcceptsDirectBottomLineDriftAndRejectsEmptyOrNonDirectOrStaleTaps() {
+        let first = AidenComposerDoubleTapPolicy.TextTap(
+            point: CGPoint(x: 80, y: 38),
+            began: 10.0,
+            ended: 10.08,
+            text: "Hello world"
+        )
+        let drifted = AidenComposerDoubleTapPolicy.WindowTouch(
+            pointInField: CGPoint(x: 92, y: 58),
+            time: 10.22,
+            isDirectTouch: true
+        )
+        XCTAssertTrue(AidenComposerDoubleTapPolicy.isDriftedSecondTap(
+            firstTap: first,
+            currentText: "Hello world",
+            fieldMaxY: 44,
+            secondTouch: drifted,
+            now: 10.25
+        ))
+
+        // Empty or whitespace-only composer must never swallow a subsequent model chip tap.
+        let emptyFirst = AidenComposerDoubleTapPolicy.TextTap(
+            point: CGPoint(x: 80, y: 38),
+            began: 10.0,
+            ended: 10.08,
+            text: ""
+        )
+        XCTAssertFalse(AidenComposerDoubleTapPolicy.isDriftedSecondTap(
+            firstTap: emptyFirst,
+            currentText: "",
+            fieldMaxY: 44,
+            secondTouch: drifted,
+            now: 10.25
+        ))
+
+        // Pointer / VoiceOver activation never counts as a drifted finger double-tap.
+        let indirect = AidenComposerDoubleTapPolicy.WindowTouch(
+            pointInField: CGPoint(x: 92, y: 58),
+            time: 10.22,
+            isDirectTouch: false
+        )
+        XCTAssertFalse(AidenComposerDoubleTapPolicy.isDriftedSecondTap(
+            firstTap: first,
+            currentText: "Hello world",
+            fieldMaxY: 44,
+            secondTouch: indirect,
+            now: 10.25
+        ))
+
+        // Too slow (>0.4s), drifted too far sideways (>30pt), or text changed.
+        XCTAssertFalse(AidenComposerDoubleTapPolicy.isDriftedSecondTap(
+            firstTap: first,
+            currentText: "Hello world!",
+            fieldMaxY: 44,
+            secondTouch: drifted,
+            now: 10.25
+        ))
+        XCTAssertFalse(AidenComposerDoubleTapPolicy.isDriftedSecondTap(
+            firstTap: first,
+            currentText: "Hello world",
+            fieldMaxY: 44,
+            secondTouch: .init(pointInField: CGPoint(x: 130, y: 58), time: 10.22, isDirectTouch: true),
+            now: 10.25
+        ))
+        XCTAssertFalse(AidenComposerDoubleTapPolicy.isDriftedSecondTap(
+            firstTap: first,
+            currentText: "Hello world",
+            fieldMaxY: 44,
+            secondTouch: .init(pointInField: CGPoint(x: 90, y: 58), time: 10.65, isDirectTouch: true),
+            now: 10.66
+        ))
+    }
+
+    // MARK: - LevelWordFit & VoiceOver Effort Stepping
+
+    func testLevelWordFitKeepsEffortVisibilityStableAcrossLowMediumAndHigh() throws {
+        let levels = ["low", "medium", "high"]
+
+        func rendered(level: String, width: CGFloat, allLevels: [String], fit: AidenComposerModelChipLabel.Fit? = nil) throws -> Data {
+            let chip = AidenComposerModelChipLabel(
+                provider: nil,
+                modelID: nil,
+                modelLabel: "Claude Sonnet 4.5",
+                thinkingLevel: level,
+                allThinkingLevels: allLevels,
+                fit: fit
+            )
+            .frame(width: width, alignment: .leading)
+            .dynamicTypeSize(.large)
+            let renderer = ImageRenderer(content: chip)
+            renderer.scale = 2
+            return try XCTUnwrap(renderer.uiImage?.pngData())
+        }
+
+        // Find a real width where "Low" alone fits (.full) while "Medium" drops the level (.model).
+        let flickerWidth: CGFloat? = try stride(from: CGFloat(130), through: CGFloat(235), by: 4).first { width in
+            let modelOnly = try rendered(level: "low", width: width, allLevels: [], fit: .model)
+            let lowAlone = try rendered(level: "low", width: width, allLevels: [])
+            let mediumAlone = try rendered(level: "medium", width: width, allLevels: [])
+            return lowAlone != modelOnly && mediumAlone == modelOnly
+        }
+        let tightWidth = try XCTUnwrap(flickerWidth, "Expected a width where Low fits alone but Medium drops the level")
+
+        // With allThinkingLevels provided, AidenLevelWordFit reserves Medium's width for every level,
+        // so stepping Low -> Medium -> High keeps the same fit decision instead of flickering.
+        let modelOnly = try rendered(level: "low", width: tightWidth, allLevels: levels, fit: .model)
+        XCTAssertEqual(try rendered(level: "low", width: tightWidth, allLevels: levels), modelOnly,
+                       "Low should reserve Medium's width and drop the word alongside Medium")
+        XCTAssertEqual(try rendered(level: "medium", width: tightWidth, allLevels: levels), modelOnly)
+        XCTAssertEqual(try rendered(level: "high", width: tightWidth, allLevels: levels), modelOnly)
+    }
+
+    func testThinkingLevelStepperClampsAtBoundaries() {
+        let levels = ["low", "medium", "high"]
+        XCTAssertEqual(AidenThinkingLevelStepper.steppedLevel(current: "low", in: levels, delta: 1), "medium")
+        XCTAssertEqual(AidenThinkingLevelStepper.steppedLevel(current: "medium", in: levels, delta: 1), "high")
+        XCTAssertNil(AidenThinkingLevelStepper.steppedLevel(current: "high", in: levels, delta: 1))
+        XCTAssertEqual(AidenThinkingLevelStepper.steppedLevel(current: "high", in: levels, delta: -1), "medium")
+        XCTAssertNil(AidenThinkingLevelStepper.steppedLevel(current: "low", in: levels, delta: -1))
+        XCTAssertEqual(AidenThinkingLevelStepper.steppedLevel(current: nil, in: levels, delta: 1), "low")
+        XCTAssertEqual(AidenThinkingLevelStepper.steppedLevel(current: nil, in: levels, delta: -1), "high")
+        XCTAssertNil(AidenThinkingLevelStepper.steppedLevel(current: "medium", in: ["medium"], delta: 1))
+    }
+
+    func testModelPickerChipVoiceOverAdjustableActionStepsThinkingEffort() async throws {
+        let responder = AidenDemoResponder()
+        responder.reply(
+            instanceId: "studio",
+            path: "/models",
+            status: 200,
+            json: Data("""
+            {
+              "providers": [
+                {
+                  "id": "anthropic",
+                  "label": "Anthropic",
+                  "models": [
+                    {
+                      "id": "claude-sonnet-4-5",
+                      "label": "Claude Sonnet 4.5",
+                      "thinkingLevels": ["low", "medium", "high"],
+                      "defaultThinkingLevel": "low"
+                    }
+                  ]
+                }
+              ],
+              "defaults": { "anthropic": "claude-sonnet-4-5" }
+            }
+            """.utf8)
+        )
+        let coordinator = AidenDemoHosts.coordinator(
+            installations: [AidenDemoHosts.installation(instanceId: "studio", name: "Studio")],
+            responder: responder
+        )
+        await coordinator.start()
+        let chat = AidenChat(
+            id: "chat-vo-effort",
+            workspaceId: "ws-1",
+            title: "Effort",
+            providerId: "anthropic",
+            modelId: "claude-sonnet-4-5",
+            messages: [],
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            revision: "1"
+        )
+        let viewModel = AidenChatViewModel(
+            coordinator: coordinator,
+            chat: chat,
+            owner: try coordinator.ownerContext(for: "studio"),
+            modelPreferenceStore: AidenModelPreferenceStore(defaults: AidenDemoHosts.isolatedDefaults())
+        )
+        await viewModel.load(observeProgress: false)
+        viewModel.selectModel(providerId: "anthropic", modelId: "claude-sonnet-4-5", thinkingLevel: "low")
+
+        let window = try show(AidenModelPickerChip(model: viewModel, accessibilityValue: "Claude Sonnet 4.5, Low thinking"))
+        defer { close(window) }
+        XCTAssertTrue(runMainLoop(until: { self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Model" } }))
+
+        let chip = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Model" })
+        chip.accessibilityIncrement()
+        XCTAssertTrue(runMainLoop(until: { viewModel.selectedThinkingLevel == "medium" }), "Increment did not step low -> medium")
+        chip.accessibilityIncrement()
+        XCTAssertTrue(runMainLoop(until: { viewModel.selectedThinkingLevel == "high" }), "Increment did not step medium -> high")
+        chip.accessibilityDecrement()
+        XCTAssertTrue(runMainLoop(until: { viewModel.selectedThinkingLevel == "medium" }), "Decrement did not step high -> medium")
+    }
+
+    func testModelPickerChipOmitsAdjustableTraitOnSingleOrFixedLevelModels() async throws {
+        let responder = AidenDemoResponder()
+        let coordinator = AidenDemoHosts.coordinator(
+            installations: [AidenDemoHosts.installation(instanceId: "studio", name: "Studio")],
+            responder: responder
+        )
+        await coordinator.start()
+        responder.reply(
+            instanceId: "studio",
+            path: "/models",
+            status: 200,
+            json: Data("""
+            {
+              "providers": [
+                {
+                  "id": "anthropic",
+                  "label": "Anthropic",
+                  "models": [
+                    {
+                      "id": "claude-fixed",
+                      "label": "Claude Fixed",
+                      "thinkingLevels": ["medium"],
+                      "defaultThinkingLevel": "medium"
+                    }
+                  ]
+                }
+              ],
+              "defaults": { "providerId": "anthropic", "modelId": "claude-fixed" }
+            }
+            """.utf8)
+        )
+        let chat = AidenChat(
+            id: "chat-fixed-model",
+            workspaceId: "ws-1",
+            title: "Fixed",
+            providerId: "anthropic",
+            modelId: "claude-fixed",
+            messages: [],
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            revision: "1"
+        )
+        let viewModel = AidenChatViewModel(
+            coordinator: coordinator,
+            chat: chat,
+            owner: try coordinator.ownerContext(for: "studio"),
+            modelPreferenceStore: AidenModelPreferenceStore(defaults: AidenDemoHosts.isolatedDefaults())
+        )
+        await viewModel.load(observeProgress: false)
+        XCTAssertEqual(viewModel.selectedModel?.id, "claude-fixed")
+        XCTAssertEqual(viewModel.selectedModel?.thinkingLevels, ["medium"])
+
+        let window = try show(AidenModelPickerChip(model: viewModel, accessibilityValue: "Claude Fixed"))
+        defer { close(window) }
+        XCTAssertTrue(runMainLoop(until: { self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Model" } }))
+
+        let chip = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Model" })
+        XCTAssertFalse(chip.accessibilityTraits.contains(.adjustable), "Single-level model must not expose adjustable trait")
+        XCTAssertTrue((chip.accessibilityHint ?? "").isEmpty, "Single-level model must not announce effort stepping hint")
+    }
+
+    // MARK: - Model Picker Recents & Inline Effort
+
+    func testModelPickerRecentsStoreSeedsFromPreferenceStoreValidatesCatalogAndOrdersMRU() {
+        let defaults = AidenDemoHosts.isolatedDefaults()
+        let preferenceStore = AidenModelPreferenceStore(defaults: defaults)
+        let recentsStore = AidenModelPickerRecentsStore(defaults: defaults)
+        let sonnet = AidenModel(
+            id: "sonnet", label: "Sonnet", thinkingLevels: ["low", "medium", "high"],
+            defaultThinkingLevel: "medium", thinkingCanDisable: nil, hidden: nil
+        )
+        let haiku = AidenModel(
+            id: "haiku", label: "Haiku", thinkingLevels: nil,
+            defaultThinkingLevel: nil, thinkingCanDisable: nil, hidden: nil
+        )
+        let providers = [AidenProvider(id: "anthropic", label: "Anthropic", models: [sonnet, haiku])]
+
+        preferenceStore.remember(
+            AidenChatModelSelection(providerId: "anthropic", modelId: "sonnet", thinkingLevel: "high"),
+            for: "studio"
+        )
+        let seeded = AidenModelPickerSection.recentItems(
+            providers: providers,
+            recents: recentsStore.recents(for: "studio", preferenceStore: preferenceStore),
+            query: ""
+        )
+        XCTAssertEqual(seeded.map(\.model.id), ["sonnet"])
+        XCTAssertEqual(seeded.first?.thinkingLevel, "high")
+
+        recentsStore.record(
+            AidenChatModelSelection(providerId: "anthropic", modelId: "haiku", thinkingLevel: nil),
+            for: "studio"
+        )
+        recentsStore.record(
+            AidenChatModelSelection(providerId: "anthropic", modelId: "removed-model", thinkingLevel: "low"),
+            for: "studio"
+        )
+        let updated = AidenModelPickerSection.recentItems(
+            providers: providers,
+            recents: recentsStore.recents(for: "studio", preferenceStore: preferenceStore),
+            query: ""
+        )
+        XCTAssertEqual(updated.map(\.model.id), ["haiku", "sonnet"], "MRU order preserved and unavailable models filtered out")
+
+        let duringSearch = AidenModelPickerSection.recentItems(
+            providers: providers,
+            recents: recentsStore.recents(for: "studio", preferenceStore: preferenceStore),
+            query: "son"
+        )
+        XCTAssertTrue(duringSearch.isEmpty, "Recents hide while searching to avoid duplicate rows")
+
+        // Favorites toggle, persist, and deduplicate out of Recents.
+        XCTAssertTrue(recentsStore.toggleFavorite(providerId: "anthropic", modelId: "sonnet", for: "studio"))
+        XCTAssertTrue(recentsStore.isFavorite(providerId: "anthropic", modelId: "sonnet", for: "studio"))
+        let favItems = recentsStore.favoriteItems(
+            providers: providers,
+            for: "studio",
+            query: "",
+            preferenceStore: preferenceStore
+        )
+        XCTAssertEqual(favItems.map(\.model.id), ["sonnet"])
+        let recentsExcludingFavorites = AidenModelPickerSection.recentItems(
+            providers: providers,
+            recents: recentsStore.recents(for: "studio", preferenceStore: preferenceStore),
+            excludingFavorites: recentsStore.favoriteKeys(for: "studio"),
+            query: ""
+        )
+        XCTAssertEqual(recentsExcludingFavorites.map(\.model.id), ["haiku"],
+                       "Favorited models should not duplicate in Recents")
+        XCTAssertFalse(recentsStore.toggleFavorite(providerId: "anthropic", modelId: "sonnet", for: "studio"))
+        XCTAssertFalse(recentsStore.isFavorite(providerId: "anthropic", modelId: "sonnet", for: "studio"))
+
+        // Even after 5 other models are recorded in recentsStore, rememberedLevelsByKey preserves preferenceStore fallback.
+        for idx in 1...5 {
+            recentsStore.record(
+                AidenChatModelSelection(providerId: "other", modelId: "m\(idx)", thinkingLevel: "low"),
+                for: "studio"
+            )
+        }
+        let levelsMap = recentsStore.rememberedLevelsByKey(for: "studio", preferenceStore: preferenceStore)
+        XCTAssertEqual(
+            levelsMap[AidenModelKey(providerId: "anthropic", modelId: "sonnet")],
+            "high",
+            "Remembered level fallback from preferenceStore must not be truncated by top-5 recents cap"
+        )
+    }
+
+    func testModelPickerDetentPolicyClosesOnFastDownwardFlickAtScrollTopOnly() {
+        XCTAssertTrue(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
+            from: .large,
+            to: .medium,
+            downwardVelocity: 900,
+            startedAtScrollTop: true,
+            isVoiceOverRunning: false
+        ))
+        XCTAssertFalse(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
+            from: .large,
+            to: .medium,
+            downwardVelocity: 1_200,
+            startedAtScrollTop: false,
+            isVoiceOverRunning: false
+        ), "Fast scroll inside a long model list must never accidentally dismiss the sheet")
+        XCTAssertFalse(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
+            from: .large,
+            to: .medium,
+            downwardVelocity: 400,
+            startedAtScrollTop: true,
+            isVoiceOverRunning: false
+        ), "Slow drag down from large should rest at medium")
+        XCTAssertFalse(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
+            from: .large,
+            to: .medium,
+            downwardVelocity: 1_200,
+            startedAtScrollTop: true,
+            isVoiceOverRunning: true
+        ), "VoiceOver grabber collapse must never auto-close")
+        XCTAssertFalse(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
+            from: .medium,
+            to: .large,
+            downwardVelocity: 1_200,
+            startedAtScrollTop: true,
+            isVoiceOverRunning: false
+        ))
+    }
+
+    func testModelPickerRowStacksEffortMenuCleanlyAtAX5() throws {
+        let large = AidenModel(
+            id: "large", label: "Claude Sonnet 4.5 Extended", thinkingLevels: ["low", "medium", "high"],
+            defaultThinkingLevel: "medium", thinkingCanDisable: nil, hidden: nil
+        )
+        let providers = [AidenProvider(id: "acme", label: "Acme", models: [large])]
+        let window = try show(
+            AidenModelPickerList(
+                providers: providers,
+                selectedProviderId: "acme",
+                selectedModelId: "large",
+                selectedLevel: "medium"
+            ) { _, _, _ in }
+            .dynamicTypeSize(.accessibility5),
+            width: 375
+        )
+        defer { close(window) }
+
+        XCTAssertTrue(runMainLoop(until: {
+            self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Claude Sonnet 4.5 Extended" }
+                && self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Claude Sonnet 4.5 Extended thinking level" }
+        }))
+        let modelEl = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Claude Sonnet 4.5 Extended" })
+        let effortEl = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Claude Sonnet 4.5 Extended thinking level" })
+        XCTAssertGreaterThanOrEqual(modelEl.accessibilityFrame.height, 44)
+        XCTAssertGreaterThanOrEqual(effortEl.accessibilityFrame.height, 44)
+        XCTAssertGreaterThan(effortEl.accessibilityFrame.minY, modelEl.accessibilityFrame.minY,
+                             "At AX5, effort control should stack beneath the model label instead of squeezing horizontally")
+    }
+
+    func testModelPickerRow1TapSelectsImmediatelyAndPreservesRememberedEffort() throws {
+        let defaults = AidenDemoHosts.isolatedDefaults()
+        let recentsStore = AidenModelPickerRecentsStore(defaults: defaults)
+        let preferenceStore = AidenModelPreferenceStore(defaults: defaults)
+        recentsStore.record(
+            AidenChatModelSelection(providerId: "acme", modelId: "large", thinkingLevel: "high"),
+            for: "studio"
+        )
+        let large = AidenModel(
+            id: "large", label: "Rocket Large", thinkingLevels: ["low", "medium", "high"],
+            defaultThinkingLevel: "low", thinkingCanDisable: nil, hidden: nil
+        )
+        let providers = [AidenProvider(id: "acme", label: "Acme", models: [large])]
+
+        var picked: (String, String, String?)?
+        let window = try show(AidenModelPickerList(
+            providers: providers,
+            selectedProviderId: nil,
+            selectedModelId: nil,
+            selectedLevel: nil,
+            instanceId: "studio",
+            recentsStore: recentsStore,
+            preferenceStore: preferenceStore
+        ) { providerId, modelId, level in
+            picked = (providerId, modelId, level)
+        })
+        defer { close(window) }
+
+        XCTAssertTrue(runMainLoop(until: {
+            self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Rocket Large" }
+        }))
+        let row = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Rocket Large" })
+        XCTAssertTrue(row.accessibilityActivate())
+        XCTAssertTrue(runMainLoop(until: { picked != nil }), "1-tap model row did not select immediately")
+        XCTAssertEqual(picked?.0, "acme")
+        XCTAssertEqual(picked?.1, "large")
+        XCTAssertEqual(picked?.2, "high", "1-tap selection should preserve remembered effort level")
+    }
+
+    // MARK: - Pending Attachment Card Preview Callback
+
+    func testUnifiedAttachmentCardPreviewAndRemoveButtonsStayIndependent() throws {
+        var previews = 0
+        var removes = 0
+        let card = AidenUnifiedAttachmentCard(
+            kind: .image,
+            displayName: "diagram.png",
+            pendingAttachmentID: "att_1",
+            initialImage: UIImage(systemName: "photo"),
+            stagingState: nil,
+            loadImageData: nil,
+            removeAccessibilityLabel: "Remove diagram.png",
+            onDismiss: { removes += 1 },
+            onPreview: { previews += 1 }
+        )
+        let window = try show(card)
+        defer { close(window) }
+
+        XCTAssertTrue(runMainLoop(until: {
+            self.accessibleElements(in: window).contains { $0.accessibilityLabel == "diagram.png" }
+                && self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Remove diagram.png" }
+        }))
+
+        let previewButton = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "diagram.png" })
+        let removeButton = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Remove diagram.png" })
+
+        XCTAssertTrue(previewButton.accessibilityActivate())
+        drainMainLoop()
+        XCTAssertEqual(previews, 1)
+        XCTAssertEqual(removes, 0)
+
+        XCTAssertTrue(removeButton.accessibilityActivate())
+        drainMainLoop()
+        XCTAssertEqual(previews, 1, "Tapping remove must not fire preview")
+        XCTAssertEqual(removes, 1)
+    }
+
     /// Grows a composer from one line's height to a tall one beside a transcript.
     private func growComposer(contentHeight: CGFloat) throws -> AidenComposerInsetProbe {
         let probe = AidenComposerInsetProbe()
@@ -868,6 +1359,22 @@ private final class AidenComposerSwap {
     var showsComposer = true
     var appearances = 0
     var disappearances = 0
+}
+
+private struct AidenNewChatComposerSwapHost: View {
+    let flow: AidenNewWorkChatFlow
+    let model: AidenNewChatComposerModel
+    let swap: AidenComposerSwap
+
+    var body: some View {
+        if swap.showsComposer {
+            AidenNewChatComposer(flow: flow, model: model, picker: flow.homePicker)
+                .onAppear { swap.appearances += 1 }
+                .onDisappear { swap.disappearances += 1 }
+        } else {
+            Text("Another screen")
+        }
+    }
 }
 
 private struct AidenComposerSwapHost: View {

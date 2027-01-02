@@ -21,7 +21,7 @@ final class AidenSimulatorTransport: @unchecked Sendable {
     let session: URLSession
     private let router: AidenSimulatorSessionRouter
 
-    init(trust: AidenSimulatorTransportTrust) {
+    init(trust: AidenSimulatorTransportTrust, protocolClasses: [AnyClass]? = nil) {
         router = AidenSimulatorSessionRouter(trust: AidenPinnedServerSessionDelegate(
             expectedHost: trust.host,
             expectedPort: trust.port,
@@ -29,6 +29,7 @@ final class AidenSimulatorTransport: @unchecked Sendable {
             trustPolicy: trust.policy
         ))
         let configuration = URLSessionConfiguration.ephemeral
+        if let protocolClasses { configuration.protocolClasses = protocolClasses }
         configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForRequest = Self.idleTimeout
         configuration.timeoutIntervalForResource = 24 * 60 * 60
@@ -63,6 +64,49 @@ final class AidenSimulatorTransport: @unchecked Sendable {
         onEvent: @escaping @Sendable (AidenSimulatorInputSocket.Event) -> Void
     ) -> AidenSimulatorInputSocket {
         AidenSimulatorInputSocket(session: session, router: router, request: request, onEvent: onEvent)
+    }
+}
+
+protocol AidenSimulatorFrameSource: AnyObject {
+    func start()
+    func cancel()
+}
+
+protocol AidenSimulatorInputChannel: AnyObject {
+    func start()
+    func send(_ message: Data)
+    func close()
+}
+
+/// What one viewer session opens its stream and input socket through.
+protocol AidenSimulatorViewerTransport: AnyObject {
+    func openFrames(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorFrameStream.Event) -> Void
+    ) -> any AidenSimulatorFrameSource
+    func openInput(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorInputSocket.Event) -> Void
+    ) -> any AidenSimulatorInputChannel
+    func close()
+}
+
+extension AidenSimulatorFrameStream: AidenSimulatorFrameSource {}
+extension AidenSimulatorInputSocket: AidenSimulatorInputChannel {}
+
+extension AidenSimulatorTransport: AidenSimulatorViewerTransport {
+    func openFrames(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorFrameStream.Event) -> Void
+    ) -> any AidenSimulatorFrameSource {
+        makeFrameStream(request: request, onEvent: onEvent)
+    }
+
+    func openInput(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorInputSocket.Event) -> Void
+    ) -> any AidenSimulatorInputChannel {
+        makeInputSocket(request: request, onEvent: onEvent)
     }
 }
 
@@ -272,6 +316,76 @@ enum AidenSimulatorStreamFailure: Error, Equatable, Sendable {
     }
 }
 
+/// One stream's connection, used once and never reopened. The parser and the
+/// decoder are the stream's: a part can be megabytes.
+struct AidenSimulatorFrameStreamMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case ready
+        case connecting
+        case receiving
+        case finished
+    }
+
+    enum Event: Equatable, Sendable {
+        case start
+        case refused(AidenSimulatorStreamFailure)
+        case bytes
+        case unreadable
+        case frame
+        case completed
+        case cancel
+    }
+
+    enum Effect: Equatable, Sendable {
+        case connect
+        case disconnect
+        case reportReceiving
+        case reportFrame
+        case reportFailure(AidenSimulatorStreamFailure)
+    }
+
+    private(set) var state: State = .ready
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.start, .ready):
+            state = .connecting
+            return [.connect]
+        case (.refused(let failure), .connecting):
+            state = .finished
+            return [.reportFailure(failure), .disconnect]
+        case (.bytes, .connecting):
+            state = .receiving
+            return [.reportReceiving]
+        case (.bytes, .receiving):
+            return []
+        case (.unreadable, .receiving):
+            state = .finished
+            return [.reportFailure(.partTooLarge), .disconnect]
+        case (.frame, .receiving):
+            return [.reportFrame]
+        case (.completed, .connecting), (.completed, .receiving):
+            state = .finished
+            return [.reportFailure(.disconnected)]
+        case (.cancel, .ready), (.cancel, .connecting), (.cancel, .receiving):
+            state = .finished
+            return [.disconnect]
+
+        // The connection and the decoder are still winding down.
+        case (.refused, .finished), (.bytes, .finished), (.unreadable, .finished), (.frame, .finished),
+             (.completed, .finished), (.cancel, .finished):
+            return []
+
+        case (.start, .connecting), (.start, .receiving), (.start, .finished),
+             (.refused, .ready), (.refused, .receiving), (.bytes, .ready),
+             (.unreadable, .ready), (.unreadable, .connecting),
+             (.frame, .ready), (.frame, .connecting), (.completed, .ready):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 /// The MJPEG stream of one device: parses parts on the session's delegate
 /// queue and hands only the newest JPEG to the background decoder.
 final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Sendable {
@@ -290,10 +404,9 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
     private let lock = NSLock()
     private var task: URLSessionDataTask?
     private var parser = AidenMJPEGMultipartParser()
-    private var sawBytes = false
-    private var isCancelled = false
+    private var machine = AidenSimulatorFrameStreamMachine()
     private lazy var decoder = AidenSimulatorFrameDecoder { [weak self] image in
-        self?.emit(.frame(image))
+        self?.send(.frame, image: image)
     }
 
     fileprivate init(
@@ -308,34 +421,33 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
         self.onEvent = onEvent
     }
 
-    func start() {
-        let task = session.dataTask(with: request)
-        lock.withLock { self.task = task }
-        router.register(self, for: task)
-        task.resume()
-    }
+    func start() { send(.start) }
 
-    func cancel() {
-        let task = lock.withLock { () -> URLSessionDataTask? in
-            isCancelled = true
-            return self.task
+    func cancel() { send(.cancel) }
+
+    private func send(_ event: AidenSimulatorFrameStreamMachine.Event, image: CGImage? = nil) {
+        for effect in lock.withLock({ machine.handle(event) }) {
+            switch effect {
+            case .connect:
+                let task = session.dataTask(with: request)
+                lock.withLock { self.task = task }
+                router.register(self, for: task)
+                task.resume()
+            case .disconnect: lock.withLock { task }?.cancel()
+            case .reportReceiving: onEvent(.receiving)
+            case .reportFrame: if let image { onEvent(.frame(image)) }
+            case .reportFailure(let failure): onEvent(.failed(failure))
+            }
         }
-        task?.cancel()
-    }
-
-    private func emit(_ event: Event) {
-        guard !lock.withLock({ isCancelled }) else { return }
-        onEvent(event)
     }
 
     func didReceive(response: URLResponse) -> URLSession.ResponseDisposition {
         guard let http = response as? HTTPURLResponse else {
-            emit(.failed(.disconnected))
+            send(.refused(.disconnected))
             return .cancel
         }
         guard http.statusCode == 200 else {
-            emit(.failed(AidenSimulatorStreamFailure(httpStatus: http.statusCode)))
-            cancel()
+            send(.refused(AidenSimulatorStreamFailure(httpStatus: http.statusCode)))
             return .cancel
         }
         let boundary = AidenMJPEGMultipartParser.boundary(
@@ -346,15 +458,9 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
     }
 
     func didReceive(data: Data) {
-        let result = lock.withLock { () -> (first: Bool, frames: [Data]?) in
-            let first = !sawBytes
-            sawBytes = true
-            return (first, try? parser.append(data))
-        }
-        if result.first { emit(.receiving) }
-        guard let frames = result.frames else {
-            emit(.failed(.partTooLarge))
-            cancel()
+        send(.bytes)
+        guard let frames = lock.withLock({ try? parser.append(data) }) else {
+            send(.unreadable)
             return
         }
         // Only the newest complete frame of a chunk is worth decoding.
@@ -362,7 +468,76 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
     }
 
     func didComplete(task: URLSessionTask, error: Error?) {
-        emit(.failed(.disconnected))
+        send(.completed)
+    }
+}
+
+/// One input socket's connection, used once and never reopened.
+struct AidenSimulatorInputSocketMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case ready
+        case connecting
+        case open
+        /// The helper said why it's closing; the connection hasn't ended yet.
+        case closing(code: Int)
+        case closed
+    }
+
+    enum Event: Equatable, Sendable {
+        case start
+        case opened
+        case screen(AidenSimulatorScreenConfig)
+        case peerClosed(code: Int)
+        case completed(httpStatus: Int?)
+        case close
+    }
+
+    enum Effect: Equatable, Sendable {
+        case connect
+        case turnHardwareKeyboardOff
+        case disconnect
+        case reportConnected
+        case reportScreen(AidenSimulatorScreenConfig)
+        case reportClosed(code: Int?, httpStatus: Int?)
+    }
+
+    private(set) var state: State = .ready
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.start, .ready):
+            state = .connecting
+            return [.connect]
+        case (.opened, .connecting):
+            state = .open
+            return [.turnHardwareKeyboardOff, .reportConnected]
+        // A message can be handed over before the notice that the socket opened.
+        case (.screen(let screen), .connecting), (.screen(let screen), .open), (.screen(let screen), .closing):
+            return [.reportScreen(screen)]
+        case (.peerClosed(let code), .connecting), (.peerClosed(let code), .open):
+            state = .closing(code: code)
+            return []
+        case (.completed(let status), .connecting), (.completed(let status), .open):
+            state = .closed
+            return [.reportClosed(code: nil, httpStatus: status)]
+        case (.completed(let status), .closing(let code)):
+            state = .closed
+            return [.reportClosed(code: code, httpStatus: status)]
+        // Closing it from here isn't news to whoever asked.
+        case (.close, .ready), (.close, .connecting), (.close, .open), (.close, .closing):
+            state = .closed
+            return [.disconnect]
+
+        // The connection is still winding down.
+        case (.opened, .closed), (.screen, .closed), (.peerClosed, .closed), (.completed, .closed), (.close, .closed):
+            return []
+
+        case (.start, .connecting), (.start, .open), (.start, .closing), (.start, .closed),
+             (.opened, .ready), (.opened, .open), (.opened, .closing),
+             (.screen, .ready), (.peerClosed, .ready), (.peerClosed, .closing), (.completed, .ready):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
     }
 }
 
@@ -380,9 +555,7 @@ final class AidenSimulatorInputSocket: AidenSimulatorTaskReceiver, @unchecked Se
     private let onEvent: @Sendable (Event) -> Void
     private let lock = NSLock()
     private var task: URLSessionWebSocketTask?
-    private var isOpen = false
-    private var isClosed = false
-    private var closeCode: Int?
+    private var machine = AidenSimulatorInputSocketMachine()
 
     fileprivate init(
         session: URLSession,
@@ -396,32 +569,34 @@ final class AidenSimulatorInputSocket: AidenSimulatorTaskReceiver, @unchecked Se
         self.onEvent = onEvent
     }
 
-    func start() {
-        let task = session.webSocketTask(with: request)
-        task.maximumMessageSize = 64 * 1_024
-        lock.withLock { self.task = task }
-        router.register(self, for: task)
-        task.resume()
-        receive(on: task)
-    }
+    func start() { handle(.start) }
 
     func send(_ message: Data) {
-        let task = lock.withLock { isOpen && !isClosed ? self.task : nil }
+        let task = lock.withLock { machine.state == .open ? self.task : nil }
         task?.send(.data(message)) { _ in }
     }
 
-    func close() {
-        let task = lock.withLock { () -> URLSessionWebSocketTask? in
-            isClosed = true
-            isOpen = false
-            return self.task
-        }
-        task?.cancel(with: .normalClosure, reason: nil)
-    }
+    func close() { handle(.close) }
 
-    private func emit(_ event: Event) {
-        guard !lock.withLock({ isClosed }) else { return }
-        onEvent(event)
+    private func handle(_ event: AidenSimulatorInputSocketMachine.Event) {
+        for effect in lock.withLock({ machine.handle(event) }) {
+            switch effect {
+            case .connect:
+                let task = session.webSocketTask(with: request)
+                task.maximumMessageSize = 64 * 1_024
+                lock.withLock { self.task = task }
+                router.register(self, for: task)
+                task.resume()
+                receive(on: task)
+            case .turnHardwareKeyboardOff:
+                lock.withLock { task }?
+                    .send(.data(AidenSimulatorHelperMessage.hardwareKeyboard(enabled: false))) { _ in }
+            case .disconnect: lock.withLock { task }?.cancel(with: .normalClosure, reason: nil)
+            case .reportConnected: onEvent(.connected)
+            case .reportScreen(let screen): onEvent(.screen(screen))
+            case .reportClosed(let code, let status): onEvent(.closed(closeCode: code, httpStatus: status))
+            }
+        }
     }
 
     private func receive(on task: URLSessionWebSocketTask) {
@@ -429,34 +604,18 @@ final class AidenSimulatorInputSocket: AidenSimulatorTaskReceiver, @unchecked Se
             guard let self, case .success(let message) = result else { return }
             if case .data(let data) = message,
                let screen = AidenSimulatorHelperMessage.screenConfig(from: data) {
-                emit(.screen(screen))
+                handle(.screen(screen))
             }
-            guard !lock.withLock({ self.isClosed }) else { return }
+            guard lock.withLock({ self.machine.state != .closed }) else { return }
             receive(on: task)
         }
     }
 
-    func didOpenSocket() {
-        let task = lock.withLock { () -> URLSessionWebSocketTask? in
-            guard !isClosed else { return nil }
-            isOpen = true
-            return self.task
-        }
-        guard let task else { return }
-        task.send(.data(AidenSimulatorHelperMessage.hardwareKeyboard(enabled: false))) { _ in }
-        emit(.connected)
-    }
+    func didOpenSocket() { handle(.opened) }
 
-    func didCloseSocket(code: Int) {
-        lock.withLock { closeCode = code }
-    }
+    func didCloseSocket(code: Int) { handle(.peerClosed(code: code)) }
 
     func didComplete(task: URLSessionTask, error: Error?) {
-        let code = lock.withLock { () -> Int? in
-            isOpen = false
-            return closeCode
-        }
-        let status = (task.response as? HTTPURLResponse)?.statusCode
-        emit(.closed(closeCode: code, httpStatus: status))
+        handle(.completed(httpStatus: (task.response as? HTTPURLResponse)?.statusCode))
     }
 }

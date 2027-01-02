@@ -181,6 +181,108 @@ enum AidenChatLaunchAction: Equatable, Sendable {
     case camera
 }
 
+/// What a foreground launch asked for and hasn't got yet, and whether the chat
+/// being created still holds the person's claim on the microphone and camera.
+struct AidenForegroundClaim: Equatable, Sendable {
+    typealias Action = AidenForegroundIntentRouter.Action
+
+    /// Chats and a tab root replace each other: the last thing asked for wins.
+    enum Waiting: Equatable, Sendable {
+        case nothing
+        case tab(AidenAppTab)
+        case chats([Action])
+    }
+
+    /// At most one chat is created at a time. Once it is under way it is no
+    /// longer waiting, and it is finished whatever else is asked for.
+    enum Creation: Equatable, Sendable {
+        case none
+        case creating(Action, keepsCapture: Bool)
+    }
+
+    enum Event: Equatable, Sendable {
+        case chatAsked(Action)
+        case tabAsked(AidenAppTab)
+        case tabTaken
+        /// A link, or the view leaving.
+        case discarded
+        /// Out of time, or the machine is gone.
+        case dropped(Set<UUID>)
+        case creationReady(UUID)
+        case creationEnded(UUID)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case create(Action)
+    }
+
+    private(set) var waiting: Waiting = .nothing
+    private(set) var creation: Creation = .none
+
+    var actions: [Action] {
+        if case .chats(let actions) = waiting { return actions }
+        return []
+    }
+
+    var tab: AidenAppTab? {
+        if case .tab(let tab) = waiting { return tab }
+        return nil
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case .chatAsked(let action):
+            waiting = .chats(actions + [action])
+            return []
+        case .tabAsked(let tab):
+            waiting = .tab(tab)
+            loseCapture()
+            return []
+        case .tabTaken:
+            switch waiting {
+            case .tab: waiting = .nothing
+            case .nothing, .chats: break
+            }
+            return []
+        case .discarded:
+            waiting = .nothing
+            loseCapture()
+            return []
+        case .dropped(let ids):
+            keepWaiting { !ids.contains($0.id) }
+            return []
+
+        case .creationReady(let id):
+            switch creation {
+            case .none:
+                guard let action = actions.first(where: { $0.id == id }) else { return [] }
+                keepWaiting { $0.id != id }
+                creation = .creating(action, keepsCapture: true)
+                return [.create(action)]
+            case .creating:
+                AidenMachineTrace.refused(event, in: creation, by: Self.self)
+                return []
+            }
+        case .creationEnded(let id):
+            switch creation {
+            case .creating(let action, _) where action.id == id: creation = .none
+            case .none, .creating: break
+            }
+            return []
+        }
+    }
+
+    private mutating func keepWaiting(where keeps: (Action) -> Bool) {
+        guard case .chats(let actions) = waiting else { return }
+        let kept = actions.filter(keeps)
+        waiting = kept.isEmpty ? .nothing : .chats(kept)
+    }
+
+    private mutating func loseCapture() {
+        if case .creating(let action, _) = creation { creation = .creating(action, keepsCapture: false) }
+    }
+}
+
 /// In-process delivery survives a cold foreground launch before ContentView mounts.
 /// An `Action` only comes from an OS-authenticated foreground entry point (App Intent,
 /// widget button, or Home Screen Quick Action): nothing in a URL, App Group, saved state,
@@ -188,7 +290,7 @@ enum AidenChatLaunchAction: Equatable, Sendable {
 /// notification tap can queue one too.
 @MainActor @Observable
 final class AidenForegroundIntentRouter {
-    struct Action: Equatable {
+    struct Action: Equatable, Sendable {
         let id = UUID()
         let instanceID: String?
         let workspaceID: String?
@@ -220,11 +322,15 @@ final class AidenForegroundIntentRouter {
     private(set) var pendingTab: AidenAppTab?
     var pending: Action? { actions.first }
 
-    @ObservationIgnored private var isOpeningChats = false
-    /// Bumped by whatever ends the foreground claim of earlier actions (a link,
-    /// a tab request, the view leaving). A chat still being created when it
-    /// changes opens without its microphone or camera.
-    @ObservationIgnored private var captureGeneration = 0
+    @ObservationIgnored private var claim = AidenForegroundClaim()
+
+    @discardableResult
+    private func send(_ event: AidenForegroundClaim.Event) -> [AidenForegroundClaim.Effect] {
+        let effects = claim.handle(event)
+        if actions != claim.actions { actions = claim.actions }
+        if pendingTab != claim.tab { pendingTab = claim.tab }
+        return effects
+    }
 
     func submit(instanceID: String?, workspaceID: String?, startsVoice: Bool, now: Date = Date()) {
         submit(
@@ -241,20 +347,17 @@ final class AidenForegroundIntentRouter {
         launchAction: AidenChatLaunchAction,
         now: Date = Date()
     ) {
-        pendingTab = nil
-        actions.append(Action(instanceID: instanceID, workspaceID: workspaceID, launchAction: launchAction, createdAt: now))
+        send(.chatAsked(Action(instanceID: instanceID, workspaceID: workspaceID, launchAction: launchAction, createdAt: now)))
     }
 
     /// A newer Home Screen request for a tab root supersedes waiting chat
     /// actions, and a chat already being created loses its capture launch.
     func submit(tab: AidenAppTab) {
-        actions = []
-        captureGeneration &+= 1
-        pendingTab = tab
+        send(.tabAsked(tab))
     }
 
     func takePendingTab() -> AidenAppTab? {
-        defer { pendingTab = nil }
+        defer { send(.tabTaken) }
         return pendingTab
     }
 
@@ -284,9 +387,7 @@ final class AidenForegroundIntentRouter {
     /// For what ends an intent's claim on the foreground. Routes stay: they only
     /// say where to go, and a tap is still owed its screen.
     func discardActions() {
-        actions = []
-        captureGeneration &+= 1
-        pendingTab = nil
+        send(.discarded)
     }
 
     func submit(route: AidenAppRoute, startsVoice: Bool = false, requestedAt: Date = Date()) {
@@ -328,7 +429,7 @@ final class AidenForegroundIntentRouter {
     /// Leaves nothing behind for a machine that's gone.
     func dropUnopenable(on coordinator: AidenRemoteCoordinator) {
         routes.removeAll { !coordinator.canOpen($0.route) }
-        actions.removeAll { machine(for: $0, on: coordinator) == nil }
+        send(.dropped(Set(actions.filter { machine(for: $0, on: coordinator) == nil }.map(\.id))))
     }
 
     /// The way through the queue. Each chat is created on the
@@ -341,11 +442,12 @@ final class AidenForegroundIntentRouter {
         isForeground: @MainActor () -> Bool = { AidenRunAlertNotifier.currentAppState() == .active },
         now: @MainActor () -> Date = { Date() }
     ) async {
-        guard !isOpeningChats else { return }
-        isOpeningChats = true
-        defer { isOpeningChats = false }
+        guard claim.creation == .none else { return }
         while isForeground(), let (action, connection) = nextReadyAction(on: coordinator, now: now()) {
-            await openChat(for: action, on: connection, coordinator: coordinator)
+            for case .create(let action) in send(.creationReady(action.id)) {
+                await openChat(for: action, on: connection, coordinator: coordinator)
+                send(.creationEnded(action.id))
+            }
         }
         guard isForeground() else { return }
         // A machine that wakes with no change of network gives nothing else a
@@ -373,10 +475,11 @@ final class AidenForegroundIntentRouter {
                 coordinator.presentedError = String(localized: "\(name) didn’t connect in time, so the chat wasn’t started.")
             }
         }
-        actions.removeAll { !Self.isFresh($0.createdAt, now: now) || machine(for: $0, on: coordinator) == nil }
-        for (index, action) in actions.enumerated() {
+        send(.dropped(Set(actions.filter {
+            !Self.isFresh($0.createdAt, now: now) || machine(for: $0, on: coordinator) == nil
+        }.map(\.id))))
+        for action in actions {
             if let connection = machine(for: action, on: coordinator), connection.connectionState == .connected {
-                actions.remove(at: index)
                 return (action, connection)
             }
         }
@@ -402,7 +505,6 @@ final class AidenForegroundIntentRouter {
             coordinator.presentedError = String(localized: "Open this installation and choose an available workspace before starting a chat.")
             return
         }
-        let generation = captureGeneration
         do {
             let client = try coordinator.remoteClient(for: owner)
             let chat = try await client.createChat(workspaceId: workspace.id, noWorkspace: workspace.noWorkspace)
@@ -421,7 +523,7 @@ final class AidenForegroundIntentRouter {
                 route: .chat(AidenHostObjectID(instanceId: owner.instanceId, deviceId: owner.deviceId, objectId: chat.id)),
                 // Something newer took the foreground while the chat was made:
                 // it still opens, but never with the microphone or camera.
-                launchAction: generation == captureGeneration ? action.launchAction : .none,
+                launchAction: claim.creation == .creating(action, keepsCapture: true) ? action.launchAction : .none,
                 requestedAt: action.createdAt
             )
         } catch where aidenIsCancellation(error) {

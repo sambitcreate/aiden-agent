@@ -3,10 +3,11 @@ import Foundation
 /// The segments over the Inbox filter of the Chats tab
 /// (docs/plans/ios-new-direction/t1a-shell.md §2): everything, only what
 /// waits on the person, or what they marked Done.
-enum AidenInboxSegment: String, CaseIterable, Identifiable, Hashable, Sendable {
+enum AidenInboxSegment: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
     case all
     case needsYou
     case done
+    case snoozed
 
     var id: String { rawValue }
 
@@ -19,6 +20,7 @@ enum AidenInboxSegment: String, CaseIterable, Identifiable, Hashable, Sendable {
                 ? String(localized: "Needs you · \(needsYouCount)")
                 : String(localized: "Needs you")
         case .done: String(localized: "Done")
+        case .snoozed: String(localized: "Snoozed")
         }
     }
 }
@@ -30,6 +32,7 @@ struct AidenInboxListSection: Identifiable, Equatable {
         case updates
         case earlier
         case done
+        case snoozed
     }
 
     let kind: Kind
@@ -37,22 +40,28 @@ struct AidenInboxListSection: Identifiable, Equatable {
 
     var id: String { kind.rawValue }
 
-    /// The Inbox section this run is, for its usual heading. Done has none.
+    /// The Inbox section this run is, for its usual heading. Done and Snoozed have none.
     var inboxSection: AidenInboxSection? {
         switch kind {
         case .needsYou: .needsYou
         case .updates: .updates
         case .earlier: .earlier
-        case .done: nil
+        case .done, .snoozed: nil
         }
     }
 
-    var title: String { inboxSection?.title ?? String(localized: "Done") }
+    var title: String {
+        if let section = inboxSection { return section.title }
+        return switch kind {
+        case .snoozed: String(localized: "Snoozed")
+        default: String(localized: "Done")
+        }
+    }
 }
 
 extension AidenUnifiedInbox {
     /// The sections a segment lists, leaving out any with no rows. All is the
-    /// Inbox as it always was; the other two are a slice of it.
+    /// Inbox as it always was; the others are a slice of it.
     func sections(for segment: AidenInboxSegment) -> [AidenInboxListSection] {
         let sections: [AidenInboxListSection] = switch segment {
         case .all:
@@ -61,13 +70,21 @@ extension AidenUnifiedInbox {
             [.init(kind: .needsYou, rows: needsYou)]
         case .done:
             [.init(kind: .done, rows: done)]
+        case .snoozed:
+            [.init(kind: .snoozed, rows: snoozed)]
         }
         return sections.filter { !$0.rows.isEmpty }
     }
 
-    /// The segments this Inbox offers: Done only while a listed machine takes it.
+    /// The segments this Inbox offers beside the list: Done only while a listed
+    /// machine takes it, and Snoozed when it has rows.
     var segments: [AidenInboxSegment] {
-        AidenInboxSegment.allCases.filter { $0 != .done || supportsTriage }
+        var offered: [AidenInboxSegment] = [.all, .needsYou]
+        if supportsTriage {
+            offered.append(.done)
+            if !snoozed.isEmpty { offered.append(.snoozed) }
+        }
+        return offered
     }
 
     /// `needsYouCount` without the rows already answered from their card, which

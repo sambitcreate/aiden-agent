@@ -1,6 +1,6 @@
 import XCTest
 
-/// A workspace's page (its tiles, the access switch and its chats) and a
+/// A workspace's page (its tools, its settings and its chats) and a
 /// settled run in one of those chats: the work folded into one line and the
 /// run's changes offered for review.
 final class AidenWorkspaceDetailRunUITests: XCTestCase {
@@ -25,16 +25,6 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
     }
 
-    /// Closes a confirmation without choosing: its Cancel where the dialog
-    /// shows one, else a tap outside it, as a popover-style dialog closes.
-    private func dismissDialog(in app: XCUIApplication) {
-        let cancel = app.buttons["Cancel"].firstMatch
-        if cancel.exists { cancel.tap(); return }
-        let outside = app.otherElements["PopoverDismissRegion"].firstMatch
-        if outside.exists { outside.tap(); return }
-        AidenStateMatrix.window(of: app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
-    }
-
     func testTheWorkspacePageOffersItsToolsAndOpensThem() throws {
         let app = try openWorkspace()
         XCTAssertTrue(tile("Git", in: app).exists, "No Git tile")
@@ -43,8 +33,7 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
         XCTAssertEqual(tile("Git", in: app).value as? String, "2", "Git doesn't count the uncommitted files")
 
         tile("Git", in: app).tap()
-        // The Git page is titled with the branch it is on.
-        XCTAssertTrue(app.buttons["git-more"].waitForExistence(timeout: 10), "Git didn't open")
+        XCTAssertTrue(app.buttons["git-branch"].waitForExistence(timeout: 10), "Git didn't open")
         app.buttons["BackButton"].firstMatch.tap()
 
         XCTAssertTrue(tile("Artifacts", in: app).waitForExistence(timeout: 10))
@@ -82,30 +71,40 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
         }
     }
 
+    /// What Aiden may do is in Workspace Settings. Save asks about it, and a no
+    /// keeps the sheet and the choice.
     func testChangingAccessAsksFirstAndKeepsTheChoice() throws {
         let app = try openWorkspace()
-        let full = app.buttons["Full"].firstMatch
-        XCTAssertTrue(full.waitForExistence(timeout: 5), "No access switch")
+        XCTAssertFalse(app.buttons["workspace-access-full"].exists, "Access is on the page too")
+        openSettings(in: app)
+        let full = app.buttons["workspace-access-full"].firstMatch
+        XCTAssertTrue(full.waitForExistence(timeout: 5), "No access choice")
         XCTAssertFalse(full.isSelected, "The demo workspace starts on Ask")
 
         full.tap()
+        let save = app.navigationBars["Workspace Settings"].buttons["Save"]
+        save.tap()
         let confirm = app.buttons["Change to Full access"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Access changed without asking")
-        dismissDialog(in: app)
-        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "The confirmation didn't close")
-        XCTAssertTrue(app.buttons["Ask"].firstMatch.isSelected, "Cancel didn't keep Ask")
+        // The bar's own Cancel is under the question.
+        app.buttons.matching(NSPredicate(format: "label == %@", "Cancel")).allElementsBoundByIndex.last { $0.isHittable }?.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "The question didn't close")
+        XCTAssertTrue(full.isSelected, "Cancel dropped the choice")
 
-        full.tap()
+        save.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
-        XCTAssertTrue(
-            app.buttons["Full"].firstMatch.waitForSelection(timeout: 10),
-            "The saved access didn't show"
-        )
-        XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Aiden can use this workspace")).firstMatch.exists,
-            "The page doesn't say what Full access lets Aiden do"
-        )
+        XCTAssertTrue(app.navigationBars["Workspace Settings"].waitForNonExistence(timeout: 5), "Settings stayed open")
+        openSettings(in: app)
+        XCTAssertTrue(full.waitForSelection(timeout: 10), "The saved access didn't show")
+    }
+
+    private func openSettings(in app: XCUIApplication) {
+        app.buttons["Workspace menu"].firstMatch.tap()
+        let settings = app.buttons["Workspace Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), "No Workspace Settings in the menu")
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Workspace Settings"].waitForExistence(timeout: 10), "Workspace Settings didn't open")
     }
 
     func testASettledRunFoldsItsWorkAndOffersItsChanges() throws {
@@ -119,16 +118,16 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
 
             let fold = app.buttons["aiden.run.fold"].firstMatch
             XCTAssertTrue(fold.waitForExistence(timeout: 10), "The run's work isn't folded")
-            XCTAssertTrue(fold.label.hasPrefix("Worked 2m 14s"), "The fold doesn't say how long the run worked: \(fold.label)")
+            XCTAssertTrue(fold.label.hasPrefix("Worked for 2m 14s"), "The fold doesn't say how long the run worked: \(fold.label)")
             XCTAssertTrue(fold.label.hasSuffix("collapsed"))
             XCTAssertTrue(
                 app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Uploads now retry")).firstMatch.exists,
                 "The answer isn't in view"
             )
-            let footers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Worked for"))
+            let footers = app.staticTexts.matching(identifier: "aiden.message.workedFor")
             XCTAssertEqual(footers.count, 0, "The reply still repeats how long it worked")
 
-            let review = app.buttons["Review"].firstMatch
+            let review = app.buttons["aiden.run.changes"].firstMatch
             XCTAssertTrue(review.waitForExistence(timeout: 5), "The run's changes aren't offered")
             AidenStateMatrix.capture("08-workspace-run-\(appearance.rawValue)", in: self)
 
@@ -145,12 +144,14 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
             )
             XCTAssertEqual(XCTWaiter.wait(for: [below], timeout: 5), .completed, "The answer overlaps the opened steps")
             AidenStateMatrix.capture("08-workspace-run-expanded-\(appearance.rawValue)", in: self)
+            // Opened, the line has scrolled up under the header.
+            app.swipeDown(velocity: .slow)
             fold.tap()
             XCTAssertTrue(fold.label.hasSuffix("collapsed"), "The fold didn't close")
 
             if !review.isHittable { app.swipeUp() }
             review.tap()
-            XCTAssertTrue(app.buttons["git-more"].waitForExistence(timeout: 10), "Review didn't open Git")
+            XCTAssertTrue(app.buttons["git-branch"].waitForExistence(timeout: 10), "Review didn't open Git")
             app.terminate()
         }
     }

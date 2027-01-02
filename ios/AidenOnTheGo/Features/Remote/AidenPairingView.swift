@@ -9,8 +9,7 @@ struct AidenDiscoveredAgent: Identifiable, Equatable {
 }
 
 enum AidenPairingAlertCopy {
-    static let title = String(localized: "Aiden On The Go")
-    static let fallbackMessage = String(localized: "Try again from Aiden Agent → Settings → Connections.")
+    static let fallbackMessage = String(localized: "Make a new code in Settings, then Connections, on your computer and try again.")
 }
 
 enum AidenDesktopDownloadLinks {
@@ -19,12 +18,12 @@ enum AidenDesktopDownloadLinks {
     static let serverURL = URL(string: "https://github.com/sambitcreate/aiden-agent")!
 }
 
-enum AidenPairingSubmission: Equatable {
+enum AidenPairingSubmission: Equatable, Sendable {
     case payload(String)
     case manual(endpoint: URL, code: String)
 }
 
-enum AidenPairingInputError: Error, Equatable {
+enum AidenPairingInputError: Error, Equatable, Sendable {
     case missingAddress
     case insecureAddress
     case invalidAddress
@@ -313,10 +312,54 @@ struct AidenNoComputersEmptyView: View {
     }
 }
 
+/// A computer found on this Wi-Fi: its name and "Use", which fills the address and moves to the code.
+struct AidenNearbyComputerRow: View {
+    let agent: AidenDiscoveredAgent
+    let isSelected: Bool
+    let onUse: () -> Void
+
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        AidenSettingsRow(
+            title: "\(agent.name)",
+            action: onUse
+        ) {
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .aidenType(.rowValue)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+            } else if agent.endpoint == nil {
+                ProgressView()
+                    .accessibilityHidden(true)
+            } else {
+                Text("Use")
+                    .aidenType(.rowValue)
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+            }
+        }
+        .disabled(agent.endpoint == nil)
+        .accessibilityLabel(Text(verbatim: agent.name))
+        .accessibilityValue(
+            isSelected ? Text("Selected")
+                : agent.endpoint.map { Text(verbatim: AidenPairingInputParser.compactDisplayAddress($0)) }
+                    ?? Text("Finding its address")
+        )
+        .accessibilityHint(isSelected ? Text("") : Text("Fills in this computer's address"))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Connecting a computer, as one full-screen flow: whether Aiden is installed,
+/// where to get it, the code to scan, and the address and code to type.
 struct AidenPairingView: View {
     private enum Route: Hashable {
         case getDesktop
-        case addComputer
+        case scan
+        case manual
     }
 
     private enum Field: Hashable {
@@ -324,36 +367,38 @@ struct AidenPairingView: View {
         case code
     }
 
-    @Bindable var coordinator: AidenRemoteCoordinator
-    let showsDesktopCheck: Bool
+    let coordinator: AidenRemoteCoordinator
     var onClose: (() -> Void)?
     var onPaired: (() -> Void)?
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenCodeTypography) private var codeTypography
-    @Environment(\.openURL) private var openURL
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverIsOn
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openURL) private var openURL
+    @Environment(AidenAppearanceStore.self) private var appearance
 
     @StateObject private var discovery = AidenDiscoveryModel()
+    /// Kept from the start: pairing changes what the caller would pass.
+    @State private var showsDesktopCheck: Bool
     @State private var path: [Route] = []
     @State private var addressInput = ""
     @State private var codeInput = ""
     @State private var selectedAgentID: String?
-    @State private var inlineError: String?
-    @State private var inputError: AidenPairingInputError?
-    @State private var camera: AidenPairingCamera = .starting
-    @State private var scanComplete = false
-    /// The last QR whose pairing failed. The camera passes over it while it
-    /// stays in frame, so a bad or used code is not retried on every frame;
-    /// a different code is read as usual.
-    @State private var failedQRPayload: String?
+    @State private var camera: AidenPairingCamera = .asking
+    /// The scan page is on screen, so the camera may run.
+    @State private var isScanShowing = false
+    @State private var scan = AidenScanModel()
+    @State private var frameCenter = CGPoint.zero
     /// A field to focus once it is on screen; see `focusField(_:)`.
     @State private var pendingFocus: Field?
-    /// The person pressed "Enter address and code".
-    @State private var openedManualEntry = false
-    @State private var pairingTask: Task<Void, Never>?
-    @State private var hapticScope = UUID()
+    @State private var attempt: AidenPairingAttemptModel
+    @State private var hapticScope: UUID
     @FocusState private var focusedField: Field?
+    #if DEBUG
+    private let demo = AidenDemoPairingCamera.requested()
+    #endif
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -362,9 +407,16 @@ struct AidenPairingView: View {
         onPaired: (() -> Void)? = nil
     ) {
         self.coordinator = coordinator
-        self.showsDesktopCheck = showsDesktopCheck
         self.onClose = onClose
         self.onPaired = onPaired
+        let hapticScope = UUID()
+        var attempt = AidenPairingAttemptModel(coordinator: coordinator, hapticScope: hapticScope)
+        #if DEBUG
+        if let demo { attempt = demo.attempts(coordinator: coordinator, hapticScope: hapticScope) }
+        #endif
+        _showsDesktopCheck = State(initialValue: showsDesktopCheck)
+        _hapticScope = State(initialValue: hapticScope)
+        _attempt = State(initialValue: attempt)
     }
 
     var body: some View {
@@ -373,549 +425,494 @@ struct AidenPairingView: View {
                 if showsDesktopCheck {
                     desktopCheckPage
                 } else {
-                    addComputerPage(isRoot: true)
+                    scanPage
                 }
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .getDesktop:
-                    getDesktopPage
-                case .addComputer:
-                    addComputerPage(isRoot: false)
+                case .getDesktop: getDesktopPage
+                case .scan: scanPage
+                case .manual: manualPage(nil)
                 }
             }
         }
-        .background(palette.canvas.ignoresSafeArea())
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+        // Light bars over the camera. An app that is set to light needs telling
+        // here; one that follows the phone goes by the page's own bar, because
+        // a scheme that was set can't be let go again.
+        .preferredColorScheme(appearance.mode.colorScheme.map { isOverCamera ? .dark : $0 })
+        .accessibilityAction(.escape) { onClose?() }
         .onAppear {
             coordinator.haptics.activate(scope: hapticScope)
-            discovery.start()
+            attempt.onPaired = { onPaired?() }
+            camera = cameraNow
+            if showsDesktopCheck { lookNearby() }
         }
         .onDisappear {
             coordinator.haptics.deactivate(scope: hapticScope)
-            pairingTask?.cancel()
-            pairingTask = nil
-            camera = .starting
-            scanComplete = false
-            failedQRPayload = nil
+            attempt.leave()
             pendingFocus = nil
-            openedManualEntry = false
             discovery.stop()
             addressInput = ""
             codeInput = ""
             selectedAgentID = nil
-            inlineError = nil
-            inputError = nil
         }
     }
 
-    // MARK: - Step 1: Desktop Check
+    /// A second tap before the page has come in would open it twice, and two
+    /// scan pages share one camera.
+    private func open(_ route: Route) {
+        if path.last != route { path.append(route) }
+    }
+
+    private var isOverCamera: Bool {
+        camera.notice == nil && (path.last == .scan || (path.isEmpty && !showsDesktopCheck))
+    }
+
+    private func closeButton(_ tint: Color) -> some ToolbarContent {
+        // One corner on every page, so it never moves under the finger.
+        ToolbarItem(placement: .topBarTrailing) {
+            if let onClose {
+                Button(role: .close, action: onClose)
+                    .tint(tint)
+            }
+        }
+    }
+
+    // MARK: - Do you have Aiden?
+
+    private static let faces = [
+        AidenBotAvatarRecipe(shape: .orb, color: .sky),
+        AidenBotAvatarRecipe(shape: .drop, color: .coral),
+        AidenBotAvatarRecipe(shape: .hex, color: .sun),
+    ]
 
     private var desktopCheckPage: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: AidenSpacing.xl) {
-                VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            VStack(alignment: .leading, spacing: AidenSpacing.xxl) {
+                if verticalSizeClass != .compact {
+                    HStack(spacing: AidenSpacing.xl) {
+                        ForEach(Self.faces, id: \.color) { face in
+                            AidenBotSemanticAvatarView(avatar: .recipe(face), name: "", size: 56)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: AidenSpacing.m) {
                     Text("Do you have Aiden on your computer?")
-                        .font(.title2.bold())
+                        .aidenType(.pageTitle)
                         .foregroundStyle(palette.foreground)
-                    Text("Aiden On The Go connects directly to Aiden Agent on your Mac, Linux computer, or server.")
-                        .font(.subheadline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("This app connects straight to Aiden on your Mac, Linux computer or server.")
+                        .aidenType(.rowTitle)
                         .foregroundStyle(palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, AidenSpacing.xs)
-
-                VStack(spacing: 0) {
-                    NavigationLink(value: Route.addComputer) {
-                        desktopCheckRow(
-                            title: String(localized: "Yes, it’s installed"),
-                            subtitle: String(localized: "Scan a QR code or enter a setup code"),
-                            systemImage: "checkmark.circle",
-                            iconForeground: palette.accent,
-                            iconBackground: palette.accent.opacity(0.12)
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    Divider().padding(.leading, 64)
-
-                    NavigationLink(value: Route.getDesktop) {
-                        desktopCheckRow(
-                            title: String(localized: "Not yet — get Aiden"),
-                            subtitle: String(localized: "Download for Mac, Linux, or server"),
-                            systemImage: "arrow.down.circle",
-                            iconForeground: palette.foreground,
-                            iconBackground: palette.sidebar
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-                .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
-
-                if let firstAgent = discovery.agents.first {
-                    HStack(spacing: AidenSpacing.s) {
-                        Circle()
-                            .fill(palette.success)
-                            .frame(width: 8, height: 8)
-                            .accessibilityHidden(true)
-                        Text(
-                            discovery.agents.count == 1
-                                ? String(localized: "\(firstAgent.name) is already running on this Wi-Fi.")
-                                : String(localized: "\(discovery.agents.count) computers are already running on this Wi-Fi.")
-                        )
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                    }
-                    .padding(.horizontal, AidenSpacing.xs)
-                }
+                .fixedSize(horizontal: false, vertical: true)
+                if dynamicTypeSize.isAccessibilitySize { nearbyNote }
             }
-            .frame(maxWidth: 560, alignment: .leading)
+            .aidenAnimation(.fade, value: nearbyLine)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, AidenSpacing.xl)
+            .padding(.vertical, AidenSpacing.l)
+            .frame(maxWidth: AidenSettingsTokens.readableWidth)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, AidenSpacing.l)
-            .padding(.top, AidenSpacing.xl)
-            .padding(.bottom, AidenSpacing.xxl)
         }
-        .background(palette.canvas.ignoresSafeArea())
-        .navigationTitle("Connect Aiden")
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollBounceBehavior(.basedOnSize)
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+        .aidenBottomActionBar {
+            VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                // Large text leaves the bar to its buttons.
+                if !dynamicTypeSize.isAccessibilitySize { nearbyNote.padding(.horizontal, AidenSpacing.xs) }
+                Button("Yes, it's installed") { open(.scan) }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                Button("Not yet, get Aiden") { open(.getDesktop) }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+            }
+            .aidenAnimation(.fade, value: nearbyLine)
+        }
+        .navigationTitle("Connect a computer")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let onClose {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .accessibilityLabel("Close")
-                }
-            }
+            // The page says it in its own heading.
+            ToolbarItem(placement: .principal) { Color.clear.accessibilityHidden(true) }
+            closeButton(palette.foreground)
         }
     }
 
-    private func desktopCheckRow(
-        title: String,
-        subtitle: String,
-        systemImage: String,
-        iconForeground: Color,
-        iconBackground: Color
-    ) -> some View {
-        HStack(spacing: AidenSpacing.m) {
-            Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(iconForeground)
-                .frame(width: 36, height: 36)
-                .background(iconBackground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(palette.foreground)
-                Text(subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-            }
-
-            Spacer(minLength: AidenSpacing.s)
-
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(palette.secondary.opacity(0.65))
-                .accessibilityHidden(true)
+    @ViewBuilder private var nearbyNote: some View {
+        if let nearbyLine {
+            Text(nearbyLine)
+                .aidenType(.control)
+                .foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .transition(.aidenArrive(reduceMotion: reduceMotion))
         }
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.vertical, 14)
-        .contentShape(Rectangle())
     }
 
-    // MARK: - Step 2: Get Aiden (Desktop / Server Links)
+    private var nearbyLine: String? {
+        guard let first = nearby.first else { return nil }
+        return nearby.count == 1
+            ? String(localized: "\(first.name) is already running on this Wi-Fi.")
+            : String(localized: "\(nearby.count) computers are already running on this Wi-Fi.")
+    }
+
+    // MARK: - Get Aiden
 
     private var getDesktopPage: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: AidenSpacing.l) {
-                Text("Install Aiden on the computer you want to connect. Share a link to open it on your Mac or Linux machine.")
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, AidenSpacing.xs)
+        AidenLargeTitlePage("Get Aiden") {
+            Text("Install Aiden on the computer you want to connect. Share a link to open it there.")
+                .aidenType(.rowTitle)
+                .foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
 
-                VStack(spacing: 0) {
-                    downloadRow(
-                        title: String(localized: "Mac"),
-                        subtitle: "chatwithaiden.com",
-                        systemImage: "laptopcomputer",
-                        url: AidenDesktopDownloadLinks.macURL,
-                        accentIcon: true
-                    )
-                    Divider().padding(.leading, 62)
-                    downloadRow(
-                        title: String(localized: "Linux"),
-                        subtitle: "github.com/sambitcreate/aiden-agent",
-                        systemImage: "terminal",
-                        url: AidenDesktopDownloadLinks.linuxURL,
-                        accentIcon: false
-                    )
-                    Divider().padding(.leading, 62)
-                    downloadRow(
-                        title: String(localized: "Server"),
-                        subtitle: "aiden serve · GitHub",
-                        systemImage: "server.rack",
-                        url: AidenDesktopDownloadLinks.serverURL,
-                        accentIcon: false
-                    )
+            VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                AidenGroupedCard {
+                    downloadRow("Mac", detail: "chatwithaiden.com", url: AidenDesktopDownloadLinks.macURL)
+                    downloadRow("Linux", detail: "github.com/sambitcreate/aiden-agent", url: AidenDesktopDownloadLinks.linuxURL)
+                    downloadRow("Server", detail: "aiden serve, from GitHub", url: AidenDesktopDownloadLinks.serverURL)
                 }
-                .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
-
-                Text("Once installed, open Settings → Connections in Aiden Agent or run `aiden serve`.")
-                    .font(.footnote)
+                Text("Once it's installed, open Settings, then Connections, in Aiden on that computer, or run `aiden serve`.")
+                    .aidenType(.control)
                     .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, AidenSpacing.xs)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
-            .frame(maxWidth: 560, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, AidenSpacing.l)
-            .padding(.top, AidenSpacing.l)
-            .padding(.bottom, AidenSpacing.xxl)
         }
-        .background(palette.canvas.ignoresSafeArea())
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button {
-                path.append(.addComputer)
-            } label: {
-                Text("I Have Aiden — Continue")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .foregroundStyle(palette.onFillAccent)
-            }
-            .controlSize(.large)
-            .aidenSolidFillTint()
-            .buttonStyle(.glassProminent)
-            .frame(maxWidth: 420)
-            .padding(.horizontal, AidenSpacing.xl)
-            .padding(.top, AidenSpacing.s)
-            .padding(.bottom, AidenSpacing.m)
+        .aidenBottomActionBar {
+            Button("I have Aiden, continue") { open(.scan) }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
         }
-        .navigationTitle("Get Aiden")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { closeButton(palette.foreground) }
     }
 
-    private func downloadRow(
-        title: String,
-        subtitle: String,
-        systemImage: String,
-        url: URL,
-        accentIcon: Bool
-    ) -> some View {
-        HStack(spacing: AidenSpacing.m) {
-            Button {
-                openURL(url)
-            } label: {
-                HStack(spacing: AidenSpacing.m) {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(accentIcon ? palette.accent : palette.foreground)
-                        .frame(width: 36, height: 36)
-                        .background(
-                            accentIcon ? palette.accent.opacity(0.12) : palette.sidebar,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        )
-                        .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(palette.foreground)
-                        Text(subtitle)
-                            .font(.footnote)
-                            .foregroundStyle(palette.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-
-                    Spacer(minLength: AidenSpacing.s)
-
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(accentIcon ? palette.accent : palette.secondary)
-                        .accessibilityHidden(true)
+    private func downloadRow(_ title: String, detail: String, url: URL) -> some View {
+        ShareLink(item: url) {
+            HStack(spacing: AidenSpacing.m) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .aidenType(.rowTitle)
+                        .foregroundStyle(palette.foreground)
+                    Text(detail)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(title), \(subtitle)")
-            .accessibilityHint("Opens download link in Safari.")
-
-            ShareLink(item: url) {
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: AidenSpacing.s)
                 Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.foreground)
-                    .frame(width: 32, height: 32)
-                    .background(palette.sidebar, in: Circle())
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.secondary)
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share \(title) link")
+            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+            .padding(.vertical, AidenSpacing.m)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.vertical, 13)
+        .buttonStyle(AidenSettingsRowButtonStyle())
+        .contextMenu {
+            Button("Open in Safari", systemImage: "safari") { openURL(url) }
+        }
+        .accessibilityLabel("\(title), \(detail)")
+        .accessibilityHint("Shares the link")
+        .accessibilityAction(named: "Open in Safari") { openURL(url) }
     }
 
-    // MARK: - Step 3: Add Computer (Inline Frosted QR + Nearby + Manual)
+    // MARK: - Scan
 
-    private var addComputerLayout: AidenAddComputerLayout {
-        .resolve(
-            camera: camera,
-            isPairing: coordinator.isMutating || pairingTask != nil,
-            openedManualEntry: openedManualEntry,
-            pickedNearby: selectedAgentID != nil,
-            hasTypedEntry: !addressInput.isEmpty || !codeInput.isEmpty,
-            hasEntryError: inputError != nil,
-            pairingFailed: inlineError != nil
+    private var phase: AidenScanPhase {
+        .resolve(attempt: attempt.state, camera: camera, notice: scan.notice, name: connectingName)
+    }
+
+    private var connectingName: String {
+        guard let payload = scan.payload else { return "" }
+        return AidenScannedCode.connectingName(
+            for: payload,
+            paired: coordinator.installationStore.installations,
+            nearby: nearby
         )
     }
 
-    /// The address and code section, which the page scrolls to while typing.
-    private static let manualEntryAnchor = "pairing-manual-entry"
+    /// The camera, or the page to type on where there is none to use.
+    @ViewBuilder private var scanPage: some View {
+        if let notice = camera.notice {
+            manualPage(notice)
+        } else {
+            let phase = phase
+            AidenScanScreen(
+                phase: phase,
+                quad: scan.quad,
+                isShowingPicture: isShowingPicture,
+                nearby: nearby,
+                onFrame: { frameCenter = $0 },
+                onUse: { agent in
+                    open(.manual)
+                    use(agent)
+                },
+                onManualEntry: {
+                    open(.manual)
+                    if nearby.count < 2 { focusField(.address) }
+                },
+                onRetry: {
+                    attempt.retry()
+                    if attempt.isConnectingScan { scan.hold() }
+                },
+                onStop: { attempt.stop() }
+            ) {
+                if isScanShowing, camera != .asking {
+                    cameraFeed(isHeld: phase.holdsCode)
+                }
+            }
+            .aidenDarkSurface()
+            .navigationTitle("Scan")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // The line by the frame says what to do.
+                ToolbarItem(placement: .principal) { Color.clear.accessibilityHidden(true) }
+                closeButton(appearance.palette(for: .dark).foreground)
+            }
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .onAppear {
+                camera = cameraNow
+                isScanShowing = true
+            }
+            .onDisappear { isScanShowing = false }
+            .task { await askForCamera() }
+            .task(id: scan.notice) {
+                // What it is about may have left the picture, which says nothing.
+                while scan.notice != nil, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    scan.settle()
+                }
+            }
+            .onChange(of: attempt.isConnectingScan) { _, isConnecting in
+                if !isConnecting { scan.lookAgain() }
+            }
+        }
+    }
 
-    /// Add Computer: the camera first, then computers on this Wi-Fi, then
-    /// the address and code, folded behind one button until asked for.
-    private func addComputerPage(isRoot: Bool) -> some View {
-        let layout = addComputerLayout
-        return ScrollViewReader { proxy in
-            AidenLargeTitlePage("Add Computer") {
-                viewfinderSection(layout)
+    private var isShowingPicture: Bool {
+        switch camera {
+        case .scanning: isScanShowing
+        case .asking, .starting, .paused, .denied, .restricted, .unavailable, .failed: false
+        }
+    }
 
-                if !discovery.agents.isEmpty {
-                    AidenSettingsSection("Nearby on Wi-Fi") {
-                        ForEach(discovery.agents) { agent in
-                            AidenNearbyComputerRow(agent: agent, isSelected: selectedAgentID == agent.id) {
-                                use(agent)
-                            }
+    @ViewBuilder private func cameraFeed(isHeld: Bool) -> some View {
+        #if DEBUG
+        if let demo {
+            AidenDemoPairingFeed(demo: demo, isHeld: isHeld, onSightings: read, onCamera: { camera = $0 })
+        } else {
+            AidenPairingCameraView(isHeld: isHeld, onSightings: read, onCamera: { camera = $0 })
+        }
+        #else
+        AidenPairingCameraView(isHeld: isHeld, onSightings: read, onCamera: { camera = $0 })
+        #endif
+    }
+
+    private func read(_ sightings: [AidenScanSighting]) {
+        guard !attempt.isBusy, let code = scan.saw(sightings, near: frameCenter) else { return }
+        attempt.scanned(code)
+    }
+
+    /// Where the camera stands before anything is asked. A device without one,
+    /// such as the Simulator, is told so with no permission prompt.
+    private var cameraNow: AidenPairingCamera {
+        #if DEBUG
+        if let demo { return demo.camera }
+        #endif
+        guard AVCaptureDevice.default(for: .video) != nil else { return .unavailable }
+        return switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: .starting
+        case .notDetermined: .asking
+        case .restricted: .restricted
+        default: .denied
+        }
+    }
+
+    private func askForCamera() async {
+        if camera == .asking {
+            let isAllowed = await AVCaptureDevice.requestAccess(for: .video)
+            // The page may have closed while the prompt was up.
+            guard !Task.isCancelled, camera == .asking else { return }
+            camera = isAllowed ? .starting : .denied
+        }
+        // After the camera's own question, so two never stand on each other.
+        lookNearby()
+    }
+
+    // MARK: - Nearby
+
+    private var nearby: [AidenDiscoveredAgent] {
+        #if DEBUG
+        if let demo { return demo.nearby }
+        #endif
+        return discovery.agents
+    }
+
+    private func lookNearby() {
+        #if DEBUG
+        if demo != nil { return }
+        #endif
+        discovery.start()
+    }
+
+    // MARK: - Address and code
+
+    /// The fields, with why there is no camera when that is how the person got here.
+    private func manualPage(_ notice: AidenPairingCameraNotice?) -> some View {
+        AidenLargeTitlePage("Address and code") {
+            if let notice {
+                VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                    Text(notice.text)
+                        .aidenType(.control)
+                        .foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if notice.offersSettings {
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                         }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                     }
                 }
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+            }
 
-                if layout.showsManualEntry {
-                    manualEntrySection
-                        .id(Self.manualEntryAnchor)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+            VStack(alignment: .leading, spacing: AidenSpacing.l) {
+                addressField
+                codeField
+                Group {
+                    if let failure = attempt.typedFailure {
+                        Text(failure)
+                            .foregroundStyle(palette.dangerText)
+                    } else {
+                        Text("Both are in Settings, then Connections, in Aiden on your computer, or printed by `aiden serve`. Your provider keys stay on your computer.")
+                            .foregroundStyle(palette.secondary)
+                    }
                 }
+                .aidenType(.control)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                .transition(.opacity)
             }
-            .task(id: pendingFocus) {
-                // The field may only now be unfolding; focus it once it is laid out.
-                guard let field = pendingFocus else { return }
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                focusedField = field
-                pendingFocus = nil
-            }
-            .task(id: focusedField) {
-                // Typing brings up the keyboard over the lower half of the page;
-                // once it is up, lift both fields and their footer above it so
-                // the second field can be reached without scrolling by hand.
-                guard focusedField != nil else { return }
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !Task.isCancelled, focusedField != nil else { return }
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
-                    proxy.scrollTo(Self.manualEntryAnchor, anchor: .bottom)
+            .aidenAnimation(.change, value: attempt.typedFailure)
+            .aidenAnimation(.change, value: attempt.inputError)
+
+            if !nearby.isEmpty {
+                AidenSettingsSection("On this Wi-Fi") {
+                    ForEach(nearby) { agent in
+                        AidenNearbyComputerRow(agent: agent, isSelected: selectedAgentID == agent.id) { use(agent) }
+                    }
                 }
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: layout.showsManualEntry)
         .scrollDismissesKeyboard(.interactively)
         .aidenBottomActionBar {
-            if layout.showsManualEntry {
-                Button {
-                    submitManual()
-                } label: {
-                    Text(coordinator.isMutating ? "Connecting…" : "Connect")
-                }
-                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
-                .disabled(coordinator.isMutating || (addressInput.isEmpty && codeInput.isEmpty))
-            } else {
-                Button {
-                    openedManualEntry = true
-                    focusField(.address)
-                } label: {
-                    Text("Enter address and code")
-                        .aidenType(.rowTitle)
-                        .fontWeight(.medium)
-                        .foregroundStyle(palette.foreground)
-                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
+            Button(action: submitManual) {
+                Text(attempt.isConnectingTyped ? "Connecting…" : "Connect")
+                    .contentTransition(.opacity)
             }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+            .disabled(attempt.isBusy || (addressInput.isEmpty && codeInput.isEmpty))
         }
-        .toolbar {
-            if isRoot, let onClose {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .accessibilityLabel("Close")
-                }
-            }
+        .toolbar { closeButton(palette.foreground) }
+        .task(id: pendingFocus) {
+            // The page may still be sliding in; focus once it is laid out.
+            guard let field = pendingFocus else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            focusedField = field
+            pendingFocus = nil
         }
-        .task { await startCamera() }
-        .onChange(of: discovery.agents) { _, agents in
-            guard let selectedAgentID else { return }
-            guard let selected = agents.first(where: { $0.id == selectedAgentID }),
-                  selected.endpoint == addressInput else {
-                self.selectedAgentID = nil
-                return
-            }
+        .onAppear {
+            guard notice != nil else { return }
+            lookNearby()
+            // The line above the fields is the news here, so VoiceOver keeps it.
+            if nearby.isEmpty, !voiceOverIsOn { focusField(.address) }
         }
         .onDisappear {
-            // Coming back asks the camera again, so a turned-on permission shows.
-            camera = .starting
+            if attempt.isConnectingTyped { attempt.stop() }
+        }
+        .onChange(of: attempt.typedFailure) { _, failure in
+            guard let failure else { return }
+            AccessibilityNotification.Announcement(failure).post()
+            focusField(.code)
+        }
+        .onChange(of: nearby) { _, agents in
+            guard let selectedAgentID else { return }
+            if agents.first(where: { $0.id == selectedAgentID })?.endpoint != addressInput { self.selectedAgentID = nil }
         }
     }
 
-    /// The square viewfinder over the live camera, and the line under it.
-    private func viewfinderSection(_ layout: AidenAddComputerLayout) -> some View {
-        VStack(spacing: AidenSpacing.l) {
-            AidenScanViewfinder(
-                isScanning: layout.viewfinderScans,
-                didRecognize: scanComplete,
-                accessibilityText: Text(viewfinderAccessibilityLabel(layout.caption))
-            ) {
-                ZStack {
-                    AidenScanViewfinderPlaceholder()
-                    if layout.viewfinderScans, !scanComplete {
-                        AidenInlineQRScannerView(
-                            ignoredPayload: failedQRPayload,
-                            onCode: { payload in handleScannedQRPayload(payload) },
-                            onUnavailable: { camera = .unavailable }
-                        )
-                    }
-                    if layout.caption == .connecting {
-                        ProgressView()
-                            .tint(palette.canvas)
-                            .controlSize(.large)
-                    }
-                }
+    private var addressField: some View {
+        entryField(
+            "Computer address",
+            prompt: "mac.local or host.ts.net",
+            text: $addressInput,
+            error: attempt.inputError.flatMap { $0.isAddressError ? $0 : nil }
+        )
+        .textInputAutocapitalization(.never)
+        .keyboardType(.URL)
+        .textContentType(.URL)
+        .submitLabel(.next)
+        .focused($focusedField, equals: .address)
+        .onSubmit { focusedField = .code }
+        .onChange(of: addressInput) { _, value in
+            attempt.edited(address: true)
+            if let selectedAgentID, nearby.first(where: { $0.id == selectedAgentID })?.endpoint != value {
+                self.selectedAgentID = nil
             }
-            .frame(maxWidth: 320)
-            .accessibilityIdentifier("pairing-viewfinder")
-
-            VStack(spacing: AidenSpacing.s) {
-                Text(caption(layout.caption))
-                    .aidenType(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if layout.offersCameraSettings {
-                    Button("Open Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            openURL(url)
-                        }
-                    }
-                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
-                }
-            }
-            .padding(.horizontal, AidenSpacing.l)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func caption(_ caption: AidenAddComputerLayout.Caption) -> LocalizedStringKey {
-        switch caption {
-        case .pointAtCode: "Point at the QR on your computer"
-        case .connecting: "Connecting…"
-        case .cameraOff: "Camera access is off for Aiden. Turn it on in Settings, or enter the address and code."
-        case .noCamera: "This device has no camera. Enter the address and code instead."
         }
     }
 
-    /// What VoiceOver reads for the viewfinder, which follows the camera's state.
-    private func viewfinderAccessibilityLabel(_ caption: AidenAddComputerLayout.Caption) -> LocalizedStringKey {
-        switch caption {
-        case .pointAtCode: "Camera viewfinder. Point it at the pairing code on your computer."
-        case .connecting: "Camera viewfinder. Connecting."
-        case .cameraOff: "Camera access is off. Turn it on in Settings, or enter the address and code instead."
-        case .noCamera: "Camera not available. Enter the address and code instead."
+    private var codeField: some View {
+        entryField(
+            "Setup code",
+            spoken: "Setup code or pairing payload",
+            prompt: "20 characters",
+            text: $codeInput,
+            error: attempt.inputError.flatMap { $0.isAddressError ? nil : $0 }
+        )
+        .textInputAutocapitalization(.characters)
+        .keyboardType(.asciiCapable)
+        .submitLabel(.go)
+        .focused($focusedField, equals: .code)
+        .onSubmit(submitManual)
+        .onChange(of: codeInput) { _, value in
+            attempt.edited(address: false)
+            let formatted = AidenPairingInputParser.formattedManualCodeInput(value)
+            if formatted != value { codeInput = formatted }
         }
     }
 
-    private var manualEntrySection: some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.s) {
-            AidenSettingsSection("Address and code") {
-                VStack(alignment: .leading, spacing: 0) {
-                    TextField("mac.local or host.ts.net", text: $addressInput)
-                        .font(codeTypography.swiftUIFont(relativeTo: .body))
-                        .foregroundStyle(palette.foreground)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                        .submitLabel(.next)
-                        .focused($focusedField, equals: .address)
-                        .onSubmit { focusedField = .code }
-                        .accessibilityLabel("Computer address")
-                        .onChange(of: addressInput) { _, value in
-                            inlineError = nil
-                            if inputError?.isAddressError == true { inputError = nil }
-                            if let selectedAgentID {
-                                let selectedEndpoint = discovery.agents.first { $0.id == selectedAgentID }?.endpoint
-                                if selectedEndpoint != value { self.selectedAgentID = nil }
-                            }
-                        }
+    private func entryField(
+        _ title: LocalizedStringKey,
+        spoken: LocalizedStringKey? = nil,
+        prompt: LocalizedStringKey,
+        text: Binding<String>,
+        error: AidenPairingInputError?
+    ) -> some View {
+        AidenSettingsSection(title) {
+            VStack(alignment: .leading, spacing: 0) {
+                TextField(title, text: text, prompt: Text(prompt).foregroundStyle(palette.secondary))
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel(spoken ?? title)
+                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                    .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+                if let error {
+                    Text(error.message)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.dangerText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-                        .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-                    if let inputError, inputError.isAddressError {
-                        fieldError(inputError)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    TextField("Setup code or payload", text: $codeInput)
-                        .font(codeTypography.swiftUIFont(relativeTo: .body))
-                        .foregroundStyle(palette.foreground)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .keyboardType(.asciiCapable)
-                        .submitLabel(.go)
-                        .focused($focusedField, equals: .code)
-                        .onSubmit { submitManual() }
-                        .accessibilityLabel("Setup code or pairing payload")
-                        .onChange(of: codeInput) { _, value in
-                            inlineError = nil
-                            if inputError?.isAddressError == false { inputError = nil }
-                            let formatted = AidenPairingInputParser.formattedManualCodeInput(value)
-                            if formatted != value {
-                                codeInput = formatted
-                            }
-                        }
-                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-                        .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-                    if let inputError, !inputError.isAddressError {
-                        fieldError(inputError)
-                    }
+                        .padding(.bottom, AidenSpacing.m)
+                        .transition(.opacity)
                 }
             }
-
-            Group {
-                if let inlineError {
-                    Text(inlineError)
-                } else {
-                    Text("From Connections in Aiden on your computer, or `aiden serve`. Your provider keys stay on your computer.")
-                }
-            }
-            .aidenType(.footnote)
-            .foregroundStyle(inlineError != nil ? palette.dangerText : palette.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
         }
-    }
-    private func fieldError(_ error: AidenPairingInputError) -> some View {
-        Text(error.message)
-            .aidenType(.footnote)
-            .foregroundStyle(palette.dangerText)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-            .padding(.bottom, AidenSpacing.s)
     }
 
     // MARK: - Actions
@@ -926,291 +923,23 @@ struct AidenPairingView: View {
         guard let endpoint = agent.endpoint else { return }
         selectedAgentID = agent.id
         addressInput = endpoint
-        inlineError = nil
         focusField(.code)
     }
 
-    /// Focuses a field that may only now be unfolding, once it is on screen.
+    /// Focuses a field that may only now be coming on screen, once it is there.
     /// The page's `.task(id: pendingFocus)` does the focusing, so it is
     /// dropped if the page goes away first.
     private func focusField(_ field: Field) {
         pendingFocus = field
     }
 
-    /// Starts the camera as the page opens. A device with no camera, such as
-    /// the Simulator, is told so without a permission prompt.
-    private func startCamera() async {
-        guard camera == .starting else { return }
-        guard AVCaptureDevice.default(for: .video) != nil else {
-            camera = .unavailable
-            return
-        }
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            camera = .scanning
-        case .notDetermined:
-            let granted = await AVCaptureDevice.requestAccess(for: .video)
-            // The page may have closed while the prompt was up.
-            guard !Task.isCancelled, camera == .starting else { return }
-            camera = granted ? .scanning : .denied
-        default:
-            camera = .denied
-        }
-    }
-
-    private func handleScannedQRPayload(_ payload: String) {
-        guard !scanComplete, payload != failedQRPayload else { return }
-        scanComplete = true
-        inlineError = nil
-        startPairing(qrPayload: payload) {
-            await coordinator.pair(qrPayload: payload)
-        }
-    }
-
     private func submitManual() {
-        guard !coordinator.isMutating, pairingTask == nil else { return }
-        inlineError = nil
-        let submission = AidenPairingInputParser.submission(address: addressInput, code: codeInput)
-        switch submission {
-        case .failure(let error):
-            inputError = error
+        guard !attempt.isBusy else { return }
+        if let error = attempt.submit(address: addressInput, code: codeInput) {
             focusedField = error.isAddressError ? .address : .code
             AccessibilityNotification.Announcement(error.message).post()
-        case .success(.payload(let payload)):
-            inputError = nil
+        } else {
             focusedField = nil
-            startPairing {
-                await coordinator.pair(qrPayload: payload)
-            }
-        case .success(.manual(let endpoint, let code)):
-            inputError = nil
-            focusedField = nil
-            startPairing {
-                await coordinator.pair(manualCode: code, endpoint: endpoint)
-            }
-        }
-    }
-
-    /// - Parameter qrPayload: the scanned code this attempt pairs with, which
-    ///   the camera passes over if the attempt fails.
-    private func startPairing(
-        qrPayload: String? = nil,
-        operation: @escaping @MainActor () async -> AidenPairingAttemptResult
-    ) {
-        guard pairingTask == nil else { return }
-        let attemptID = UUID()
-        pairingTask = Task { @MainActor in
-            let result = await operation()
-            guard !Task.isCancelled else {
-                pairingTask = nil
-                return
-            }
-            if result == .succeeded {
-                coordinator.haptics.play(
-                    .success,
-                    scope: hapticScope,
-                    dedupeKey: "pair:\(attemptID.uuidString)"
-                )
-                addressInput = ""
-                codeInput = ""
-                selectedAgentID = nil
-                inlineError = nil
-                failedQRPayload = nil
-                onPaired?()
-            } else if result == .failed {
-                coordinator.haptics.play(
-                    .error,
-                    scope: hapticScope,
-                    dedupeKey: "pair:\(attemptID.uuidString)"
-                )
-                inlineError = coordinator.presentedError ?? AidenPairingAlertCopy.fallbackMessage
-                coordinator.presentedError = nil
-                if let qrPayload { failedQRPayload = qrPayload }
-                scanComplete = false
-            }
-            pairingTask = nil
-        }
-    }
-}
-
-// MARK: - Inline QR Camera
-
-/// Where the camera accepts a code: the whole square viewfinder, inside its
-/// rounded corners, so a code the person can see is a code that is read.
-enum AidenPairingScanWindow {
-    static let cornerRadius: CGFloat = AidenRadius.card
-
-    static func rect(in bounds: CGRect) -> CGRect {
-        let side = min(bounds.width, bounds.height)
-        return CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
-    }
-
-    static func path(in bounds: CGRect) -> UIBezierPath {
-        UIBezierPath(roundedRect: rect(in: bounds), cornerRadius: cornerRadius)
-    }
-
-    static func containsCode(center: CGPoint, in bounds: CGRect) -> Bool {
-        bounds.contains(center) && path(in: bounds).contains(center)
-    }
-}
-
-private struct AidenInlineQRScannerView: UIViewRepresentable {
-    /// A code the scanner reads past without delivering, such as one whose
-    /// pairing just failed and is still in frame.
-    var ignoredPayload: String?
-    let onCode: (String) -> Void
-    let onUnavailable: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        let coordinator = Coordinator(onCode: onCode, onUnavailable: onUnavailable)
-        coordinator.ignoredPayload = ignoredPayload
-        return coordinator
-    }
-
-    func makeUIView(context: Context) -> PreviewUIView {
-        let view = PreviewUIView()
-        context.coordinator.start(in: view)
-        return view
-    }
-
-    func updateUIView(_ uiView: PreviewUIView, context: Context) {
-        context.coordinator.onCode = onCode
-        context.coordinator.onUnavailable = onUnavailable
-        context.coordinator.ignoredPayload = ignoredPayload
-    }
-
-    static func dismantleUIView(_ uiView: PreviewUIView, coordinator: Coordinator) {
-        coordinator.stop()
-    }
-
-    final class PreviewUIView: UIView {
-        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-        var onLayout: ((PreviewUIView) -> Void)?
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            onLayout?(self)
-        }
-    }
-
-    final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
-        var onCode: (String) -> Void
-        var onUnavailable: () -> Void
-        var ignoredPayload: String?
-        private let session = AVCaptureSession()
-        private let queue = DispatchQueue(label: "aiden.inline-qr-scanner")
-        // Capture output is owned by the session queue. Preview geometry lives on the main queue.
-        private var scanOutput: AVCaptureMetadataOutput?
-        private var sessionStopped = false
-        private weak var preview: PreviewUIView?
-        private var delivered = false
-        private var isDismantled = false
-
-        init(onCode: @escaping (String) -> Void, onUnavailable: @escaping () -> Void) {
-            self.onCode = onCode
-            self.onUnavailable = onUnavailable
-        }
-
-        func start(in view: PreviewUIView) {
-            preview = view
-            view.previewLayer.session = session
-            view.previewLayer.videoGravity = .resizeAspectFill
-            view.onLayout = { [weak self] in self?.updateScanRegion(in: $0) }
-            queue.async { [weak self] in
-                guard let self, !self.sessionStopped else { return }
-                guard let output = self.configureSession() else {
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, !self.isDismantled else { return }
-                        self.onUnavailable()
-                    }
-                    return
-                }
-                self.scanOutput = output
-                self.session.startRunning()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, let preview = self.preview else { return }
-                    self.updateScanRegion(in: preview)
-                }
-            }
-        }
-
-        private func updateScanRegion(in view: PreviewUIView) {
-            guard !isDismantled, view.previewLayer.connection != nil, !view.bounds.isEmpty else { return }
-            let window = AidenPairingScanWindow.rect(in: view.bounds).intersection(view.bounds)
-            let region = view.previewLayer.metadataOutputRectConverted(fromLayerRect: window)
-            queue.async { [weak self] in
-                guard let self, !self.sessionStopped else { return }
-                self.scanOutput?.rectOfInterest = region
-            }
-        }
-
-        func stop() {
-            isDismantled = true
-            queue.async { [weak self] in
-                guard let self else { return }
-                self.sessionStopped = true
-                if self.session.isRunning {
-                    self.session.stopRunning()
-                }
-            }
-        }
-
-        private func configureSession() -> AVCaptureMetadataOutput? {
-            guard let camera = AVCaptureDevice.default(for: .video),
-                  let input = try? AVCaptureDeviceInput(device: camera) else {
-                return nil
-            }
-            session.beginConfiguration()
-            guard session.canAddInput(input) else {
-                session.commitConfiguration()
-                return nil
-            }
-            session.addInput(input)
-
-            let output = AVCaptureMetadataOutput()
-            guard session.canAddOutput(output) else {
-                session.removeInput(input)
-                session.commitConfiguration()
-                return nil
-            }
-            session.addOutput(output)
-            session.commitConfiguration()
-
-            guard output.availableMetadataObjectTypes.contains(.qr) else {
-                session.beginConfiguration()
-                session.removeOutput(output)
-                session.removeInput(input)
-                session.commitConfiguration()
-                return nil
-            }
-            // Wait for the live preview to supply the region before accepting any QR codes.
-            output.rectOfInterest = .zero
-            output.setMetadataObjectsDelegate(self, queue: .main)
-            output.metadataObjectTypes = [.qr]
-            return output
-        }
-
-        func metadataOutput(
-            _ output: AVCaptureMetadataOutput,
-            didOutput metadataObjects: [AVMetadataObject],
-            from connection: AVCaptureConnection
-        ) {
-            guard !delivered, !isDismantled, let preview else { return }
-            for case let object as AVMetadataMachineReadableCodeObject in metadataObjects where object.type == .qr {
-                // A queued frame can arrive after layout changes. Check against the current cutout.
-                guard let value = object.stringValue,
-                      value != ignoredPayload,
-                      let transformed = preview.previewLayer.transformedMetadataObject(for: object),
-                      AidenPairingScanWindow.containsCode(
-                          center: CGPoint(x: transformed.bounds.midX, y: transformed.bounds.midY),
-                          in: preview.bounds
-                      ) else { continue }
-                delivered = true
-                stop()
-                onCode(value)
-                return
-            }
         }
     }
 }

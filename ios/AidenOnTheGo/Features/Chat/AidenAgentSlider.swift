@@ -18,8 +18,17 @@ struct AidenAgentSliderStopView: Equatable, Identifiable, Sendable {
     /// The model, the effort, or why the stop can't run, as one line.
     var detail: String {
         if let reasonText, !isAvailable { return reasonText }
-        return [modelLabel, effortLabel].compactMap { $0 }.joined(separator: " · ")
+        return Self.pair(modelLabel, effortLabel)
     }
+
+    /// A model and its effort on one line. A line that wraps breaks after the
+    /// dot, never before it.
+    static func pair(_ model: String?, _ effort: String?) -> String {
+        [model, effort].compactMap { $0 }.joined(separator: "\u{00A0}· ")
+    }
+
+    /// Which stop, and why it can't run ("Research: Sign in to Anthropic on your computer").
+    var refusal: String { [label, reasonText].compactMap { $0 }.joined(separator: ": ") }
 
     /// What a turn on this stop sends: the stop's provider, model and level,
     /// exactly. Nil for a stop that can't run.
@@ -161,6 +170,22 @@ enum AidenAgentSliderResolver {
         return nil
     }
 
+    /// The stop that can't run that a step nowhere ran into: the next one that
+    /// way. Nil at the end of the slider.
+    static func blocking(
+        _ views: [AidenAgentSliderStopView],
+        from position: AidenAgentSliderPosition,
+        direction: Int
+    ) -> Int? {
+        let next = position.thumbIndex + direction
+        return views.indices.contains(next) && !views[next].isAvailable ? next : nil
+    }
+
+    /// The first or last stop that can run.
+    static func edge(_ views: [AidenAgentSliderStopView], last: Bool) -> Int? {
+        last ? views.lastIndex(where: \.isAvailable) : views.firstIndex(where: \.isAvailable)
+    }
+
     /// What VoiceOver reads for the slider.
     static func valueText(
         _ views: [AidenAgentSliderStopView],
@@ -209,7 +234,12 @@ struct AidenAgentSliderState: Equatable, Sendable {
         position.stopIndex.flatMap { views.indices.contains($0) ? views[$0] : nil }
     }
 
-    /// Reset to home applies only when home can run and the chat isn't on it.
+    /// The stop "Back to my usual" returns to.
+    var homeStop: AidenAgentSliderStopView? {
+        views.indices.contains(homeIndex) ? views[homeIndex] : nil
+    }
+
+    /// "Back to my usual" applies only when home can run and the chat isn't on it.
     var canResetToHome: Bool {
         views.indices.contains(homeIndex) && views[homeIndex].isAvailable && position.stopIndex != homeIndex
     }

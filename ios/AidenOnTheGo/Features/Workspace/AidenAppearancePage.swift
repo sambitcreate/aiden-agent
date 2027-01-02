@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// Settings → Appearance, pushed over Settings: the mode, the ten themes,
-/// whether reply text shows on the Lock Screen, Home's ambient background and
-/// the name Home greets you by. Every choice applies at once.
+/// Settings → Appearance: the mode, the ten themes, how Home looks and what
+/// chats show. Every choice applies at once.
 struct AidenAppearancePage: View {
+    let coordinator: AidenRemoteCoordinator
     @Bindable var appearance: AidenAppearanceStore
-    @AppStorage(AidenNotificationPreferences.defaultsKey) private var notificationPreferences = Data()
 
     var body: some View {
         AidenLargeTitlePage("Appearance") {
@@ -16,45 +15,29 @@ struct AidenAppearancePage: View {
                 label: { LocalizedStringKey($0.title) }
             )
             .accessibilityIdentifier("settings.appearance.mode")
-
-            AidenGroupedCard {
-                AidenThemeGrid(appearance: appearance)
-            }
-
-            AidenGroupedCard(footer: "Adds the end of a reply to the Live Activity on the Lock Screen. Off, it shows only how the run is going. The same switch as Notifications → Show reply text on Lock Screen.") {
-                AidenSettingsRow(
-                    icon: "lock",
-                    title: "Lock Screen excerpts",
-                    accessory: .toggle(Binding(
-                        get: { AidenLockScreenExcerpts.isOn(in: notificationPreferences) },
-                        set: { notificationPreferences = AidenLockScreenExcerpts.setting($0, in: notificationPreferences) }
-                    ))
-                )
-                .accessibilityIdentifier("settings.appearance.lockScreenExcerpts")
-            }
-
-            AidenAmbientBackgroundSection(appearance: appearance)
-            AidenHomeNameSection()
+            AidenThemeGrid(appearance: appearance)
+            AidenHomeAppearanceSection(appearance: appearance)
+            AidenChatAppearanceSection(
+                offersBotUX: coordinator.installationStore.activeInstallation?.offersBotUX == true
+            )
         }
     }
 }
 
-/// The ten themes as labelled swatches, five to a row (fewer as the text
-/// grows). The disc is the theme's accent and the dot inside it its canvas in
+/// The ten themes as labelled swatches, up to five to a row and no more than
+/// leaves the longest name whole, so every name is one size. The disc is the theme's accent and the dot inside it its canvas in
 /// the look the mode picks now, so Light turns every dot light and Dark every
 /// dot dark. The chosen theme shows a check.
 private struct AidenThemeGrid: View {
     @Bindable var appearance: AidenAppearanceStore
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenPalette) private var palette
-
-    private var columns: Int {
-        if dynamicTypeSize.isAccessibilitySize { return 2 }
-        return dynamicTypeSize > .large ? 3 : 5
-    }
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @State private var gridWidth: CGFloat = 340
+    @State private var nameWidth: CGFloat = 80
 
     var body: some View {
+        let columns = AidenThemeGridColumns.count(width: gridWidth, nameWidth: nameWidth)
         let chosen = AidenThemeSwatchLook.chosenTheme(light: appearance.lightPreset, dark: appearance.darkPreset)
         LazyVGrid(
             columns: Array(repeating: GridItem(.flexible(), spacing: AidenSpacing.xs, alignment: .top), count: columns),
@@ -64,17 +47,33 @@ private struct AidenThemeGrid: View {
                 tile(preset, isSelected: preset == chosen)
             }
         }
-        .padding(.horizontal, AidenSpacing.m)
-        .padding(.vertical, AidenSpacing.l)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+        .background { widestName }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Theme")
     }
 
+    /// Every name in its chosen weight, drawn nowhere, to measure the longest.
+    private var widestName: some View {
+        ZStack {
+            ForEach(AidenThemePresetID.allCases) { preset in
+                Text(LocalizedStringKey(preset.title))
+                    .aidenType(.statCaption)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+            }
+        }
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nameWidth = $0 }
+        .hidden()
+        .accessibilityHidden(true)
+    }
+
     private func tile(_ preset: AidenThemePresetID, isSelected: Bool) -> some View {
         Button {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                appearance.selectTheme(preset)
-            }
+            guard !isSelected else { return }
+            haptics?.play(.selection)
+            withAidenMotion(.choose, reduceMotion: reduceMotion) { appearance.selectTheme(preset) }
         } label: {
             VStack(spacing: AidenSpacing.xs) {
                 AidenThemeSwatch(preset: preset, mode: appearance.mode, isSelected: isSelected)
@@ -84,15 +83,24 @@ private struct AidenThemeGrid: View {
                     .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenPressStyle())
         .accessibilityLabel(Text(LocalizedStringKey(preset.title)))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("settings.appearance.theme.\(preset.rawValue)")
+    }
+}
+
+enum AidenThemeGridColumns {
+    static let most = 5
+
+    /// How many columns fit `width` with the longest name whole in each.
+    static func count(width: CGFloat, nameWidth: CGFloat) -> Int {
+        let spacing = AidenSpacing.xs
+        return min(most, max(1, Int((width + spacing) / (nameWidth + spacing))))
     }
 }
 
@@ -117,69 +125,95 @@ struct AidenThemeSwatch: View {
     }
 }
 
-/// Settings → Appearance → Ambient background: how strongly Home's ambient
-/// light shows, and whether it follows what the person's work is doing.
-struct AidenAmbientBackgroundSection: View {
+/// Settings → Appearance → Home: what Home calls the person, and how strongly
+/// its moving light shows. The name stays on this iPhone.
+struct AidenHomeAppearanceSection: View {
     @Bindable var appearance: AidenAppearanceStore
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
-    @Environment(\.aidenPalette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.s) {
-            AidenSectionCaption("Ambient background")
-            AidenPillSegmentedControl(
+        AidenSettingsSection("Home", footer: "\(Self.footer(lowPowerMode: lowPowerMode))") {
+            AidenHomeNameRow()
+            AidenSettingsMenuRow(
+                title: "Moving background",
                 selection: $appearance.auroraLevel,
                 options: AidenAuroraLevel.allCases,
-                accessibilityLabel: "Ambient background",
-                label: { LocalizedStringKey($0.title) }
+                label: { $0.title }
             )
             .accessibilityIdentifier("settings.appearance.aurora")
-            AidenGroupedCard {
-                AidenSettingsRow(
-                    title: "Follow activity",
-                    accessory: .toggle($appearance.auroraFollowsActivity),
-                    disabledReason: appearance.auroraLevel == .off ? "Turn the ambient background on first." : nil
-                )
-                .accessibilityIdentifier("settings.appearance.auroraFollowsActivity")
-            }
-            Text(Self.footer(lowPowerMode: lowPowerMode))
-                .aidenType(.footnote)
-                .foregroundStyle(palette.secondary)
-                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+            AidenSettingsRow(
+                title: "Follow activity",
+                accessory: .toggle($appearance.auroraFollowsActivity),
+                disabledReason: appearance.auroraLevel == .off ? "Turn the moving background on first." : nil
+            )
+            .accessibilityIdentifier("settings.appearance.auroraFollowsActivity")
         }
     }
 
     static func footer(lowPowerMode: Bool) -> String {
-        let base = "A soft light behind Home that shows when work runs, finishes or needs you. Still with Reduce Motion, Reduce Transparency or VoiceOver."
-        return base + (lowPowerMode ? " Off now, while Low Power Mode is on." : " Off in Low Power Mode.")
+        let name = "Home greets you by name. It stays on this iPhone."
+        let light = "The background is a soft light that shows when work runs, finishes or needs you. Still with Reduce Motion, Reduce Transparency or VoiceOver."
+        return "\(name) \(light) " + (lowPowerMode ? "Off now, while Low Power Mode is on." : "Off in Low Power Mode.")
     }
 }
 
-/// Settings → Appearance → Home: what Home calls the person. Kept on this
-/// device only. The field shows focus with its caret, never a ring.
-struct AidenHomeNameSection: View {
+/// The name, edited where it reads. The field shows focus with its caret.
+private struct AidenHomeNameRow: View {
     @AppStorage(AidenHomeName.defaultsKey) private var name = ""
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @FocusState private var isEditing: Bool
 
     var body: some View {
-        AidenSettingsSection(
-            "Home",
-            footer: "Home greets you by this name. It stays on this iPhone. Leave it empty for a plain greeting."
-        ) {
-            TextField("Your name", text: $name)
-                .textContentType(.givenName)
-                .submitLabel(.done)
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
+            : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
+        layout {
+            Text("Greet me as")
                 .aidenType(.rowTitle)
                 .foregroundStyle(palette.foreground)
-                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-                .padding(.vertical, AidenSettingsTokens.rowVPadding)
-                .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-                .onChange(of: name) { _, value in
-                    if value.count > AidenHomeName.maximumLength {
-                        name = String(value.prefix(AidenHomeName.maximumLength))
-                    }
-                }
+                .fixedSize(horizontal: !stacked, vertical: true)
+                .accessibilityHidden(true)
+            TextField("Greet me as", text: $name, prompt: Text("No name").foregroundStyle(palette.secondary))
+                .textContentType(.givenName)
+                .submitLabel(.done)
+                .aidenType(.rowValue)
+                .foregroundStyle(isEditing ? palette.foreground : palette.secondary)
+                .multilineTextAlignment(stacked ? .leading : .trailing)
+                .focused($isEditing)
                 .accessibilityIdentifier("settings.home.name")
+        }
+        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+        .padding(.vertical, AidenSettingsTokens.rowVPadding)
+        .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+        .contentShape(Rectangle())
+        .onTapGesture { isEditing = true }
+        .onChange(of: name) { _, value in
+            if value.count > AidenHomeName.maximumLength {
+                name = String(value.prefix(AidenHomeName.maximumLength))
+            }
+        }
+    }
+}
+
+/// Settings → Appearance → Chats and Bots.
+private struct AidenChatAppearanceSection: View {
+    /// Revision 61: the computer offers the new cards, so this choice applies.
+    let offersBotUX: Bool
+    @Environment(AidenHapticCenter.self) private var haptics
+    @AppStorage(AidenToolActivityPreference.defaultsKey) private var showToolActivity = false
+
+    var body: some View {
+        AidenSettingsSection("Chats and Bots", footer: offersBotUX ? "Off, a working Bot’s status reads Thinking." : nil) {
+            if offersBotUX {
+                AidenSettingsRow(title: "Show what a Bot is doing", accessory: .toggle($showToolActivity))
+            }
+            AidenSettingsRow(
+                title: "Haptics",
+                accessory: .toggle(Binding(get: { haptics.isEnabled }, set: { haptics.isEnabled = $0 })),
+                disabledReason: haptics.supportsHaptics ? nil : "Not available on this device."
+            )
         }
     }
 }

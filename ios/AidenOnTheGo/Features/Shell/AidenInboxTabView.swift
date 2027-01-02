@@ -43,14 +43,23 @@ struct AidenInboxTabView: View {
     /// The shell's, so a deleted chat's screen closes. Without one, Delete is a row action.
     var onDelete: ((AidenHostObjectID) -> Void)? = nil
     var onReconnect: (String) -> Void = { _ in }
-    var onCatchUp: () -> Void = {}
+    /// Nil where the page's header has Catch up.
+    var onCatchUp: (() -> Void)? = {}
     var onShowRunning: () -> Void = {}
     /// The route the detail beside the list shows, so its row reads as chosen.
     /// Nil on a stack, where the list is never beside a chat.
     var selection: AidenAppRoute? = nil
-    /// All, Needs you or Done over the list (Figma 07). Nil lists everything
-    /// with no segments.
+    /// All, Needs you, Done or Snoozed over the list beside a chat (iPad).
+    /// Nil at compact width, which shows the Needs you page and Put away rows.
     var segment: Binding<AidenInboxSegment>? = nil
+    /// Fixed segment for a pushed Put away page (Snoozed or Done).
+    var lockedSegment: AidenInboxSegment? = nil
+    /// Compact Inbox root leads with its own large "Needs you" title.
+    var showsPageTitle = false
+    /// Opens the pushed Snoozed or Done page from Put away at compact width.
+    var onOpenPutAway: ((AidenInboxSegment) -> Void)? = nil
+    /// For drawing a Bot row's canonical avatar photo when available.
+    var coordinator: AidenRemoteCoordinator? = nil
     /// Reads and answers the prompts Needs you rows wait on, as cards in
     /// place. Nil keeps those rows plain.
     var prompts: AidenPendingPromptLoader? = nil
@@ -59,20 +68,16 @@ struct AidenInboxTabView: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenOfflineNotices) private var offlineNotices
     @State private var snoozeCandidate: AidenHostObjectID?
-    @State private var deleteCandidate: AidenHostObjectID?
+    @State private var deleteCandidate: AidenPendingChatDelete?
 
     /// Rows answered from their card: they stop counting as needing the
     /// person before their machine's next list catches up, and count again
     /// once it lists a newer version of them.
     private var answered: Set<AidenHostObjectID> { inbox.answeredRows(prompts?.answeredVersions ?? [:]) }
 
-    private var catchUpCount: Int {
-        let handled = answered
-        return AidenCatchUpQueue(rows: handled.isEmpty ? inbox.needsYou : inbox.needsYou.filter { !handled.contains($0.id) }).count
-    }
-
     /// Done is offered only while a listed machine takes it.
     private var shownSegment: AidenInboxSegment {
+        if let lockedSegment { return lockedSegment }
         let chosen = segment?.wrappedValue ?? .all
         return inbox.segments.contains(chosen) ? chosen : .all
     }
@@ -85,31 +90,49 @@ struct AidenInboxTabView: View {
         }
     }
 
+    private var showsPutAwaySection: Bool {
+        lockedSegment == nil
+            && segment == nil
+            && inbox.supportsTriage
+            && (!inbox.snoozed.isEmpty || !inbox.done.isEmpty)
+    }
+
+    private var hasNonNeedsYouContent: Bool {
+        !inbox.updates.isEmpty || !inbox.earlier.isEmpty || showsPutAwaySection
+            || (runningHome == .inboxRow && !inbox.running.isEmpty)
+    }
+
     var body: some View {
+        let sections = inbox.sections(for: shownSegment)
+        let rowIDs = sections.flatMap { $0.rows.map(\.id) }
         List {
+            if showsPageTitle, !hasNoComputers {
+                pageTitleRow
+            }
             machineRows
-            if let segment, showsSegments { segmentRow(segment) }
+            if let segment, lockedSegment == nil, showsSegments { segmentRow(segment) }
             if refreshFailed { refreshErrorRow }
             if shownSegment == .all, runningHome == .inboxRow, !inbox.running.isEmpty { runningRow }
-            if shownSegment != .done, catchUpCount > 0 { catchUpRow }
             if state == .loading {
                 AidenChatListSkeleton(rowCount: 6, accessibilityText: "Loading Inbox")
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(palette.canvas)
             }
-            ForEach(inbox.sections(for: shownSegment)) { part in
-                section(part) {
+            ForEach(sections) { part in
+                section(part, hidesHeader: showsPageTitle && part.kind == .needsYou) {
                     if part.kind == .earlier, inbox.earlierOverflow > 0 { showMoreRow }
                 }
             }
             if shownSegment != .needsYou, moreChats != .none { moreChatsRow }
+            if showsPutAwaySection { putAwaySection }
         }
         .listStyle(.plain)
         .listSectionSpacing(AidenSpacing.l)
         .aidenKeepsListScroll()
         .scrollContentBackground(.hidden)
         .background(palette.canvas.ignoresSafeArea())
+        .aidenAnimation(.change, value: rowIDs)
         .overlay { emptyState }
         .refreshable { await onRefresh() }
         .confirmationDialog(
@@ -126,70 +149,124 @@ struct AidenInboxTabView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog(
-            "Delete this chat?",
-            isPresented: Binding(
-                get: { deleteCandidate != nil },
-                set: { if !$0 { deleteCandidate = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: deleteCandidate
-        ) { id in
-            Button("Delete chat", role: .destructive) {
-                if let onDelete { onDelete(id) } else { onAction(.delete, id) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("This permanently removes the chat from its computer.")
+        .aidenDeleteChatConfirm(pending: $deleteCandidate) { target in
+            if let onDelete { onDelete(target.id) } else { onAction(.delete, target.id) }
         }
+        .onChange(of: deleteCandidateValidity) { _, isValid in
+            if !isValid, deleteCandidate != nil { deleteCandidate = nil }
+        }
+    }
+
+    /// True while no delete card is open, or while its chat is still listed and its computer is online.
+    private var deleteCandidateValidity: Bool {
+        guard let candidate = deleteCandidate else { return true }
+        return candidate.isValid(in: inbox, isMachineOffline: { roster.isOffline($0) })
+    }
+
+    @ViewBuilder
+    private var pageTitleRow: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Text("Needs you")
+                .aidenType(.pageTitle)
+                .foregroundStyle(palette.foreground)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("aiden.inbox.title")
+            if inbox.needsYou.isEmpty, hasNonNeedsYouContent {
+                Text("Nothing needs you")
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, AidenSpacing.xs)
+        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xl, bottom: 0, trailing: AidenSpacing.xl))
+        .listRowSeparator(.hidden)
+        .listRowBackground(palette.canvas)
+    }
+
+    @ViewBuilder
+    private var putAwaySection: some View {
+        Section {
+            if !inbox.snoozed.isEmpty {
+                putAwayRow(
+                    title: String(localized: "Snoozed"),
+                    count: inbox.snoozed.count,
+                    identifier: "aiden.inbox.snoozed"
+                ) {
+                    onOpenPutAway?(.snoozed)
+                }
+            }
+            if !inbox.done.isEmpty {
+                putAwayRow(
+                    title: String(localized: "Done"),
+                    count: inbox.done.count,
+                    identifier: "aiden.inbox.done"
+                ) {
+                    onOpenPutAway?(.done)
+                }
+            }
+        } header: {
+            AidenListSectionHeader(title: String(localized: "Put away"))
+                .textCase(nil)
+        }
+        .listSectionSeparator(.hidden)
+    }
+
+    private func putAwayRow(title: String, count: Int, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            AidenTextRow(title: title, time: "\(count)", trailing: { AidenDisclosureMark() })
+        }
+        .buttonStyle(AidenTextRowButtonStyle())
+        .accessibilityIdentifier(identifier)
+        .aidenListRow()
     }
 
     @ViewBuilder
     private func section(
         _ part: AidenInboxListSection,
+        hidesHeader: Bool = false,
         @ViewBuilder footer: () -> some View = { EmptyView() }
     ) -> some View {
         let rows = part.rows
         if !rows.isEmpty {
-            // Each section is one card. The row keeps its own identity, which
-            // is what scroll restore scrolls to. A prompt card stands on its
-            // own, so the rows around it close the card up without it.
             let section = part.inboxSection ?? .earlier
-            let cardRows = rows.filter { !showsPromptCard($0, in: part) }
-            let positions = AidenListCardPosition.positions(cardRows.map(\.id))
             Section {
                 ForEach(rows) { row in
                     if let prompts, part.kind == .needsYou, let summary = AidenPendingPromptLoader.asks(row) {
-                        AidenInboxPromptRow(row: row, summary: summary, loader: prompts, open: { onOpen(row.route) }) {
-                            listRow(row, in: section, card: positions[row.id] ?? .only)
+                        AidenInboxPromptRow(
+                            row: row,
+                            summary: summary,
+                            workspaceName: row.workspaceName,
+                            computerName: roster.visible.count > 1 ? roster.labels[row.id.instanceId]?.name : nil,
+                            loader: prompts,
+                            open: { onOpen(row.route) }
+                        ) {
+                            listRow(row, in: section)
                         }
                     } else {
-                        listRow(row, in: section, card: positions[row.id] ?? .middle)
+                        listRow(row, in: section)
                     }
                 }
                 footer()
             } header: {
-                Group {
-                    if let inboxSection = part.inboxSection {
-                        let handled = part.kind == .needsYou ? answered : []
-                        AidenInboxSectionHeader(
-                            section: inboxSection,
-                            count: rows.count - rows.lazy.filter { handled.contains($0.id) }.count,
-                            palette: palette
-                        )
-                    } else {
-                        AidenListSectionHeader(title: part.title, count: rows.count)
+                if !hidesHeader {
+                    Group {
+                        if let inboxSection = part.inboxSection {
+                            let handled = part.kind == .needsYou ? answered : []
+                            AidenInboxSectionHeader(
+                                section: inboxSection,
+                                count: rows.count - rows.lazy.filter { handled.contains($0.id) }.count,
+                                palette: palette
+                            )
+                        } else {
+                            AidenListSectionHeader(title: part.title, count: rows.count)
+                        }
                     }
+                    .textCase(nil)
                 }
-                .textCase(nil)
             }
             .listSectionSeparator(.hidden)
         }
-    }
-
-    private func showsPromptCard(_ row: AidenUnifiedInboxRow, in part: AidenInboxListSection) -> Bool {
-        guard let prompts, part.kind == .needsYou, AidenPendingPromptLoader.asks(row) != nil else { return false }
-        return prompts.showsCard(for: row.id)
     }
 
     private func segmentRow(_ segment: Binding<AidenInboxSegment>) -> some View {
@@ -203,19 +280,25 @@ struct AidenInboxTabView: View {
             "\(option.title(needsYouCount: count))"
         }
         .accessibilityIdentifier("aiden.inbox-segments")
-        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.s, trailing: AidenSpacing.l))
+        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.xl, bottom: AidenSpacing.s, trailing: AidenSpacing.xl))
         .listRowSeparator(.hidden)
         .listRowBackground(palette.canvas)
     }
 
     @ViewBuilder
-    private func listRow(_ row: AidenUnifiedInboxRow, in section: AidenInboxSection, card: AidenListCardPosition) -> some View {
+    private func listRow(_ row: AidenUnifiedInboxRow, in section: AidenInboxSection) -> some View {
         switch row.content {
         case .chat(let summary, let placement):
             let actions = AidenInboxRowActions(
                 offer: row.offer,
                 perform: { onAction($0, row.id) },
                 chooseSnooze: { snoozeCandidate = row.id }
+            )
+            let isOnline = row.isOnline && !roster.isOffline(row.id.instanceId)
+            let pendingDelete = AidenPendingChatDelete(
+                id: row.id,
+                title: summary.title,
+                computerName: roster.labels[row.id.instanceId]?.name ?? String(localized: "this computer")
             )
             AidenInboxListRow(
                 row: AidenInboxProjection.Row(summary: summary, placement: placement),
@@ -228,14 +311,20 @@ struct AidenInboxTabView: View {
                 isDimmed: roster.isOffline(row.id.instanceId),
                 isSelected: selection?.screen == row.route,
                 scrollRow: row.id,
-                card: card,
+                onDeleteAction: isOnline ? { deleteCandidate = pendingDelete } : nil,
                 open: { onOpen(row.route) }
             )
-            .contextMenu { contextMenu(for: row, actions: actions) }
-            .accessibilityActions {
-                if row.isOnline {
-                    Button("Delete chat") { deleteCandidate = row.id }
-                }
+            .contextMenu {
+                AidenChatRowMenu(
+                    offer: row.offer,
+                    isOnline: isOnline,
+                    onMarkRead: { onAction(.markRead, row.id) },
+                    onDone: { onAction($0 ? .done : .undone, row.id) },
+                    onSnooze: { option in
+                        if let option { onAction(.snooze(option), row.id) } else { onAction(.wake, row.id) }
+                    },
+                    onDelete: { deleteCandidate = pendingDelete }
+                )
             }
         case .bot(let bot):
             // No Bot triage exists, so a Bot row has no swipes and no menu.
@@ -243,85 +332,25 @@ struct AidenInboxTabView: View {
                 AidenInboxBotRowView(
                     bot: bot,
                     palette: palette,
+                    coordinator: coordinator,
+                    instanceId: row.id.instanceId,
                     machine: roster.rowChip(for: row.id.instanceId, filter: filter.wrappedValue),
                     isDimmed: roster.isOffline(row.id.instanceId)
                 )
                 .aidenListScrollRow(row.id)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AidenTextRowButtonStyle())
             .accessibilityAddTraits(selection?.screen == row.route ? .isSelected : [])
-            .aidenListCardRow(card, isSelected: selection?.screen == row.route)
+            .aidenListRow(isSelected: selection?.screen == row.route)
         }
-    }
-
-    /// The same actions as the swipes, with Snooze's choices one level in.
-    @ViewBuilder
-    private func contextMenu(for row: AidenUnifiedInboxRow, actions: AidenInboxRowActions) -> some View {
-        if let markRead = actions.markRead {
-            Button("Mark read", systemImage: "envelope.open", action: markRead)
-        }
-        if let done = actions.done {
-            Button(actions.doneLabel, systemImage: "checkmark.circle", action: done)
-        }
-        if row.offer.snooze {
-            Menu("Snooze", systemImage: "clock") {
-                ForEach(AidenSnoozeOption.options(now: Date())) { option in
-                    Button(option.label) { onAction(.snooze(option), row.id) }
-                }
-            }
-        } else if let wake = actions.snooze {
-            Button(actions.snoozeLabel, systemImage: "clock", action: wake)
-        }
-        Button("Delete", systemImage: "trash", role: .destructive) { deleteCandidate = row.id }
-            .disabled(!row.isOnline)
     }
 
     private var runningRow: some View {
         // Its chat, or one of them, is the one beside the list.
         let holdsSelection = inbox.running.contains { $0.route == selection }
         return AidenRunningAccessory(rows: inbox.running, onOpen: onOpen, onShowAll: onShowRunning)
-            .background(
-                holdsSelection ? AidenListRowBackground.selectedFill(palette) : palette.raised,
-                in: RoundedRectangle(cornerRadius: AidenRadius.control)
-            )
             .accessibilityAddTraits(holdsSelection ? .isSelected : [])
-            .listRowInsets(EdgeInsets(top: AidenSpacing.s, leading: AidenSpacing.m, bottom: AidenSpacing.xs, trailing: AidenSpacing.m))
-            .listRowSeparator(.hidden)
-            .listRowBackground(palette.canvas)
-    }
-
-    private var catchUpRow: some View {
-        let count = catchUpCount
-        return Button(action: onCatchUp) {
-            HStack(spacing: AidenSpacing.m) {
-                Image(systemName: "rectangle.stack")
-                    .foregroundStyle(palette.accent)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Catch Up")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.foreground)
-                    Text(count == 1 ? "1 chat needs you" : "\(count) chats need you")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, AidenSpacing.l)
-            .padding(.vertical, AidenSpacing.m)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.control))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("aiden.catch-up")
-        .listRowInsets(EdgeInsets(top: AidenSpacing.s, leading: AidenSpacing.m, bottom: AidenSpacing.xs, trailing: AidenSpacing.m))
-        .listRowSeparator(.hidden)
-        .listRowBackground(palette.canvas)
+            .aidenListRow(isSelected: holdsSelection)
     }
 
     /// The filter strip, then a row for each offline machine the filter shows.
@@ -342,13 +371,13 @@ struct AidenInboxTabView: View {
                 onReconnect: { onReconnect(machine.id) },
                 onDismiss: offlineNotices.map { notices in
                     {
-                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24, extraBounce: 0)) {
+                        withAidenMotion(.change, reduceMotion: reduceMotion) {
                             notices.dismiss(machine.id)
                         }
                     }
                 }
             )
-            .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.xs, trailing: AidenSpacing.l))
+            .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.xl, bottom: AidenSpacing.xs, trailing: AidenSpacing.xl))
             .listRowSeparator(.hidden)
             .listRowBackground(palette.canvas)
         }
@@ -381,10 +410,9 @@ struct AidenInboxTabView: View {
                 .font(.subheadline.weight(.semibold))
         }
         .font(.subheadline)
-        .padding(.horizontal, 12)
         .frame(minHeight: 44)
         .accessibilityElement(children: .contain)
-        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xl, bottom: 0, trailing: AidenSpacing.xl))
         .listRowSeparator(.hidden)
         .listRowBackground(palette.canvas)
     }
@@ -431,104 +459,123 @@ struct AidenInboxTabView: View {
             switch state {
             case .rows where shownSegment == .needsYou, .caughtUp where shownSegment == .needsYou:
                 if inbox.needsYou.isEmpty {
-                    ContentUnavailableView(
+                    AidenPlainNotice(
                         "Nothing needs you",
-                        systemImage: "checkmark.circle",
-                        description: Text("Approvals and questions show up here.")
+                        message: String(localized: "Approvals and questions show up here.")
                     )
                 }
             case .rows where shownSegment == .done, .caughtUp where shownSegment == .done:
                 if inbox.done.isEmpty {
-                    ContentUnavailableView(
+                    AidenPlainNotice(
                         "Nothing marked Done",
-                        image: AidenChromeSymbols.inbox,
-                        description: Text("Chats you mark Done stay here for a while.")
+                        message: String(localized: "Chats you mark Done stay here for a while.")
                     )
                 }
-            case .rows where runningHome.leavesListEmpty(inbox):
-                ContentUnavailableView(
+            case .rows where shownSegment == .snoozed, .caughtUp where shownSegment == .snoozed:
+                if inbox.snoozed.isEmpty {
+                    AidenPlainNotice(
+                        "Nothing snoozed",
+                        message: String(localized: "Chats you snooze stay here until they wake.")
+                    )
+                }
+            case .rows where runningHome.leavesListEmpty(inbox) && !showsPutAwaySection:
+                AidenPlainNotice(
                     "Nothing needs you yet",
-                    image: AidenChromeSymbols.inbox,
-                    description: Text("Running chats are above the tab bar until they finish or need you.")
+                    message: String(localized: "Running chats are above the tab bar until they finish or need you.")
                 )
             case .rows, .loading:
                 EmptyView()
             case .caughtUp:
-                ContentUnavailableView(
-                    "All caught up",
-                    image: AidenChromeSymbols.inbox,
-                    description: Text("Chats that need you or have news show up here.")
-                )
+                if !showsPutAwaySection {
+                    AidenPlainNotice(
+                        "All caught up",
+                        message: String(localized: "Chats that need you or have news show up here.")
+                    )
+                }
             case .noChats:
-                ContentUnavailableView(
+                AidenPlainNotice(
                     "No chats yet",
-                    image: AidenChromeSymbols.inbox,
-                    description: Text("Start a new chat to begin.")
+                    message: String(localized: "Start a new chat to begin.")
                 )
             case .offline(let machines):
                 unavailable(
                     machines == 1 ? "Can’t reach your computer" : "Can’t reach your computers",
-                    systemImage: "wifi.slash",
-                    description: "Saved chats appear here after this phone has connected once."
+                    description: String(localized: "Saved chats appear here after this phone has connected once.")
                 )
             case .failed(let message):
-                unavailable("Chats unavailable", image: AidenChromeSymbols.inbox, description: message)
+                unavailable("Chats unavailable", description: message)
             case .allHidden:
-                ContentUnavailableView(
+                AidenPlainNotice(
                     "Every computer is hidden",
-                    systemImage: "eye.slash",
-                    description: Text("Turn off Hide from Inbox on a computer to see its chats here.")
+                    message: String(localized: "Turn off Hide from Inbox on a computer to see its chats here.")
                 )
             }
         }
     }
 
-    private func unavailable(_ title: String, systemImage: String, description: String) -> some View {
-        ContentUnavailableView {
-            Label(title, systemImage: systemImage)
-        } description: {
-            Text(description)
-        } actions: {
+    private func unavailable(_ title: LocalizedStringKey, description: String) -> some View {
+        AidenPlainNotice(title, message: description) {
             Button("Try again", action: onRetry)
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
         }
     }
+}
 
-    private func unavailable(_ title: String, image: String, description: String) -> some View {
-        ContentUnavailableView {
-            Label(title, image: image)
-        } description: {
-            Text(description)
-        } actions: {
-            Button("Try again", action: onRetry)
+/// Catch up, in the Inbox's header while a chat waits on the person. It reads
+/// the counts itself, so they redraw it and not the header's page.
+struct AidenCatchUpButton: View {
+    let store: AidenUnifiedInboxStore
+    let action: () -> Void
+
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+
+    private var count: Int {
+        let answered = store.inbox.answeredRows(store.answeredPrompts)
+        return AidenCatchUpQueue(rows: store.inbox.needsYou.filter { !answered.contains($0.id) }).count
+    }
+
+    var body: some View {
+        let count = count
+        ZStack {
+            if count > 0 {
+                Button("Catch up", action: action)
+                    .buttonStyle(AidenChromeTextButtonStyle())
+                    .accessibilityLabel("Catch up, \(AidenAppTab.chats.accessibilityCount(needsYou: count) ?? "")")
+                    .accessibilityInputLabels(["Catch up"])
+                    .accessibilityIdentifier("aiden.catch-up")
+                    .transition(.opacity)
+            }
         }
+        .animation(AidenMotion.fade.animation(reduceMotion: reduceMotion), value: count > 0)
     }
 }
 
 /// The Inbox tab's root: the list, fed by the store, and the banner over it.
 struct AidenInboxTabRootView: View {
-    private struct NoticeTiming: Hashable {
-        let id: UUID
-        let voiceOver: Bool
-    }
-
     let store: AidenUnifiedInboxStore
+    var coordinator: AidenRemoteCoordinator? = nil
     var runningHome = AidenRunningHome.accessory
     var hasNoComputers = false
     var onAddComputer: (() -> Void)? = nil
     let onOpen: (AidenAppRoute) -> Void
     var onDelete: ((AidenHostObjectID) -> Void)? = nil
     var onOpenMachines: () -> Void = {}
-    var onCatchUp: () -> Void = {}
+    var onCatchUp: (() -> Void)? = {}
     var onShowRunning: () -> Void = {}
+    var onOpenPutAway: ((AidenInboxSegment) -> Void)? = nil
+    /// Shell's active haptic scope for prompt answers and rollbacks.
+    var hapticScope: UUID? = nil
     var selection: AidenAppRoute? = nil
     /// The machine count in the toolbar.
     var showsMachineStatus = true
+    /// Beside the list (iPad) shows the All / Needs you / Done segment filter;
+    /// compact width leads with the "Needs you" page title and Put away rows.
+    var showsSegments = true
+    /// Fixed segment when pushed as a Put away page (Snoozed or Done).
+    var lockedSegment: AidenInboxSegment? = nil
 
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    /// The banner VoiceOver last heard, so one shown again isn't announced twice.
-    @State private var announcedNoticeID: UUID?
     @State private var segment = AidenInboxSegment.all
     /// Made when the list first shows, so a tab never shown reads nothing.
     @State private var prompts: AidenPendingPromptLoader?
@@ -557,11 +604,22 @@ struct AidenInboxTabRootView: View {
             onCatchUp: onCatchUp,
             onShowRunning: onShowRunning,
             selection: selection,
-            segment: $segment,
-            prompts: prompts
+            segment: showsSegments && lockedSegment == nil ? $segment : nil,
+            lockedSegment: lockedSegment,
+            showsPageTitle: !showsSegments && lockedSegment == nil,
+            onOpenPutAway: onOpenPutAway,
+            coordinator: coordinator,
+            prompts: lockedSegment == nil ? prompts : nil
         )
         .onAppear {
-            if prompts == nil { prompts = AidenPendingPromptLoader(source: .live(store)) }
+            if lockedSegment == nil, prompts == nil {
+                let loader = AidenPendingPromptLoader(source: .live(store))
+                loader.onHaptic = { [coordinator, hapticScope] event, key in
+                    guard let coordinator, let hapticScope else { return }
+                    coordinator.haptics.play(event, scope: hapticScope, dedupeKey: key)
+                }
+                prompts = loader
+            }
         }
         .onDisappear { prompts?.stopReading() }
         .onChange(of: store.inbox.needsYou.map(\.id)) { _, ids in prompts?.retain(Set(ids)) }
@@ -570,7 +628,7 @@ struct AidenInboxTabRootView: View {
         .onChange(of: prompts?.answeredVersions ?? [:], initial: true) { _, versions in
             store.setAnsweredPrompts(versions)
         }
-        .navigationTitle("Inbox")
+        .navigationTitle(navigationTitle)
         .toolbar {
             if showsMachineStatus {
                 ToolbarItem(placement: .topBarLeading) {
@@ -579,7 +637,7 @@ struct AidenInboxTabRootView: View {
             }
         }
         .overlay(alignment: .top) { noticeBanner }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.24, extraBounce: 0), value: store.notice)
+        .aidenAnimation(.change, value: store.notice)
         .aidenTabTask(id: 0) {
             // Snoozes wake and Earlier ages out on this phone's clock.
             while !Task.isCancelled {
@@ -589,36 +647,18 @@ struct AidenInboxTabRootView: View {
         }
     }
 
-    @ViewBuilder
+    private var navigationTitle: String {
+        switch lockedSegment {
+        case .snoozed: String(localized: "Snoozed")
+        case .done: String(localized: "Done")
+        default: String(localized: "Inbox")
+        }
+    }
+
     private var noticeBanner: some View {
-        if let machineNotice = store.notice {
-            let notice = machineNotice.notice
-            AidenInboxNoticeBanner(
-                notice: notice,
-                palette: palette,
-                onUndo: notice.undo == nil || notice.revision == nil ? nil : {
-                    Task { await store.undo(machineNotice) }
-                },
-                onDismiss: { store.dismissNotice() }
-            )
+        AidenInboxNoticeBannerHost(store: store, transitionEdge: .top)
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            .task(id: NoticeTiming(id: notice.id, voiceOver: voiceOverEnabled)) {
-                // The banner can't take focus, so VoiceOver hears it here, once.
-                // Marked only while VoiceOver is on, so turning it on mid-banner
-                // still reads the banner out.
-                if voiceOverEnabled, announcedNoticeID != notice.id {
-                    announcedNoticeID = notice.id
-                    AccessibilityNotification.Announcement(notice.message).post()
-                }
-                // Only what is left of the window since it was posted.
-                guard let delay = notice.remainingDelay(voiceOverRunning: voiceOverEnabled) else { return }
-                try? await Task.sleep(for: delay)
-                guard !Task.isCancelled else { return }
-                if store.notice?.notice.id == notice.id { store.dismissNotice() }
-            }
-        }
     }
 }
 
@@ -626,45 +666,80 @@ struct AidenInboxTabRootView: View {
 /// chat or an empty screen.
 struct AidenCatchUpFinishedView: View {
     let ending: AidenCatchUpEnding
+    var returnsToChats = false
     let onDone: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @State private var appeared = false
+
+    private var buttonTitle: LocalizedStringKey {
+        returnsToChats ? "Back to Chats" : "Back to Inbox"
+    }
 
     var body: some View {
-        ContentUnavailableView {
+        VStack(spacing: AidenSpacing.l) {
             if ending.walked {
-                Label(ending.title, systemImage: "checkmark.circle")
-            } else {
-                Label(ending.title, image: AidenChromeSymbols.inbox)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(palette.foreground)
+                    .symbolEffect(.bounce, options: .nonRepeating, value: appeared && !reduceMotion)
+                    .opacity(appeared || reduceMotion ? 1 : 0)
+                    .aidenAnimation(.fade, value: appeared)
+                    .accessibilityHidden(true)
             }
-        } description: {
-            Text(ending.message)
-        } actions: {
-            Button("Back to Inbox", action: onDone)
-                .buttonStyle(.borderedProminent)
+            VStack(spacing: AidenSpacing.s) {
+                Text(ending.title)
+                    .aidenType(.pageTitle)
+                    .foregroundStyle(palette.foreground)
+                    .accessibilityAddTraits(.isHeader)
+                Text(ending.message)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+            }
+            .multilineTextAlignment(.center)
         }
+        .padding(.horizontal, AidenSpacing.xxxl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.canvas.ignoresSafeArea())
+        .aidenBottomActionBar {
+            Button(buttonTitle, action: onDone)
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+        }
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { appeared = true }
     }
 }
 
-/// A Bot that needs the person, or is running: its name and why. Tapping opens
-/// the Bot, the one thing a Bot row offers.
+/// A Bot that needs the person, or is running: its real face, name and why.
+/// Tapping opens the Bot, the one thing a Bot row offers.
 struct AidenInboxBotRowView: View {
     let bot: AidenBotSummary
     let palette: AidenPalette
+    var coordinator: AidenRemoteCoordinator? = nil
+    var instanceId: String? = nil
     /// Says which machine the Bot is on. Nil when only one is listed.
     var machine: AidenMachineLabel? = nil
     /// The Bot's machine is offline: the row stays, in secondary colours.
     var isDimmed = false
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The avatar grows with the text up to the size Bots home and Computers
-    /// stop at, and takes the row's avatar column, which is always its own width.
+    /// stop at, and stays clipped to its column so it never covers the name.
     @ScaledMetric(relativeTo: .body) private var scaledAvatarSize: CGFloat = 24
     private var avatarSize: CGFloat { min(scaledAvatarSize, 40) }
 
     private var reason: String? { AidenBotAttention.reason(bot) }
+
+    private var detail: String? {
+        let parts = [machine?.name, isDimmed ? String(localized: "Offline") : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var status: AidenRowStatus? {
+        guard let reason else { return nil }
+        let tone: AidenStatusTone = AidenBotAttention.needsYou(bot) ? .warning : .working
+        return AidenRowStatus(reason, tone: tone)
+    }
 
     /// "Bot Scout, On Laptop, Offline, 1 thing needs you", like a chat row.
     var accessibilityName: String {
@@ -679,59 +754,37 @@ struct AidenInboxBotRowView: View {
     }
 
     var body: some View {
-        let needsYou = AidenBotAttention.needsYou(bot)
-        let tint = isDimmed ? palette.secondary : needsYou ? palette.warning : palette.secondary
-        AidenListRowLayout(isStacked: dynamicTypeSize.isAccessibilitySize, hasSummary: machine != nil, markStyle: .avatar(avatarSize)) {
-            AidenBotAvatarSymbol(name: bot.name, size: avatarSize, palette: palette)
-                .opacity(isDimmed ? 0.6 : 1)
-        } title: {
-            Text(bot.name)
-                .font(.body)
-                .foregroundStyle(isDimmed ? palette.secondary : palette.foreground)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-        } summary: {
-            if let machine { AidenInboxRowMachineLine(machine: machine, detail: nil) }
-        } trailing: {
-            if AidenBotAttention.isRunning(bot), !needsYou, !isDimmed {
-                AidenWorkingIndicator(size: 12)
+        AidenTextRow(
+            title: bot.name,
+            status: status,
+            detail: detail,
+            isDimmed: isDimmed,
+            leading: {
+                avatar
+                    .frame(width: avatarSize, height: avatarSize)
+                    .clipped()
+                    .opacity(isDimmed ? 0.6 : 1)
+                    .accessibilityHidden(true)
             }
-            if let reason {
-                if needsYou {
-                    AidenStatusChip("\(reason)", tone: .warning, isDimmed: isDimmed)
-                        .fixedSize()
-                } else {
-                    // Running: no tint to tell apart, so no symbol either.
-                    Text(reason)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(tint.opacity(0.12), in: Capsule())
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-            }
-        }
-        .accessibilityElement(children: .ignore)
+        )
         .accessibilityLabel(accessibilityName)
         .accessibilityHint("Opens the Bot")
     }
-}
 
-/// The Bot's initial on a tinted circle, so a Bot row reads as a Bot beside chats.
-private struct AidenBotAvatarSymbol: View {
-    let name: String
-    let size: CGFloat
-    let palette: AidenPalette
-
-    var body: some View {
-        // The initial is sized from the circle, so it never outgrows it.
-        Text(name.prefix(1).uppercased())
-            .font(.system(size: size * 0.5, weight: .bold))
-            .foregroundStyle(palette.accent)
-            .frame(width: size, height: size)
-            .background(palette.accent.opacity(0.14), in: Circle())
-            .accessibilityHidden(true)
+    @ViewBuilder
+    private var avatar: some View {
+        if let coordinator, let instanceId {
+            AidenBotCanonicalAvatarView(
+                coordinator: coordinator,
+                machine: instanceId,
+                botID: bot.id,
+                avatar: bot.avatar,
+                name: bot.name,
+                size: avatarSize
+            )
+        } else {
+            AidenBotSemanticAvatarView(avatar: bot.avatar.semantic, name: bot.name, size: avatarSize)
+        }
     }
 }
 
@@ -740,6 +793,7 @@ struct AidenChatListSkeleton: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     let rowCount: Int
     var accessibilityText: LocalizedStringKey = "Loading chats"
+    var inset: CGFloat = 12
 
     private static let titleWidths: [CGFloat] = [212, 168, 236, 148, 196, 180]
 
@@ -756,7 +810,7 @@ struct AidenChatListSkeleton: View {
                     Spacer(minLength: 16)
                     AidenBotSkeletonBlock(width: 44, height: 10, radius: 5, reduceMotion: reduceMotion)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, inset)
                 .frame(minHeight: 52)
             }
         }

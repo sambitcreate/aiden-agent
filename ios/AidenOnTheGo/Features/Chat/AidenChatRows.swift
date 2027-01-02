@@ -28,6 +28,9 @@ struct AidenTranscriptRowIdentity: Identifiable, Equatable {
 struct AidenSettledMessageRows: View, Equatable {
     let model: AidenChatViewModel
     let chat: AidenChat
+    /// Monotonic revision from `AidenChatViewModel.messagesRevision` so
+    /// equality skips O(N) `chat.messages` diffing during streaming.
+    var messagesRevision: UInt64 = 0
     let presentationStyle: AidenChatPresentationStyle
     /// Value snapshots of the Read Aloud state the rows render, so a playback
     /// change re-evaluates the rows even though `model` compares equal.
@@ -45,6 +48,16 @@ struct AidenSettledMessageRows: View, Equatable {
     var renderIDs: [String: String] = [:]
     /// Generations whose settled image plays the arrival reveal.
     var imageArrivalRevealIDs: Set<String> = []
+    /// Recently sent user row IDs and image attachment IDs playing send arrival.
+    var sentArrivalIDs: Set<String> = []
+    var onSendArrivalCompleted: ((String) -> Void)? = nil
+    /// ID of the newest assistant message when the chat is idle, eligible for
+    /// inline failure/interrupted recovery actions.
+    var newestIdleAssistantID: String? = nil
+    var onTryAgain: (() -> Void)? = nil
+    var onSwitchModel: (() -> Void)? = nil
+    /// Explicit workspace file jump handler (`read_file` and written files).
+    var onOpenFile: ((URL) -> Void)? = nil
     var appControlsAvailable = false
     var appControlsCanRespond = false
     /// Quotes a selection into the composer; nil while the chat is read-only.
@@ -74,8 +87,8 @@ struct AidenSettledMessageRows: View, Equatable {
     var onRowFrame: ((String, CGRect?) -> Void)? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model &&
         (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
-        (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil) &&
         (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
         lhs.visualViewerAvailable == rhs.visualViewerAvailable &&
         lhs.browserRecordingsAvailable == rhs.browserRecordingsAvailable &&
@@ -84,18 +97,24 @@ struct AidenSettledMessageRows: View, Equatable {
         lhs.forkAvailability == rhs.forkAvailability &&
         lhs.canSettleForkSummary == rhs.canSettleForkSummary &&
         lhs.isSettlingForkSummary == rhs.isSettlingForkSummary &&
-        // `model` is a shared reference (same pointer on both sides of every
-        // comparison), so equality must cover the value-typed snapshots the
-        // body renders — `chat`, the Read Aloud state — and the presentation style.
-        lhs.chat == rhs.chat && lhs.presentationStyle == rhs.presentationStyle &&
-            lhs.readAloudCandidateID == rhs.readAloudCandidateID &&
-            lhs.readAloudActiveID == rhs.readAloudActiveID &&
-            lhs.revealedFooterID == rhs.revealedFooterID &&
-            (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil) &&
-            lhs.renderIDs == rhs.renderIDs &&
-            lhs.imageArrivalRevealIDs == rhs.imageArrivalRevealIDs &&
-            lhs.appControlsAvailable == rhs.appControlsAvailable &&
-            lhs.appControlsCanRespond == rhs.appControlsCanRespond
+        // O(1) revision check avoids deep `chat.messages` diffing per streaming token.
+        lhs.messagesRevision == rhs.messagesRevision &&
+        lhs.chat.id == rhs.chat.id &&
+        lhs.chat.forkedFrom?.summary == rhs.chat.forkedFrom?.summary &&
+        lhs.presentationStyle == rhs.presentationStyle &&
+        lhs.readAloudCandidateID == rhs.readAloudCandidateID &&
+        lhs.readAloudActiveID == rhs.readAloudActiveID &&
+        lhs.revealedFooterID == rhs.revealedFooterID &&
+        (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil) &&
+        lhs.renderIDs == rhs.renderIDs &&
+        lhs.imageArrivalRevealIDs == rhs.imageArrivalRevealIDs &&
+        lhs.sentArrivalIDs == rhs.sentArrivalIDs &&
+        lhs.newestIdleAssistantID == rhs.newestIdleAssistantID &&
+        (lhs.onTryAgain == nil) == (rhs.onTryAgain == nil) &&
+        (lhs.onSwitchModel == nil) == (rhs.onSwitchModel == nil) &&
+        (lhs.onOpenFile == nil) == (rhs.onOpenFile == nil) &&
+        lhs.appControlsAvailable == rhs.appControlsAvailable &&
+        lhs.appControlsCanRespond == rhs.appControlsCanRespond
     }
 
     var body: some View {
@@ -105,22 +124,55 @@ struct AidenSettledMessageRows: View, Equatable {
         let forkSummary = chat.forkedFrom?.summary
         let runChanges = runChangesActions == nil || presentationStyle == .botMessages
             ? nil : AidenRunChanges.latest(in: chat.messages)
+        let dividers: [AidenTranscriptDayDividerPolicy.Divider?] = chat.messages.indices.map { index in
+            let previousDate = index > 0 ? chat.messages[index - 1].createdAt : nil
+            return AidenTranscriptDayDividerPolicy.divider(
+                for: chat.messages[index].createdAt,
+                after: previousDate
+            )
+        }
+        let cornerMembers: [AidenUserBubbleCorners.Member?] = chat.messages.indices.map { index in
+            let message = chat.messages[index]
+            guard message.role == .user else { return nil }
+            guard !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let hasAttachments = !AidenChatVisualPresentation.stripAttachments(for: message).isEmpty
+            return AidenUserBubbleCorners.Member(
+                isQueued: false,
+                hasAttachmentsAbove: dividers[index] != nil,
+                endsRun: hasAttachments || message.isByVoice
+            )
+        }
+        let cornerPlan = AidenUserBubbleCorners.plan(cornerMembers)
+
         ForEach(AidenTranscriptRowIdentity.rows(for: chat.messages, renderIDs: renderIDs)) { row in
             let index = row.index
             let message = chat.messages[index]
-            messageRow(
-                message,
-                at: index,
-                forkActions: forkActions[message.id] ?? [],
-                runChanges: runChanges?.messageId == message.id ? runChanges?.changes : nil
-            )
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(AidenTranscriptRowSpace.name)) } action: {
-                    onRowFrame?(row.id, $0)
+            let divider = dividers[index]
+            let corners = cornerPlan[index] ?? .single
+            VStack(alignment: .leading, spacing: 0) {
+                if let divider {
+                    AidenTranscriptDayDivider(divider: divider)
+                        .padding(.top, index == 0 ? 0 : AidenSpacing.xl)
+                        .padding(.bottom, AidenSpacing.m)
                 }
-                .onDisappear { onRowFrame?(row.id, nil) }
+                messageRow(
+                    message,
+                    rowID: row.id,
+                    at: index,
+                    hasDividerAbove: divider != nil,
+                    bubbleCorners: corners,
+                    forkActions: forkActions[message.id] ?? [],
+                    runChanges: runChanges?.messageId == message.id ? runChanges?.changes : nil
+                )
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(AidenTranscriptRowSpace.name)) } action: {
+                onRowFrame?(row.id, $0)
+            }
+            .onDisappear { onRowFrame?(row.id, nil) }
             // The summary sits in model context right after the last copied message.
             if let forkSummary, forkSummary.afterMessageId == message.id {
                 forkSummaryCard(forkSummary)
+                    .padding(.top, AidenSpacing.l)
             }
         }
     }
@@ -137,13 +189,22 @@ struct AidenSettledMessageRows: View, Equatable {
 
     private func messageRow(
         _ message: AidenChatMessage,
+        rowID: String,
         at index: Int,
+        hasDividerAbove: Bool,
+        bubbleCorners: AidenUserBubbleCorners,
         forkActions: [AidenChatForkMenuAction],
         runChanges: AidenRunChanges?
     ) -> some View {
         let previous = index > 0 ? chat.messages[index - 1] : nil
         let isBotMessage = presentationStyle == .botMessages
-        let topPadding: CGFloat = isBotMessage && !aidenMessagesJoin(previous, message) ? 9 : 0
+        let topPadding: CGFloat = if hasDividerAbove || index == 0 {
+            0
+        } else if isBotMessage {
+            aidenMessagesJoin(previous, message) ? 3 : 12
+        } else {
+            bubbleCorners.joinsAbove ? AidenUserBubbleCorners.stackSpacing : AidenSpacing.xxl
+        }
         let next = index + 1 < chat.messages.count ? chat.messages[index + 1] : nil
         // Bot bubbles join into clusters; only the cluster's last bubble
         // carries the footer so the Messages rhythm stays compact.
@@ -154,6 +215,10 @@ struct AidenSettledMessageRows: View, Equatable {
         let revealAttachmentID = revealGenerationID.flatMap { _ in
             AidenImageGenerationPlaceholderState.arrivalRevealAttachmentID(in: message)
         }
+        let isSentRow = message.role == .user && sentArrivalIDs.contains(rowID)
+        let rowImageArrivalIDs: Set<String> = message.role == .user && !sentArrivalIDs.isEmpty
+            ? Set((message.attachments ?? []).map(\.id)).intersection(sentArrivalIDs)
+            : []
 
         return AidenMessageView(
             message: message,
@@ -165,6 +230,15 @@ struct AidenSettledMessageRows: View, Equatable {
             readAloudActive: readAloudActiveID == message.id,
             showsFooter: showsFooter,
             footerRevealed: revealedFooterID == message.id,
+            bubbleCorners: bubbleCorners,
+            isSentArrival: isSentRow,
+            onSendArrivalCompleted: isSentRow ? { onSendArrivalCompleted?(rowID) } : nil,
+            sentImageArrivalIDs: rowImageArrivalIDs,
+            onSentImageArrivalCompleted: rowImageArrivalIDs.isEmpty ? nil : onSendArrivalCompleted,
+            isNewestIdleAssistant: newestIdleAssistantID == message.id,
+            onTryAgain: newestIdleAssistantID == message.id ? onTryAgain : nil,
+            onSwitchModel: newestIdleAssistantID == message.id ? onSwitchModel : nil,
+            onOpenFile: onOpenFile,
             runChanges: runChanges,
             runChangesActions: runChanges == nil ? nil : runChangesActions,
             onTapMessage: onTapMessage.map { handler in { handler(message.id) } },
@@ -213,6 +287,20 @@ struct AidenMessageView: View, Equatable {
     /// A tap has shown this message's footer (`AidenMessageFooterReveal`).
     /// Footers stay hidden otherwise, except while the reply reads aloud.
     var footerRevealed = false
+    /// Grouped trailing corners for consecutive user message bubbles.
+    var bubbleCorners: AidenUserBubbleCorners = .single
+    /// Plays composer-to-transcript send arrival on freshly sent user messages.
+    var isSentArrival = false
+    var onSendArrivalCompleted: (() -> Void)? = nil
+    /// Freshly sent user photo IDs that play `aidenSentImageArrival`.
+    var sentImageArrivalIDs: Set<String> = []
+    var onSentImageArrivalCompleted: ((String) -> Void)? = nil
+    /// True only for the newest assistant reply while the chat is idle.
+    var isNewestIdleAssistant = false
+    var onTryAgain: (() -> Void)? = nil
+    var onSwitchModel: (() -> Void)? = nil
+    /// Opens workspace file links from chronological transcripts and activity feeds.
+    var onOpenFile: ((URL) -> Void)? = nil
     /// The files this reply's run edited; the card sits between the reply and
     /// its footer, so a revealed footer stays the row's last line.
     var runChanges: AidenRunChanges? = nil
@@ -239,6 +327,8 @@ struct AidenMessageView: View, Equatable {
     /// Present while the Mac announces `chat-browser-recordings-v1` (revision 46).
     var loadBrowserRecording: ((AidenBrowserRecordingRecap) async -> AidenBrowserRecordingLoad)? = nil
     @State private var selectTextRequest: AidenSelectTextRequest?
+    @State private var isReplyCopied = false
+    @State private var replyCopyResetTask: Task<Void, Never>?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         // The loader closure captures the stable view-model; identity churn on
@@ -249,9 +339,15 @@ struct AidenMessageView: View, Equatable {
             lhs.readAloudActive == rhs.readAloudActive &&
             lhs.showsFooter == rhs.showsFooter &&
             lhs.footerRevealed == rhs.footerRevealed &&
+            lhs.bubbleCorners == rhs.bubbleCorners &&
+            lhs.isSentArrival == rhs.isSentArrival &&
+            lhs.sentImageArrivalIDs == rhs.sentImageArrivalIDs &&
+            lhs.isNewestIdleAssistant == rhs.isNewestIdleAssistant &&
+            (lhs.onTryAgain == nil) == (rhs.onTryAgain == nil) &&
+            (lhs.onSwitchModel == nil) == (rhs.onSwitchModel == nil) &&
+            (lhs.onOpenFile == nil) == (rhs.onOpenFile == nil) &&
             lhs.runChanges == rhs.runChanges &&
             (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
-            (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil) &&
             (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil) &&
             (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
             lhs.forkActions == rhs.forkActions &&
@@ -294,12 +390,19 @@ struct AidenMessageView: View, Equatable {
             if let runChanges, let runChangesActions {
                 AidenRunChangesCard(
                     files: runChanges.files,
-                    onReview: runChangesActions.onReview,
-                    onCommit: runChangesActions.onCommit
+                    onReview: runChangesActions.onReview
                 )
                 .accessibilityIdentifier("aiden.run.changes")
                 .padding(.top, 6)
                 .transition(.opacity)
+            }
+            if message.role == .assistant,
+               showsFooter,
+               let copyText = AidenMessageActionContent.copyText(for: message, presentationStyle: presentationStyle) {
+                AidenReplyCopyGlyph(copied: isReplyCopied) {
+                    copyReply(copyText)
+                }
+                .padding(.leading, -10)
             }
             if showsFooter, footerRevealed || readAloudActive {
                 AidenMessageFooter(
@@ -313,25 +416,46 @@ struct AidenMessageView: View, Equatable {
                 .transition(.opacity)
             }
         }
+        .onDisappear {
+            replyCopyResetTask?.cancel()
+            replyCopyResetTask = nil
+            isReplyCopied = false
+        }
         .sheet(item: $selectTextRequest) { request in
             AidenSelectTextSheet(text: request.text, onAskAbout: onAskAbout)
         }
     }
 
+    private func copyReply(_ text: String) {
+        UIPasteboard.general.string = text
+        replyCopyResetTask?.cancel()
+        isReplyCopied = true
+        replyCopyResetTask = Task { @MainActor in
+            try? await Task.sleep(for: AidenCodeCopyController.confirmationDuration)
+            guard !Task.isCancelled else { return }
+            isReplyCopied = false
+            replyCopyResetTask = nil
+        }
+    }
+
     private var messageBody: some View {
-        HStack(alignment: .bottom, spacing: 0) {
+        Group {
             if message.role == .user {
-                Spacer(minLength: presentationStyle == .botMessages ? 72 : 48)
-                messageContent
+                AidenUserBubbleWidthLayout(fraction: presentationStyle == .botMessages ? 0.78 : 0.82) {
+                    messageContent
+                }
+                .aidenUserSendArrival(active: isSentArrival, onComplete: onSendArrivalCompleted)
             } else {
-                messageContent
-                    .frame(
-                        maxWidth: presentationStyle == .botMessages ? 620 : .infinity,
-                        alignment: .leading
-                    )
-                    .layoutPriority(1)
-                if presentationStyle == .botMessages {
-                    Spacer(minLength: 72)
+                HStack(alignment: .bottom, spacing: 0) {
+                    messageContent
+                        .frame(
+                            maxWidth: presentationStyle == .botMessages ? 620 : .infinity,
+                            alignment: .leading
+                        )
+                        .layoutPriority(1)
+                    if presentationStyle == .botMessages {
+                        Spacer(minLength: 72)
+                    }
                 }
             }
         }
@@ -356,6 +480,20 @@ struct AidenMessageView: View, Equatable {
                         onAskAbout(selectableText)
                     } label: {
                         Label("Ask About This", systemImage: "text.bubble")
+                    }
+                }
+            }
+            let webLinks = AidenMessageWebLinks.extract(from: visibleText)
+            if webLinks.count == 1, let onlyURL = webLinks.first {
+                Divider()
+                AidenLinkContextMenuItems(url: onlyURL)
+            } else if webLinks.count > 1 {
+                Divider()
+                ForEach(webLinks, id: \.absoluteString) { url in
+                    Menu {
+                        AidenLinkContextMenuItems(url: url)
+                    } label: {
+                        Label(url.host ?? url.absoluteString, systemImage: "link")
                     }
                 }
             }
@@ -451,9 +589,12 @@ struct AidenMessageView: View, Equatable {
                             edge: AidenMessageMediaEdge.forRole(message.role),
                             loadData: loadAttachmentImage,
                             revealAttachmentID: imageArrivalRevealAttachmentID,
-                            onArrivalRevealed: onImageArrivalRevealed
+                            onArrivalRevealed: onImageArrivalRevealed,
+                            sentArrivalIDs: sentImageArrivalIDs,
+                            onSentArrivalCompleted: onSentImageArrivalCompleted
                         ))
                     },
+                    onOpenFile: onOpenFile,
                     groupScope: message.timeline?.generationId ?? message.id,
                     foldsRun: true,
                     workedSeconds: AidenTurnElapsed.completedSeconds(for: message)
@@ -470,7 +611,8 @@ struct AidenMessageView: View, Equatable {
                         active: false,
                         progressText: botReply?.progressText,
                         showsRunningRowsWhenCollapsed: presentationStyle != .botMessages,
-                        steps: activitySteps
+                        steps: activitySteps,
+                        onOpenFile: onOpenFile
                     )
                 }
                 ForEach(AidenAgentActivityPresentation.questionnaireSteps(timeline)) { step in
@@ -512,7 +654,9 @@ struct AidenMessageView: View, Equatable {
                         edge: AidenMessageMediaEdge.forRole(message.role),
                         loadData: loadAttachmentImage,
                         revealAttachmentID: imageArrivalRevealAttachmentID,
-                        onArrivalRevealed: onImageArrivalRevealed
+                        onArrivalRevealed: onImageArrivalRevealed,
+                        sentArrivalIDs: sentImageArrivalIDs,
+                        onSentArrivalCompleted: onSentImageArrivalCompleted
                     )
                 }
                 let fallbackAttachments = attachments.filter { attachment in
@@ -580,7 +724,18 @@ struct AidenMessageView: View, Equatable {
                 }
             }
             if message.role == .assistant, let outcome = message.outcome {
-                AidenMessageOutcomeView(outcome: outcome)
+                let recoveryAction = AidenMessageOutcomeRecovery.action(
+                    for: outcome,
+                    isNewestIdleAssistant: isNewestIdleAssistant,
+                    canRetry: onTryAgain != nil,
+                    canSwitchModel: onSwitchModel != nil
+                )
+                AidenMessageOutcomeView(
+                    outcome: outcome,
+                    recoveryAction: recoveryAction,
+                    onTryAgain: onTryAgain,
+                    onSwitchModel: onSwitchModel
+                )
             }
         }
     }
@@ -605,94 +760,276 @@ struct AidenMessageView: View, Equatable {
             content: .text
         )
         let usesBotBubble = presentationStyle == .botMessages
-        return AidenMessageTextView(role: message.role, content: visibleText)
-            .foregroundStyle(
-                usesBotBubble && message.role == .user
-                    ? palette.onFillAccent
-                    : palette.foreground
-            )
-            .padding(usesWorkspaceBubble || usesBotBubble ? 12 : 0)
-            .background {
-                if usesBotBubble {
+        return Group {
+            if message.role == .user {
+                AidenUserBubbleFoldView(accessibilityText: visibleText) {
+                    AidenMessageTextView(role: .user, content: visibleText)
+                        .lineSpacing(AidenUserBubbleFold.lineSpacing)
+                }
+            } else {
+                AidenMessageTextView(role: message.role, content: visibleText)
+            }
+        }
+        .foregroundStyle(
+            usesBotBubble && message.role == .user
+                ? palette.onFillAccent
+                : palette.foreground
+        )
+        .padding(.vertical, usesBotBubble ? 12 : (usesWorkspaceBubble ? 11 : 0))
+        .padding(.horizontal, usesBotBubble ? 12 : (usesWorkspaceBubble ? AidenSpacing.l : 0))
+        .background {
+            if usesBotBubble {
+                if message.role == .user {
+                    bubbleCorners.shape()
+                        .fill(palette.fillAccent)
+                } else {
                     AidenBotMessageBubbleShape()
-                    .fill(
-                        message.role == .user
-                            ? palette.fillAccent
-                            : Color(uiColor: .secondarySystemFill)
-                    )
-                } else if usesWorkspaceBubble {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(palette.raised)
                 }
+            } else if usesWorkspaceBubble {
+                bubbleCorners.shape()
+                    .fill(palette.softFill)
             }
+        }
     }
 }
 
 struct AidenMessageOutcomePresentation: Equatable {
     let title: String
     let detail: String?
-    let symbol: String
     let isFailure: Bool
+
+    private static let retryableCategories: Set<String> = [
+        "network",
+        "timeout",
+        "service_unavailable",
+        "rate_limit",
+        "interrupted",
+    ]
 
     static func make(_ outcome: AidenMessageOutcome) -> Self {
         guard outcome.status == .failed else {
-            return Self(title: "Response cancelled", detail: nil, symbol: "stop.circle", isFailure: false)
+            return Self(title: "Response cancelled", detail: nil, isFailure: false)
         }
-        let detail: String
+        let reason: String
         switch outcome.category {
         case "network":
-            detail = "Aiden could not reach the model provider."
+            reason = "Aiden could not reach the model provider."
         case "timeout":
-            detail = "The model provider took too long to respond."
+            reason = "The model provider took too long to respond."
         case "service_unavailable":
-            detail = "The model provider is temporarily unavailable."
+            reason = "The model provider is temporarily unavailable."
         case "rate_limit":
-            detail = "The model provider is receiving too many requests. Try again shortly."
+            reason = "The model provider is receiving too many requests. Try again shortly."
         case "authentication":
-            detail = "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer."
+            reason = "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer."
         case "quota":
-            detail = "The model provider account has no available quota."
+            reason = "The model provider account has no available quota."
         case "invalid_request":
-            detail = "The model provider could not accept this request. For a Bot, change its model in Edit Bot; for a Workspace chat, use the composer."
+            reason = "The model provider could not accept this request. For a Bot, change its model in Edit Bot; for a Workspace chat, use the composer."
         case "context_window":
-            detail = "This conversation is too large for the selected model."
+            reason = "This conversation is too large for the selected model."
         case "output_limit":
-            detail = "The model reached its response limit before it could finish."
+            reason = "The model reached its response limit before it could finish."
         case "interrupted":
-            detail = "The response was interrupted before it could finish."
+            reason = "The response was interrupted before it could finish."
         case "context_management":
-            detail = "Aiden could not prepare this conversation for the selected model."
+            reason = "Aiden could not prepare this conversation for the selected model."
         default:
-            detail = "The model provider could not complete this response."
+            reason = "The model provider could not complete this response."
         }
-        return Self(title: "Generation failed", detail: detail, symbol: "exclamationmark.triangle", isFailure: true)
+        let detail: String = if let category = outcome.category, retryableCategories.contains(category) {
+            "\(reason) Send a message to carry on from here."
+        } else {
+            reason
+        }
+        return Self(title: "The reply stopped", detail: detail, isFailure: true)
+    }
+}
+
+/// One-tap recovery action offered inline on the newest idle assistant message
+/// when a run failed or was interrupted.
+enum AidenMessageOutcomeRecoveryAction: Equatable, Sendable {
+    case tryAgain
+    case switchModel
+
+    var buttonTitle: String {
+        switch self {
+        case .tryAgain: String(localized: "Try again")
+        case .switchModel: String(localized: "Switch model")
+        }
+    }
+
+    var accessibilityIdentifier: String {
+        switch self {
+        case .tryAgain: "aiden.outcome.tryAgain"
+        case .switchModel: "aiden.outcome.switchModel"
+        }
+    }
+}
+
+enum AidenMessageOutcomeRecovery {
+    static let retryableCategories: Set<String> = [
+        "network",
+        "timeout",
+        "service_unavailable",
+        "rate_limit",
+        "interrupted",
+        "output_limit",
+    ]
+
+    static let switchModelCategories: Set<String> = [
+        "quota",
+        "authentication",
+        "invalid_request",
+        "context_window",
+        "context_management",
+    ]
+
+    static func action(
+        for outcome: AidenMessageOutcome,
+        isNewestIdleAssistant: Bool,
+        canRetry: Bool,
+        canSwitchModel: Bool
+    ) -> AidenMessageOutcomeRecoveryAction? {
+        guard isNewestIdleAssistant, outcome.status == .failed else { return nil }
+        if let category = outcome.category {
+            if switchModelCategories.contains(category) {
+                return canSwitchModel ? .switchModel : nil
+            }
+            if retryableCategories.contains(category) {
+                return canRetry ? .tryAgain : nil
+            }
+        }
+        return canRetry ? .tryAgain : nil
+    }
+
+    static func detailsText(for outcome: AidenMessageOutcome) -> String {
+        let presentation = AidenMessageOutcomePresentation.make(outcome)
+        var lines = [presentation.title]
+        if let detail = presentation.detail, !detail.isEmpty {
+            lines.append(detail)
+        }
+        if let category = outcome.category, !category.isEmpty {
+            lines.append("Category: \(category)")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Zero-network extraction of allowed web links in message text for `.contextMenu`
+/// (`Open in Safari`, `Copy Link`, `Share…`).
+enum AidenMessageWebLinks {
+    static let maxLinks = 3
+    nonisolated(unsafe) private static let linkDetector: NSDataDetector? = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue
+    )
+
+    static func extract(from text: String) -> [URL] {
+        guard text.contains("http://") || text.contains("https://") else { return [] }
+        guard let detector = linkDetector else { return [] }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var results: [URL] = []
+        var seen = Set<String>()
+        detector.enumerateMatches(in: text, options: [], range: range) { match, _, stop in
+            guard let url = match?.url,
+                  AidenLinkPolicy.isWebLink(url),
+                  !AidenLinkPolicy.isUnsafeScheme(url),
+                  seen.insert(url.absoluteString).inserted else { return }
+            results.append(url)
+            if results.count >= maxLinks {
+                stop.pointee = true
+            }
+        }
+        return results
     }
 }
 
 private struct AidenMessageOutcomeView: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     let outcome: AidenMessageOutcome
+    var recoveryAction: AidenMessageOutcomeRecoveryAction? = nil
+    var onTryAgain: (() -> Void)? = nil
+    var onSwitchModel: (() -> Void)? = nil
+
+    private var detailsText: String {
+        AidenMessageOutcomeRecovery.detailsText(for: outcome)
+    }
+
+    private func copyDetails() {
+        UIPasteboard.general.string = detailsText
+        haptics?.play(.selection)
+        AccessibilityNotification.Announcement("Copied details").post()
+    }
+
+    private func performRecovery(_ action: AidenMessageOutcomeRecoveryAction) {
+        haptics?.play(.selection)
+        switch action {
+        case .tryAgain: onTryAgain?()
+        case .switchModel: onSwitchModel?()
+        }
+    }
 
     var body: some View {
         let presentation = AidenMessageOutcomePresentation.make(outcome)
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: presentation.symbol)
-                .foregroundStyle(presentation.isFailure ? Color.red : palette.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(presentation.title).fontWeight(.semibold)
-                if let detail = presentation.detail {
-                    Text(detail).foregroundStyle(palette.secondary)
-                }
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            messageSummary(presentation)
+            if let recoveryAction {
+                recoveryButton(recoveryAction)
             }
         }
-        .font(.caption)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(
-            presentation.isFailure ? Color.red.opacity(0.08) : palette.raised,
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
+        .transition(.opacity)
+        .aidenAnimation(.fade, value: outcome)
+        .contextMenu {
+            Button {
+                copyDetails()
+            } label: {
+                Label("Copy details", systemImage: "doc.on.doc")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityActions {
+            Button("Copy details") { copyDetails() }
+            if let recoveryAction {
+                Button(recoveryAction.buttonTitle) { performRecovery(recoveryAction) }
+            }
+        }
+    }
+
+    private func messageSummary(_ presentation: AidenMessageOutcomePresentation) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Text(presentation.title)
+                .aidenType(presentation.isFailure ? .rowTitle : .control)
+                .fontWeight(presentation.isFailure ? .semibold : .regular)
+                .foregroundStyle(presentation.isFailure ? palette.dangerText : palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail = presentation.detail {
+                Text(detail)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
         .accessibilityElement(children: .combine)
+        .accessibilityActions {
+            Button("Copy details") { copyDetails() }
+        }
+    }
+
+    private func recoveryButton(_ action: AidenMessageOutcomeRecoveryAction) -> some View {
+        Button {
+            performRecovery(action)
+        } label: {
+            Text(action.buttonTitle)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: dynamicTypeSize.isAccessibilitySize))
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+        .contentShape(.rect)
+        .accessibilityIdentifier(action.accessibilityIdentifier)
     }
 }
 

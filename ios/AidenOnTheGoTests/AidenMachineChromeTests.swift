@@ -270,21 +270,6 @@ final class AidenMachineChromeTests: XCTestCase {
         XCTAssertFalse(fits.trailing, "Chips that fit aren't faded")
     }
 
-    func testACardRoundsItsOuterRowsOnly() {
-        let positions = AidenListCardPosition.positions(["a", "b", "c"])
-        XCTAssertEqual(positions["a"], .first)
-        XCTAssertEqual(positions["b"], .middle)
-        XCTAssertEqual(positions["c"], .last)
-        XCTAssertTrue(positions["a"]!.roundsTop)
-        XCTAssertFalse(positions["a"]!.roundsBottom)
-        XCTAssertFalse(positions["b"]!.roundsTop || positions["b"]!.roundsBottom)
-        XCTAssertTrue(positions["c"]!.roundsBottom)
-
-        let alone = AidenListCardPosition.positions(["only"])["only"]
-        XCTAssertEqual(alone, .only)
-        XCTAssertTrue(alone!.roundsTop && alone!.roundsBottom)
-    }
-
     func testAStripWithOneMachineDrawsNothing() throws {
         let window = try show(AidenMachineStrip(labels: [label("Studio Mac")], filter: .constant(.all)))
         defer { close(window) }
@@ -582,17 +567,18 @@ final class AidenMachineChromeTests: XCTestCase {
             )
             .frame(width: 320)
             .background(palette.canvas)
+            .environment(\.aidenPalette, palette)
             return Set(try pixels(of: view).map(\.packed))
         }
         let foreground = Self.pixel(hex: palette.foregroundHex).packed
-        let chipFill = Self.pixel(hex: AidenMachineFinish.hex(AidenMachineFinish.purple.tones.body)).packed
+        let secondary = Self.pixel(hex: palette.secondaryHex).packed
 
         let online = try colours(isDimmed: false)
         let offline = try colours(isDimmed: true)
 
         XCTAssertTrue(online.contains(foreground), "An online title draws in the foreground colour")
         XCTAssertFalse(offline.contains(foreground), "An offline row has dropped the foreground colour")
-        XCTAssertTrue(offline.contains(chipFill), "Dimming leaves the chip at full strength, or its contrast goes")
+        XCTAssertTrue(offline.contains(secondary), "An offline row draws in readable secondary ink")
     }
 
     // MARK: Status item

@@ -2,38 +2,25 @@ import Foundation
 
 /// Which half of the Workspaces list is showing: the ones in use, or the ones
 /// archived on this device.
-enum AidenWorkspacesListScope: String, CaseIterable, Identifiable, Sendable {
+enum AidenWorkspacesListScope: Sendable {
     case active
     case archived
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .active: String(localized: "Active")
-        case .archived: String(localized: "Archived")
-        }
-    }
 }
 
 /// The line under a workspace's name: its branch and how many files it has
 /// changed, so the list answers "where was I" without opening anything.
 enum AidenWorkspaceRowDetail {
-    /// "main · 3 changes", "feature/checkout" when nothing is changed, or the
-    /// fallback (the workspace's permission) when it isn't a repository.
-    static func text(branch: String?, uncommitted: Int?, fallback: String) -> String {
+    /// "main · 3 changes", "feature/checkout" when nothing is changed, or nil
+    /// when it isn't a repository.
+    static func text(branch: String?, uncommitted: Int?) -> String? {
         let trimmed = branch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !trimmed.isEmpty else { return fallback }
+        guard !trimmed.isEmpty else { return nil }
         guard let uncommitted, uncommitted > 0 else { return trimmed }
         return "\(trimmed) · \(changes(uncommitted))"
     }
 
-    static func text(for workspace: AidenWorkspace) -> String {
-        text(
-            branch: workspace.branchName ?? workspace.git?.branch,
-            uncommitted: workspace.git?.uncommitted,
-            fallback: workspace.permission.title
-        )
+    static func text(for workspace: AidenWorkspace) -> String? {
+        text(branch: workspace.branchName ?? workspace.git?.branch, uncommitted: workspace.git?.uncommitted)
     }
 
     static func changes(_ count: Int) -> String {

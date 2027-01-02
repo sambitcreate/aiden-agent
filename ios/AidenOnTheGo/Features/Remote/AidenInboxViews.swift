@@ -47,22 +47,7 @@ struct AidenWorkingIndicator: View {
     }
 }
 
-/// The small Beta tag beside the Inbox choice and heading.
-struct AidenBetaBadge: View {
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        Text("Beta")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(palette.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(palette.secondary.opacity(0.12), in: Capsule())
-            .accessibilityLabel("Beta")
-    }
-}
-
-/// What a compact Inbox row says on its trailing edge, as the desktop does.
+/// What a compact Inbox row says on its trailing edge.
 struct AidenInboxRowStatus: Equatable {
     enum Tone: Equatable { case warning, danger, working, plain }
 
@@ -78,8 +63,8 @@ struct AidenInboxRowStatus: Equatable {
             let since = chat.inbox.attentionSince ?? chat.inbox.lastAssistantAt ?? chat.updatedAt
             let wait = AidenInboxDuration.text(since: since, now: now)
             switch row.placement.tier {
-            case AidenInbox.Tier.approval: return Self(label: "Approval", tone: .warning, wait: wait)
-            case AidenInbox.Tier.input: return Self(label: "Question", tone: .warning, wait: wait)
+            case AidenInbox.Tier.approval: return Self(label: "Needs approval", tone: .warning, wait: wait)
+            case AidenInbox.Tier.input: return Self(label: "Has a question", tone: .warning, wait: wait)
             default: return Self(label: "Failed", tone: .danger, wait: wait)
             }
         case .working:
@@ -123,14 +108,14 @@ struct AidenInboxRowMachineLine: View {
                 AidenMachineChip(label: machine, namesItselfWithoutColor: true)
                 if differentiateWithoutColor, detail != nil {
                     Text(verbatim: "·")
-                        .font(.subheadline)
+                        .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
                         .accessibilityHidden(true)
                 }
             }
             if let detail {
                 Text(detail)
-                    .font(.subheadline)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
                     .lineLimit(isStacked ? 2 : 1)
             }
@@ -138,13 +123,15 @@ struct AidenInboxRowMachineLine: View {
     }
 }
 
-/// A list row's anatomy, shared by every list in the app: a fixed mark column
-/// centred on the title's line, so every title starts on one edge; the title;
-/// one quieter summary line; and the trailing marks on the summary's baseline.
-/// Whitespace, not hairlines, separates rows. Every measure scales with the text.
-/// An avatar takes a wider column and centres on the whole row.
+/// The anatomy of a list row that has more to show than `AidenTextRow` takes:
+/// the title, one quieter summary line, and the trailing marks on the summary's
+/// baseline. Whitespace, not hairlines, separates rows. Every measure scales
+/// with the text. A mark, where a list needs one, keeps its own column so the
+/// titles share an edge; an avatar's column is wider and centres on the row.
 struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View>: View {
     enum MarkStyle: Equatable {
+        /// No column: the title starts at the page margin.
+        case none
         /// A small status mark or symbol, centred on the title's line.
         case glyph
         /// An avatar this wide, centred on the row.
@@ -162,8 +149,8 @@ struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View
     @ScaledMetric(relativeTo: .body) private var scaledMarkColumn: CGFloat = 28
     /// The body style's line height, so the mark centres on the first line.
     @ScaledMetric(relativeTo: .body) private var titleLine: CGFloat = 22
-    @ScaledMetric(relativeTo: .body) private var scaledVerticalPadding: CGFloat = 15
-    @ScaledMetric(relativeTo: .subheadline) private var scaledLineGap: CGFloat = 4
+    @ScaledMetric(relativeTo: .body) private var scaledVerticalPadding: CGFloat = 11
+    @ScaledMetric(relativeTo: .subheadline) private var scaledLineGap: CGFloat = 2
 
     // The whitespace grows with the text up to a point. Past the largest
     // standard size it would keep growing at the text's rate, and at the
@@ -175,6 +162,8 @@ struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View
     var body: some View {
         HStack(alignment: markStyle == .glyph ? .top : .center, spacing: 0) {
             switch markStyle {
+            case .none:
+                EmptyView()
             case .glyph:
                 mark()
                     .frame(width: markColumn, height: titleLine)
@@ -184,7 +173,7 @@ struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View
                 mark()
                     .frame(width: size, height: size)
                     .clipped()
-                    .padding(.leading, AidenSpacing.s)
+                    .padding(.leading, AidenSpacing.xs)
                     .padding(.trailing, AidenSpacing.m)
             }
             VStack(alignment: .leading, spacing: lineGap) {
@@ -211,42 +200,25 @@ struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.leading, AidenSpacing.xs)
-        .padding(.trailing, AidenSpacing.l)
+        // With the list row's own inset these put the words, a glyph or an
+        // avatar on the page margin.
+        .padding(.leading, markStyle == .none ? AidenSpacing.s : AidenSpacing.xs)
+        .padding(.trailing, AidenSpacing.s)
         .padding(.vertical, verticalPadding)
-        .frame(minHeight: 44)
+        .frame(minHeight: hasSummary ? AidenSettingsTokens.twoLineRowMinHeight : AidenSettingsTokens.rowMinHeight)
         .contentShape(Rectangle())
     }
 }
 
-/// The mark in a row's leading column: a spinner while it runs, a filled dot
-/// when unread, else an open circle. Decoration only: the row's spoken name
-/// already says working and unread.
+/// The one mark a row draws for its state: live work, moving. Unread, waiting
+/// and failed are said by the title's weight or a word. Decoration only: the
+/// row's spoken name already says it's working.
 struct AidenListRowMark: View {
-    enum Mark: Equatable { case working, unread, idle }
-    let mark: Mark
-    var isDimmed = false
-
-    @Environment(\.aidenPalette) private var palette
-    @ScaledMetric(relativeTo: .body) private var dot: CGFloat = 9
     @ScaledMetric(relativeTo: .body) private var spinner: CGFloat = 13
 
     var body: some View {
-        Group {
-            switch mark {
-            case .working:
-                AidenWorkingIndicator(size: spinner)
-            case .unread:
-                Circle()
-                    .fill(isDimmed ? palette.secondary : palette.accent)
-                    .frame(width: dot, height: dot)
-            case .idle:
-                Circle()
-                    .strokeBorder(palette.secondary.opacity(0.55), lineWidth: 1.5)
-                    .frame(width: dot, height: dot)
-            }
-        }
-        .accessibilityHidden(true)
+        AidenWorkingIndicator(size: spinner)
+            .accessibilityHidden(true)
     }
 }
 
@@ -265,7 +237,7 @@ struct AidenListRowGlyph: View {
     }
 }
 
-/// One Inbox row: title, workspace, status and wait.
+/// One Inbox row: title, status word, workspace, computer and wait, on the canvas.
 struct AidenInboxRowView: View {
     let row: AidenInboxProjection.Row
     let section: AidenInboxSection
@@ -275,15 +247,8 @@ struct AidenInboxRowView: View {
     /// Says which machine the row is on. Nil when only one is listed.
     var machine: AidenMachineLabel?
     /// The row's machine is offline. The words drop to the palette's secondary
-    /// colour rather than fading, so they stay readable, and the chip stays as it
-    /// is, because fading it would cost its contrast.
+    /// colour rather than fading, so they stay readable.
     var isDimmed = false
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    /// At the largest text sizes the status goes under the words, so it never
-    /// squeezes the title.
-    private var isStacked: Bool { dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -293,80 +258,41 @@ struct AidenInboxRowView: View {
 
     private var unread: Bool { row.summary.unread }
     private var offlineText: String? { isDimmed ? String(localized: "Offline") : nil }
+    private var isFork: Bool { row.summary.forkedFrom != nil }
 
-    /// The line under the title. The chip lives here so it can never take width
-    /// from the title.
+    private var marks: [AidenTextRowMark] {
+        (isFork ? [.fork] : []) + (isPinned ? [.pinned] : [])
+    }
+
+    /// The quieter words after any status word: workspace, computer (only when
+    /// more than one is listed), and Offline.
     private var detail: String? {
-        let parts = [workspaceName, offlineText].compactMap { $0 }
+        let parts = [workspaceName, machine?.name, offlineText].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    private func rowStatus(for status: AidenInboxRowStatus) -> AidenRowStatus? {
+        guard let label = status.label else { return nil }
+        let tone: AidenStatusTone = switch status.tone {
+        case .warning: .warning
+        case .danger: .danger
+        case .working: .working
+        case .plain: .neutral
+        }
+        return AidenRowStatus(label, tone: tone)
+    }
+
     private func content(status: AidenInboxRowStatus) -> some View {
-        AidenListRowLayout(isStacked: isStacked, hasSummary: machine != nil || detail != nil) {
-            AidenListRowMark(
-                mark: status.tone == .working ? .working : unread ? .unread : .idle,
-                isDimmed: isDimmed
-            )
-        } title: {
-            title
-        } summary: {
-            AidenInboxRowMachineLine(machine: machine, detail: detail, isStacked: isStacked)
-        } trailing: {
-            statusLine(status)
-        }
-        .accessibilityElement(children: .ignore)
+        AidenTextRow(
+            title: row.summary.title,
+            status: rowStatus(for: status),
+            detail: detail,
+            time: status.wait,
+            marks: marks,
+            isUnread: unread,
+            isDimmed: isDimmed
+        )
         .accessibilityLabel(accessibilityName(status))
-    }
-
-    private var isFork: Bool { row.summary.forkedFrom != nil }
-
-    private var title: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            if isFork {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-            }
-            // Never bold: an unread title only steps up to medium, and the mark
-            // beside it carries the rest.
-            Text(row.summary.title)
-                .font(.body.weight(unread ? .medium : .regular))
-                .foregroundStyle(isDimmed ? palette.secondary : palette.foreground)
-                .lineLimit(isStacked ? 3 : 1)
-        }
-    }
-
-    @ViewBuilder
-    private func statusLine(_ status: AidenInboxRowStatus) -> some View {
-        if isPinned {
-            Image(systemName: "pin.fill")
-                .font(.caption2)
-                .foregroundStyle(palette.secondary)
-        }
-        if let label = status.label {
-            statusLabel(label, tone: status.tone)
-        }
-        if let wait = status.wait {
-            Text(wait)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(palette.secondary)
-                .lineLimit(1)
-                .fixedSize()
-        }
-    }
-
-    @ViewBuilder
-    private func statusLabel(_ label: String, tone: AidenInboxRowStatus.Tone) -> some View {
-        switch tone {
-        case .warning, .danger:
-            AidenStatusChip("\(label)", tone: tone == .danger ? .danger : .warning, isDimmed: isDimmed)
-        case .working, .plain:
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(palette.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: !isStacked, vertical: false)
-        }
     }
 
     /// "Title, workspace, status, wait, Unread", as the desktop names it, with the
@@ -386,7 +312,7 @@ struct AidenInboxRowView: View {
 }
 
 /// The Inbox banner after a swipe: what happened, and Undo when it can be
-/// put back. It sits above the list and leaves on its own.
+/// put back. One calm raised pill above the list that leaves on its own.
 struct AidenInboxNoticeBanner: View {
     let notice: AidenInboxNotice
     let palette: AidenPalette
@@ -394,32 +320,82 @@ struct AidenInboxNoticeBanner: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: AidenSpacing.m) {
             Text(notice.message)
-                .font(.subheadline)
+                .aidenType(.control)
                 .foregroundStyle(palette.foreground)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let onUndo {
-                Button("Undo", action: onUndo)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                Button(action: onUndo) {
+                    Text("Undo")
+                        .aidenType(.control)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
+                        .padding(.horizontal, AidenSpacing.s)
+                        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AidenPressStyle(scale: 1))
             }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
                     .foregroundStyle(palette.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AidenPressStyle(scale: 1))
             .accessibilityLabel("Dismiss")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .padding(.leading, AidenSpacing.xl)
+        .padding(.trailing, AidenSpacing.xs)
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+        .background(palette.raised, in: Capsule())
+        .shadow(color: palette.foreground.opacity(0.10), radius: 12, y: 4)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Hosts `AidenInboxNoticeBanner` with one-shot VoiceOver announcement and
+/// VoiceOver-aware auto-dismissal, shared by Inbox and All chats.
+struct AidenInboxNoticeBannerHost: View {
+    private struct Timing: Hashable {
+        let id: UUID
+        let voiceOver: Bool
+    }
+
+    let store: AidenUnifiedInboxStore
+    var transitionEdge: Edge = .top
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @State private var announcedNoticeID: UUID?
+
+    var body: some View {
+        if let machineNotice = store.notice {
+            let notice = machineNotice.notice
+            AidenInboxNoticeBanner(
+                notice: notice,
+                palette: palette,
+                onUndo: notice.undo == nil || notice.revision == nil ? nil : {
+                    Task { await store.undo(machineNotice) }
+                },
+                onDismiss: { store.dismissNotice() }
+            )
+            .transition(reduceMotion ? .opacity : .move(edge: transitionEdge).combined(with: .opacity))
+            .task(id: Timing(id: notice.id, voiceOver: voiceOverEnabled)) {
+                if voiceOverEnabled, announcedNoticeID != notice.id {
+                    announcedNoticeID = notice.id
+                    AccessibilityNotification.Announcement(notice.message).post()
+                }
+                guard let delay = notice.remainingDelay(voiceOverRunning: voiceOverEnabled) else { return }
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                if store.notice?.notice.id == notice.id { store.dismissNotice() }
+            }
+        }
     }
 }
 
@@ -439,19 +415,52 @@ struct AidenInboxSectionHeader: View {
     }
 }
 
-/// A list section's heading, above its card: small, regular and quiet, with
-/// an optional count after it and an optional mark before it. VoiceOver reads
-/// the title and count as one heading. The colour holds 4.5:1 on the canvas in
-/// every theme (`AidenDesignTokenTests`), at any weight.
+/// A list section's heading: regular and quiet, with an optional count after
+/// it and an optional mark before it. With an `action` the heading opens
+/// something (every chat, under Recent) and says so with a chevron. VoiceOver
+/// reads the title and count as one heading. The colour holds 4.5:1 on the
+/// canvas in every theme (`AidenDesignTokenTests`), at any weight.
 struct AidenListSectionHeader<Leading: View>: View {
     let title: String
-    var count: Int? = nil
-    @ViewBuilder var leading: () -> Leading
+    let count: Int?
+    let action: (() -> Void)?
+    let leading: () -> Leading
 
     @Environment(\.aidenPalette) private var palette
 
+    init(
+        title: String,
+        count: Int? = nil,
+        action: (() -> Void)? = nil,
+        @ViewBuilder leading: @escaping () -> Leading
+    ) {
+        self.title = title
+        self.count = count
+        self.action = action
+        self.leading = leading
+    }
+
     var body: some View {
-        HStack(spacing: 6) {
+        Group {
+            if let action {
+                Button(action: action) { heading }
+                    .buttonStyle(AidenPressStyle(scale: 1))
+            } else {
+                heading.accessibilityElement(children: .ignore)
+            }
+        }
+        // A plain list pins its headings while it scrolls. The canvas behind
+        // the words keeps the rows passing under them out of the way.
+        .background(palette.canvas)
+        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
+        .accessibilityAddTraits(.isHeader)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(palette.canvas)
+    }
+
+    private var heading: some View {
+        HStack(spacing: AidenSpacing.xs) {
             leading()
             // One run of text, so the title and its count wrap and scale together.
             Group {
@@ -461,55 +470,55 @@ struct AidenListSectionHeader<Leading: View>: View {
                     Text(title)
                 }
             }
-            .font(.footnote)
-            .foregroundStyle(palette.secondary)
+            .aidenType(.control)
+            .multilineTextAlignment(.leading)
+            if action != nil { AidenDisclosureMark() }
         }
+        .foregroundStyle(palette.secondary)
         .padding(.horizontal, AidenSpacing.xl)
-        .padding(.bottom, AidenSpacing.s)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // A plain list pins its headings while it scrolls. The canvas behind
-        // the words keeps the rows passing under them out of the way.
-        .background(palette.canvas)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
-        .accessibilityAddTraits(.isHeader)
-        .listRowInsets(EdgeInsets())
-        .listRowSeparator(.hidden)
-        .listRowBackground(palette.canvas)
+        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
 extension AidenListSectionHeader where Leading == EmptyView {
-    init(title: String, count: Int? = nil) {
-        self.init(title: title, count: count) { EmptyView() }
+    init(title: String, count: Int? = nil, action: (() -> Void)? = nil) {
+        self.init(title: title, count: count, action: action) { EmptyView() }
     }
 }
 
 extension View {
-    /// Puts a list row in its section's card: inset like the Catch Up card,
-    /// no separator, the card's fill (with the selected tint), and a context
-    /// menu preview clipped to the card's corners.
-    /// `hasDisclosure` is for a navigation link: the system draws its chevron
-    /// at the row's trailing inset, so the inset grows by the padding the other
-    /// rows keep inside the card.
-    func aidenListCardRow(_ position: AidenListCardPosition?, isSelected: Bool = false, hasDisclosure: Bool = false) -> some View {
-        modifier(AidenListCardRow(position: position, isSelected: isSelected, hasDisclosure: hasDisclosure))
+    /// A row of a plain list, straight on the canvas: no card and no separator.
+    /// `isSelected` is for a list beside the page its row opened (iPad), where
+    /// the row takes a soft rounded fill. `hasDisclosure` is for a navigation
+    /// link, whose chevron the system draws at the row's trailing inset.
+    /// `AidenTextRow` and `AidenListRowLayout` put their words on the page
+    /// margin inside it.
+    func aidenListRow(isSelected: Bool = false, hasDisclosure: Bool = false) -> some View {
+        modifier(AidenListRowModifier(isSelected: isSelected, hasDisclosure: hasDisclosure))
     }
 }
 
-private struct AidenListCardRow: ViewModifier {
-    let position: AidenListCardPosition?
+private struct AidenListRowModifier: ViewModifier {
     let isSelected: Bool
     let hasDisclosure: Bool
     @Environment(\.aidenPalette) private var palette
 
     func body(content: Content) -> some View {
         let inset = AidenListRowBackground.cardInset
+        let shape = RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
         content
-            .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: hasDisclosure ? inset + AidenSpacing.l : inset))
+            // The context menu lifts the content without the list row's
+            // background, so the content brings an opaque one of its own.
+            .background {
+                shape
+                    .fill(palette.canvas)
+                    .overlay { AidenListRowBackground.selection(isSelected, palette: palette) }
+            }
+            .contentShape(.contextMenuPreview, shape)
+            .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: hasDisclosure ? inset + AidenSpacing.s : inset))
             .listRowSeparator(.hidden)
-            .listRowBackground(AidenListRowBackground(isSelected: isSelected, palette: palette, card: position))
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+            .listRowBackground(AidenListRowBackground(isSelected: isSelected, palette: palette))
     }
 }
 
@@ -534,6 +543,140 @@ struct AidenInboxRowActions {
     }
 }
 
+/// The shared context menu for a chat row across Inbox and All chats.
+/// Mirrors the row's swipe actions (`AidenInboxRowOffer`), keeps the "Done"
+/// label matching the swipe, and disables Delete while its computer is offline.
+struct AidenChatRowMenu: View {
+    let offer: AidenInboxRowOffer
+    let isOnline: Bool
+    var now: Date = .now
+    let onMarkRead: () -> Void
+    let onDone: (Bool) -> Void
+    let onSnooze: (AidenSnoozeOption?) -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        if offer.markRead {
+            Button("Mark read", systemImage: "envelope.open", action: onMarkRead)
+        }
+        if offer.undone {
+            Button("Mark not done", systemImage: "checkmark.circle") { onDone(false) }
+        } else if offer.done {
+            Button("Done", systemImage: "checkmark.circle") { onDone(true) }
+        }
+        if offer.snooze {
+            Menu("Snooze", systemImage: "clock") {
+                ForEach(AidenSnoozeOption.options(now: now)) { option in
+                    Button(option.label) { onSnooze(option) }
+                }
+            }
+        } else if offer.wake {
+            Button("Unsnooze", systemImage: "clock") { onSnooze(nil) }
+        }
+        if offer.markRead || offer.done || offer.undone || offer.snooze || offer.wake {
+            Divider()
+        }
+        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
+            .disabled(!isOnline)
+    }
+}
+
+/// Snapshot of a chat awaiting delete confirmation so a list refresh behind
+/// the confirm card cannot alter which chat is deleted.
+struct AidenPendingChatDelete: Equatable, Sendable {
+    let id: AidenHostObjectID
+    let title: String
+    let computerName: String
+
+    /// True while the pending chat is still present in the inbox and its computer is online.
+    func isValid(in inbox: AidenUnifiedInbox, isMachineOffline: (String) -> Bool) -> Bool {
+        let allRows = inbox.needsYou + inbox.updates + inbox.earlier + inbox.done + inbox.snoozed + inbox.running
+        guard let row = allRows.first(where: { $0.id == id }) else { return false }
+        return row.isOnline && !isMachineOffline(row.id.instanceId)
+    }
+}
+
+extension View {
+    /// Leading and trailing swipe actions plus matching VoiceOver actions for a chat row.
+    /// Pass `onDelete` so Delete shares one `.accessibilityActions` block with triage actions.
+    func aidenInboxSwipeActions(
+        _ actions: AidenInboxRowActions,
+        palette: AidenPalette,
+        onDelete: (() -> Void)? = nil
+    ) -> some View {
+        self
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                if let markRead = actions.markRead {
+                    Button(action: markRead) {
+                        Label("Mark read", systemImage: "envelope.open")
+                    }
+                    .aidenSolidFillTint()
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                if let done = actions.done {
+                    Button(action: done) {
+                        Label(actions.doneLabel, systemImage: "checkmark.circle")
+                    }
+                    .tint(palette.success)
+                }
+                if let snooze = actions.snooze {
+                    Button(action: snooze) {
+                        Label(actions.snoozeLabel, systemImage: "clock")
+                    }
+                    .tint(palette.warning)
+                }
+            }
+            .accessibilityActions {
+                if let markRead = actions.markRead { Button("Mark read", action: markRead) }
+                if let done = actions.done { Button(actions.doneLabel, action: done) }
+                if let snooze = actions.snooze { Button(actions.snoozeLabel, action: snooze) }
+                if let onDelete { Button("Delete chat", action: onDelete) }
+            }
+    }
+
+    /// Unified chat deletion confirmation card over the whole window.
+    func aidenDeleteChatConfirm(
+        pending: Binding<AidenPendingChatDelete?>,
+        onConfirm: @escaping (AidenPendingChatDelete) -> Void
+    ) -> some View {
+        modifier(AidenDeleteChatConfirmModifier(pending: pending, onConfirm: onConfirm))
+    }
+}
+
+private struct AidenDeleteChatConfirmModifier: ViewModifier {
+    @Binding var pending: AidenPendingChatDelete?
+    let onConfirm: (AidenPendingChatDelete) -> Void
+    @State private var displayed: AidenPendingChatDelete?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: pending, initial: true) { _, next in
+                if let next { displayed = next }
+            }
+            .aidenConfirmCover(
+                isPresented: pending != nil,
+                onDismiss: { pending = nil }
+            ) {
+                if let shown = pending ?? displayed {
+                    AidenConfirmCard(
+                        title: "Delete this chat?",
+                        message: "“\(shown.title)” is deleted from \(shown.computerName) for good. This can’t be undone.",
+                        confirmTitle: "Delete chat",
+                        cancelTitle: "Cancel",
+                        isDestructive: true,
+                        onCancel: { pending = nil },
+                        onConfirm: {
+                            guard let target = pending else { return }
+                            pending = nil
+                            onConfirm(target)
+                        }
+                    )
+                }
+            }
+    }
+}
+
 /// One Inbox list row: tap opens the chat, a leading swipe marks it read,
 /// and a trailing swipe offers Done and Snooze. The same actions are
 /// VoiceOver actions.
@@ -550,8 +693,8 @@ struct AidenInboxListRow: View {
     var isSelected = false
     /// The row's identity in a list that keeps its place across a fold.
     var scrollRow: AnyHashable? = nil
-    /// The row's place in its section's card, or nil for a row on the canvas.
-    var card: AidenListCardPosition? = nil
+    /// VoiceOver Delete rotor action when the row's computer is online.
+    var onDeleteAction: (() -> Void)? = nil
     let open: () -> Void
 
     var body: some View {
@@ -567,78 +710,21 @@ struct AidenInboxListRow: View {
             )
             .aidenListScrollRow(scrollRow)
         }
-        .buttonStyle(.plain)
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if let markRead = actions.markRead {
-                Button(action: markRead) {
-                    Label("Mark read", systemImage: "envelope.open")
-                }
-                .aidenSolidFillTint()
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if let done = actions.done {
-                Button(action: done) {
-                    Label(actions.doneLabel, systemImage: "checkmark.circle")
-                }
-                .tint(palette.success)
-            }
-            if let snooze = actions.snooze {
-                Button(action: snooze) {
-                    Label(actions.snoozeLabel, systemImage: "clock")
-                }
-                .tint(palette.warning)
-            }
-        }
-        .accessibilityActions {
-            if let markRead = actions.markRead { Button("Mark read", action: markRead) }
-            if let done = actions.done { Button(actions.doneLabel, action: done) }
-            if let snooze = actions.snooze { Button(actions.snoozeLabel, action: snooze) }
-        }
+        .buttonStyle(AidenTextRowButtonStyle())
+        .aidenInboxSwipeActions(actions, palette: palette, onDelete: onDeleteAction)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .aidenListCardRow(card, isSelected: isSelected)
+        .aidenListRow(isSelected: isSelected)
     }
 }
 
-/// Where a row sits in its section's card: the card rounds its first row's
-/// top corners and its last row's bottom ones. Rows inside are parted by
-/// their own padding, not separators.
-enum AidenListCardPosition: Equatable, Sendable {
-    case only, first, middle, last
-
-    /// The position of the row at `index` among `count` rows.
-    init(index: Int, count: Int) {
-        switch (index == 0, index == count - 1) {
-        case (true, true): self = .only
-        case (true, false): self = .first
-        case (false, true): self = .last
-        case (false, false): self = .middle
-        }
-    }
-
-    var roundsTop: Bool { self == .only || self == .first }
-    var roundsBottom: Bool { self == .only || self == .last }
-
-    /// Each id's position in a card that holds `ids` in order.
-    static func positions<ID: Hashable>(_ ids: [ID]) -> [ID: AidenListCardPosition] {
-        Dictionary(
-            ids.enumerated().map { ($1, AidenListCardPosition(index: $0, count: ids.count)) },
-            uniquingKeysWith: { first, _ in first }
-        )
-    }
-}
-
-/// An Inbox row's ground: the canvas, with a soft accent tint under the row
-/// the detail beside the list is showing, the fill a selected theme card uses.
-/// In a section's card, the raised fill inset like the Catch Up card above
-/// the list. No border: the fill is the selection.
+/// A list row's ground: the canvas, with a soft neutral fill under the row the
+/// page beside the list is showing. No border: the fill is the selection.
 struct AidenListRowBackground: View {
     let isSelected: Bool
     let palette: AidenPalette
-    /// The row's place in its section's card, or nil for a row on the canvas.
-    var card: AidenListCardPosition? = nil
 
-    /// The card's inset from the list's edges, the Catch Up card's.
+    /// How far the selected fill, and a card among the rows, sits from the
+    /// list's edges.
     static let cardInset = AidenSpacing.m
 
     /// The foreground, laid thin over the row's ground. Neutral, so it reads
@@ -652,25 +738,17 @@ struct AidenListRowBackground: View {
         Color.relativeLuminance(palette.canvasHex) > 0.5 ? 0.12 : 0.18
     }
 
+    static func selection(_ isSelected: Bool, palette: AidenPalette) -> some View {
+        RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
+            .fill(selectedFill(palette))
+            .opacity(isSelected ? 1 : 0)
+            .aidenAnimation(.choose, value: isSelected)
+    }
+
     var body: some View {
         palette.canvas.overlay {
-            if let card {
-                let shape = UnevenRoundedRectangle(
-                    topLeadingRadius: card.roundsTop ? AidenRadius.control : 0,
-                    bottomLeadingRadius: card.roundsBottom ? AidenRadius.control : 0,
-                    bottomTrailingRadius: card.roundsBottom ? AidenRadius.control : 0,
-                    topTrailingRadius: card.roundsTop ? AidenRadius.control : 0,
-                    style: .continuous
-                )
-                shape
-                    .fill(isSelected ? AnyShapeStyle(Self.selectedFill(palette)) : AnyShapeStyle(Color.clear))
-                    .background(palette.raised, in: shape)
-                    .padding(.horizontal, Self.cardInset)
-            } else if isSelected {
-                RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
-                    .fill(Self.selectedFill(palette))
-                    .padding(.horizontal, AidenSpacing.m)
-            }
+            Self.selection(isSelected, palette: palette)
+                .padding(.horizontal, Self.cardInset)
         }
     }
 }
@@ -733,7 +811,6 @@ struct AidenInboxFixtureView: View {
                 Text("Inbox")
                     .font(.title3.bold())
                     .foregroundStyle(palette.foreground)
-                AidenBetaBadge()
                 Spacer()
             }
             .padding(.horizontal, 24)

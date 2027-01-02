@@ -28,6 +28,7 @@ struct AidenComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @Bindable var model: AidenChatViewModel
     let session: AidenComposerSession
     let autoStartVoice: Bool
@@ -35,6 +36,7 @@ struct AidenComposerView: View {
     let canToggleAttachments: Bool
     let onToggleAttachmentPicker: () -> Void
     var onLongPressAttachmentButton: (() -> Void)? = nil
+    var onPreviewPendingAttachment: ((AidenAttachmentReference) -> Void)? = nil
     var placeholder = "Message Aiden"
 
     var body: some View {
@@ -130,7 +132,8 @@ struct AidenComposerView: View {
                 },
                 onCancelStaging: { id in
                     model.cancelStagingAttachment(id: id)
-                }
+                },
+                onPreviewPending: onPreviewPendingAttachment
             )
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
@@ -237,8 +240,6 @@ struct AidenComposerView: View {
             modeMenu: { runInputModeMenu }
         )
         .disabled(model.isStopping || model.isSubmittingRunInput || model.isReadOnlyPresentation)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: model.runInputMode)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: model.canSubmitRunInput)
     }
 
     @ViewBuilder
@@ -246,6 +247,9 @@ struct AidenComposerView: View {
         ForEach(AidenStreamInputMode.busyModes, id: \.self) { mode in
             Button {
                 session.stopVoice()
+                if model.runInputMode != mode {
+                    haptics?.play(.selection)
+                }
                 Task { await model.selectRunInputMode(mode) }
             } label: {
                 if model.runInputMode == mode {
@@ -279,11 +283,32 @@ enum AidenVoiceCaptureLifecyclePolicy {
     }
 }
 
-/// The face of the model chip: the provider, the model and its thinking level.
+/// Lays out its first subview (the shown thinking level word) at its own size,
+/// while reporting the widest of all subviews (every level word for the model)
+/// when measured for ideal width (`proposal.width == nil`, as `ViewThatFits`
+/// does). Stepping `Low → Medium → High` then never flickers between showing
+/// and dropping the effort word.
+struct AidenLevelWordFit: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let shown = subviews.first else { return .zero }
+        let size = shown.sizeThatFits(.unspecified)
+        guard proposal.width == nil else { return size }
+        let widest = subviews.dropFirst().map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        return CGSize(width: max(size.width, widest), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (index, subview) in subviews.enumerated() {
+            subview.place(at: bounds.origin, proposal: index == 0 ? ProposedViewSize(bounds.size) : .zero)
+        }
+    }
+}
+
+/// The face of the model chip: the model name in foreground and thinking level in secondary.
 struct AidenComposerModelChipLabel: View {
     /// What the chip shows on one line, in the order it tries them.
     enum Fit: CaseIterable {
-        /// "Claude Sonnet 4.5 · Medium"
+        /// "Claude Sonnet 4.5 Medium"
         case full
         /// "Claude Sonnet 4.5": the level goes first, since the menu shows it.
         case model
@@ -297,24 +322,30 @@ struct AidenComposerModelChipLabel: View {
     let modelID: String?
     let modelLabel: String
     let thinkingLevel: String?
+    /// All thinking levels offered by the current model, used by `AidenLevelWordFit`
+    /// to keep the chip's fit decision width-stable across level changes.
+    var allThinkingLevels: [String] = []
+    /// Optional formatter matching `AidenModel.thinkingLabel(for:)`.
+    var thinkingLabelProvider: ((String) -> String)? = nil
     /// For tests: draws one face instead of the first that fits.
     var fit: Fit?
 
+    private func label(for level: String) -> String {
+        thinkingLabelProvider?(level) ?? level.capitalized
+    }
+
+    private var measurementLevels: [String] {
+        guard let thinkingLevel else { return [] }
+        return allThinkingLevels.filter { $0 != thinkingLevel }
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
-            if let provider {
-                AidenProviderIcon(
-                    providerID: provider.id,
-                    providerLabel: provider.label,
-                    modelID: modelID,
-                    artwork: provider.artwork,
-                    size: 15,
-                    color: palette.secondary
-                )
-            }
+        Group {
             if dynamicTypeSize.isAccessibilitySize {
                 // One text that wraps, so neither half is cut to a few letters.
-                Text(thinkingLevel.map { "\(modelLabel) · \($0.capitalized)" } ?? modelLabel)
+                Text(thinkingLevel.map { "\(modelLabel) \(label(for: $0))" } ?? modelLabel)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.foreground)
                     .multilineTextAlignment(.leading)
             } else if let fit {
                 face(fit)
@@ -328,82 +359,59 @@ struct AidenComposerModelChipLabel: View {
                     face(.shortened)
                 }
             }
-            Image(systemName: "chevron.down").font(.caption2)
         }
-        .font(.caption)
-        .foregroundStyle(palette.secondary)
+        .aidenType(.control)
         // At accessibility sizes the chip has its own line to use.
         .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : AidenComposerLayout.longestChip, alignment: .leading)
-        .frame(minHeight: 44)
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
     private func face(_ fit: Fit) -> some View {
         switch fit {
-        case .full, .shortened:
-            HStack(spacing: 4) {
-                Text(modelLabel).lineLimit(1)
+        case .full:
+            HStack(spacing: AidenSpacing.xs) {
+                Text(modelLabel)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 if let thinkingLevel {
-                    // Faded any further, the level would fall under 4.5:1.
-                    Text("· \(thinkingLevel.capitalized)")
+                    AidenLevelWordFit {
+                        Text(label(for: thinkingLevel))
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        ForEach(measurementLevels, id: \.self) { level in
+                            Text(label(for: level))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .hidden()
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+            }
+        case .shortened:
+            HStack(spacing: AidenSpacing.xs) {
+                Text(modelLabel)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(1)
+                if let thinkingLevel {
+                    Text(label(for: thinkingLevel))
+                        .foregroundStyle(palette.secondary)
                         .lineLimit(1)
                 }
             }
-            .fixedSize(horizontal: fit == .full, vertical: false)
         case .model:
-            Text(modelLabel).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            Text(modelLabel)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.foreground)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
-    }
-}
-
-/// Steer or Queue while a response runs. A tap on the mode's name sends in that
-/// mode (touch and hold for the menu), and the chevron opens the same menu.
-struct AidenComposerRunInputPill<ModeMenu: View>: View {
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let title: String
-    let actionLabel: String
-    let canSubmit: Bool
-    let onSubmit: () -> Void
-    @ViewBuilder let modeMenu: () -> ModeMenu
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Menu {
-                modeMenu()
-            } label: {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .contentTransition(.interpolate)
-                    .padding(.leading, 14)
-                    .padding(.trailing, 4)
-                    .frame(minHeight: 44)
-            } primaryAction: {
-                onSubmit()
-            }
-            .accessibilityLabel(actionLabel)
-            .accessibilityHint(String(localized: "Touch and hold to choose Steer or Queue"))
-
-            Menu {
-                modeMenu()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.bold))
-                    .padding(.leading, 4)
-                    .padding(.trailing, 12)
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel(String(localized: "Choose message action"))
-        }
-        .foregroundStyle(canSubmit ? palette.onFillAccent : palette.secondary)
-        .background(
-            canSubmit ? palette.fillAccent : palette.foreground.opacity(colorScheme == .dark ? 0.18 : 0.12),
-            // Large text fills the pill's height, so its tint gives back the inset.
-            in: Capsule().inset(by: dynamicTypeSize.isAccessibilitySize ? 0 : 7)
-        )
-        .menuStyle(.button)
-        .buttonStyle(.plain)
     }
 }
 

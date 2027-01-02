@@ -34,6 +34,7 @@ struct AidenWorkspaceDetailView: View {
     /// a fold or this page's rebuild on a rename neither closes it nor drops
     /// its edits.
     @Environment(\.aidenWorkspaceSettings) private var settingsSheet
+    @Environment(\.aidenPalette) private var palette
 
     private var objectID: AidenHostObjectID {
         AidenHostObjectID(instanceId: owner.instanceId, deviceId: owner.deviceId, objectId: workspace.id)
@@ -49,18 +50,19 @@ struct AidenWorkspaceDetailView: View {
             onChatRemoved: onChatRemoved,
             onOpenChat: onOpenChat
         )
-        // A save the computer refused says so on the workspace it was for,
-        // over the page so the list doesn't jump when it comes and goes.
-        .overlay(alignment: .top) {
+        // A save the computer refused says so on the workspace it was for, in
+        // sight however far the page has scrolled.
+        .safeAreaInset(edge: .top, spacing: 0) {
             if let notice = coordinator.workspaceSaveNotices[objectID] {
                 AidenWorkspaceSaveNoticeRow(message: notice) {
                     coordinator.dismissWorkspaceSaveNotice(objectID)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background(.bar)
+                .padding(.horizontal, AidenSpacing.xl)
+                .background(AidenSettingsTokens.pageBackground(palette))
+                .transition(.opacity)
             }
         }
+        .aidenAnimation(.change, value: coordinator.workspaceSaveNotices[objectID])
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {

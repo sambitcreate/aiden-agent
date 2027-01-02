@@ -16,6 +16,8 @@ struct AidenChronologicalTranscript: View {
     var imageContent: (([AidenMessageAttachment]) -> AnyView)? = nil
     /// Draws a live `generate_image` placeholder beneath its step.
     var imageSlotContent: ((String) -> AnyView)? = nil
+    /// Optional explicit workspace file opener; falls back to `openURL` when nil.
+    var onOpenFile: ((URL) -> Void)? = nil
 
     /// Tells one run's groups from another's in the expansion state: the run's
     /// generation ID, which is the same for the live reply and the settled one.
@@ -50,7 +52,12 @@ struct AidenChronologicalTranscript: View {
             case .row(let row):
                 rowView(row)
             case .toolGroup(let group):
-                AidenToolStepGroupView(group: group, active: active, stoppedStepIDs: stoppedStepIDs)
+                AidenToolStepGroupView(
+                    group: group,
+                    active: active,
+                    stoppedStepIDs: stoppedStepIDs,
+                    onOpenFile: onOpenFile
+                )
                     .equatable()
             }
         }
@@ -72,7 +79,7 @@ struct AidenChronologicalTranscript: View {
                 }
             }
         case .tool:
-            AidenToolStepBox(steps: row.steps, active: active, stoppedStepIDs: stoppedStepIDs)
+            AidenToolStepBox(steps: row.steps, active: active, stoppedStepIDs: stoppedStepIDs, onOpenFile: onOpenFile)
         case .questionnaire:
             if let recap = row.steps.first?.questionnaire {
                 AidenQuestionnaireRecapView(recap: recap)
@@ -162,29 +169,34 @@ extension EnvironmentValues {
 
 /// The step lines of one tool row, or of an open group.
 private struct AidenToolStepBox: View {
-    @Environment(\.aidenPalette) private var palette
     let steps: [AidenAgentStep]
     let active: Bool
     var stoppedStepIDs: Set<String> = []
+    var onOpenFile: ((URL) -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(steps) { step in
-                AidenActivityStepLine(
-                    step: step,
-                    stoppedByUser: stoppedStepIDs.contains(step.id),
-                    shimmer: active && step.isActive
-                )
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(AidenToolStepDisplayRow.project(steps)) { row in
+                switch row.kind {
+                case .step(let step):
+                    AidenActivityStepLine(
+                        step: step,
+                        stoppedByUser: stoppedStepIDs.contains(step.id),
+                        shimmer: active && step.isActive,
+                        onOpenFile: onOpenFile
+                    )
+                case .mergedReads(let reads):
+                    AidenActivityMergedReadsLine(steps: reads, onOpenFile: onOpenFile)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// A run of tool steps as one line: what it did, a chevron, and the latest step
-/// while it runs. Open, it lists the steps. No glass: it's content, not a control layer.
+/// A run of tool steps as one quiet line: what it did, a chevron right after
+/// the text, and the latest step while it runs. Open, it lists plain step lines
+/// on a subtle tonal band.
 struct AidenToolStepGroupView: View, Equatable {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -196,9 +208,13 @@ struct AidenToolStepGroupView: View, Equatable {
     let group: AidenToolStepGroup
     let active: Bool
     var stoppedStepIDs: Set<String> = []
+    var onOpenFile: ((URL) -> Void)? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.group == rhs.group && lhs.active == rhs.active && lhs.stoppedStepIDs == rhs.stoppedStepIDs
+        lhs.group == rhs.group
+            && lhs.active == rhs.active
+            && lhs.stoppedStepIDs == rhs.stoppedStepIDs
+            && (lhs.onOpenFile != nil) == (rhs.onOpenFile != nil)
     }
 
     private var expansion: AidenToolStepGroupExpansion { sharedExpansion ?? ownExpansion }
@@ -206,11 +222,19 @@ struct AidenToolStepGroupView: View, Equatable {
     var body: some View {
         let _ = toggles
         let isExpanded = expansion.isExpanded(group)
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             header(isExpanded: isExpanded)
             if isExpanded {
-                AidenToolStepBox(steps: group.steps.flatMap(\.steps), active: active, stoppedStepIDs: stoppedStepIDs)
-                    .transition(.opacity)
+                AidenToolStepBox(
+                    steps: group.steps.flatMap(\.steps),
+                    active: active,
+                    stoppedStepIDs: stoppedStepIDs,
+                    onOpenFile: onOpenFile
+                )
+                .padding(.horizontal, AidenSpacing.m)
+                .padding(.vertical, AidenSpacing.s)
+                .background(palette.softFill, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -218,42 +242,44 @@ struct AidenToolStepGroupView: View, Equatable {
 
     private func header(isExpanded: Bool) -> some View {
         Button {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            withAidenMotion(.choose, reduceMotion: reduceMotion) {
                 expansion.toggle(group)
                 toggles += 1
             }
         } label: {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(group.summary)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.secondary)
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                HStack(spacing: AidenSpacing.xs) {
+                    summaryText
+                        .aidenType(.control)
+                        .multilineTextAlignment(.leading)
                         .aidenActivityShimmer(active && group.isRunning)
-                    if let line = group.runningLine {
-                        Text(line)
-                            .font(.caption)
-                            .foregroundStyle(palette.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                    AidenDisclosureMark(isExpanded: isExpanded)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if group.failureCount > 0 {
-                    Text("\(group.failureCount) failed")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.danger)
+                .foregroundStyle(palette.secondary)
+                if let line = group.runningLine {
+                    Text(verbatim: line)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .id(group.latestStep?.id ?? line)
+                        .transition(.opacity)
+                        .aidenAnimation(.fade, value: group.latestStep?.id)
                 }
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenPressStyle(scale: 1))
         .accessibilityLabel(group.accessibilityLabel(isExpanded: isExpanded))
         .accessibilityHint(isExpanded ? "Hides the steps" : "Shows the steps")
+    }
+
+    private var summaryText: Text {
+        let base = Text(verbatim: group.summary)
+        guard group.failureCount > 0 else { return base }
+        let failed = Text("\(group.failureCount) failed").foregroundStyle(palette.dangerText)
+        return Text("\(base) · \(failed)")
     }
 }
 
@@ -289,8 +315,7 @@ struct AidenQuestionnaireRecapView: View {
         .textSelection(.enabled)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(palette.raised, in: shape)
-        .overlay(shape.stroke(palette.foreground.opacity(0.08), lineWidth: 0.5))
+        .background(palette.softFill, in: shape)
         .accessibilityElement(children: .combine)
     }
 
@@ -391,11 +416,9 @@ struct AidenWebExtractRecapView: View {
                         .foregroundStyle(palette.secondary)
                 }
                 Text("Guess")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.warning)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(palette.warning.opacity(0.12), in: Capsule())
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.warningText)
             }
         }
     }
@@ -419,52 +442,52 @@ struct AidenWebExtractRecapView: View {
 /// Owns a Play from before its await through presentation or card removal.
 @MainActor @Observable
 final class AidenBrowserRecordingCardState {
+    @ObservationIgnored private var machine = AidenBrowserRecordingCardMachine()
     private(set) var isLoading = false
     private(set) var failure: AidenBrowserRecordingLoad?
     var playback: AidenBrowserRecordingPlayback?
-    private var ownedFile: URL?
-    private var disposed = false
-    private var generation: UInt64 = 0
 
-    func activate() { disposed = false }
+    func activate() {
+        _ = apply(.activate)
+    }
 
     func play(
         _ recording: AidenBrowserRecordingRecap,
         using load: (AidenBrowserRecordingRecap) async -> AidenBrowserRecordingLoad
     ) async {
-        guard !disposed, !isLoading else { return }
-        let requestGeneration = generation
-        isLoading = true
-        failure = nil
-        let result = await load(recording)
-        guard !disposed, generation == requestGeneration else {
-            if case .ready(let file) = result { AidenBrowserRecordingFile.remove(file) }
-            return
-        }
-        isLoading = false
-        switch result {
-        case .ready(let file):
-            if let previous = ownedFile { release(previous) }
-            // Take ownership before SwiftUI can schedule the player's first frame.
-            ownedFile = file
-            playback = AidenBrowserRecordingPlayback(url: file)
-        case .missing, .failed:
-            failure = result
+        for effect in apply(.play) {
+            if case .load(let token) = effect {
+                let result = await load(recording)
+                _ = apply(.finished(token, result))
+            }
         }
     }
 
     func release(_ file: URL) {
-        guard ownedFile == file else { return }
-        ownedFile = nil
-        if playback?.url == file { playback = nil }
-        AidenBrowserRecordingFile.remove(file)
+        _ = apply(.release(file))
     }
 
     func dispose() {
-        disposed = true
-        generation &+= 1
-        isLoading = false
-        if let file = ownedFile { release(file) }
+        _ = apply(.dispose)
+    }
+
+    @discardableResult
+    private func apply(_ event: AidenBrowserRecordingCardMachine.Event) -> [AidenBrowserRecordingCardMachine.Effect] {
+        let effects = machine.handle(event)
+        for effect in effects {
+            if case .removeFile(let file) = effect {
+                AidenBrowserRecordingFile.remove(file)
+            }
+        }
+        syncPublishedState()
+        return effects
+    }
+
+    private func syncPublishedState() {
+        if isLoading != machine.isLoading { isLoading = machine.isLoading }
+        if failure != machine.failure { failure = machine.failure }
+        let nextPlayback = machine.playingURL.map(AidenBrowserRecordingPlayback.init(url:))
+        if playback != nextPlayback { playback = nextPlayback }
     }
 }
 
@@ -670,10 +693,7 @@ struct AidenVisualRowView: View {
     var loadDocument: ((AidenVisualViewerAppearance) async -> AidenVisualDocumentLoad)? = nil
     var onAddToMessage: ((String) -> Void)? = nil
     @State private var imageAspectRatio: CGFloat?
-    @State private var gallerySelection: AidenAttachmentGallerySelection?
-    @State private var isViewerPresented = false
-    /// The viewer asked for the image viewer; it opens once the viewer is gone.
-    @State private var opensGalleryAfterViewer = false
+    @State private var presentation = AidenVisualViewerPresentationMachine()
     @State private var isDescriptionExpanded = false
     @State private var limitedDescriptionHeight: CGFloat = 0
     @State private var fullDescriptionHeight: CGFloat = 0
@@ -776,19 +796,20 @@ struct AidenVisualRowView: View {
             await runLiveVisual(holdsSlot: holdsLiveSlot, appearance: appearance)
         }
         .aidenOpenLinkConfirmation($pendingLink)
-        .fullScreenCover(isPresented: $isViewerPresented, onDismiss: {
-            guard opensGalleryAfterViewer else { return }
-            opensGalleryAfterViewer = false
-            if let snapshot {
-                gallerySelection = AidenAttachmentGallerySelection(id: snapshot.id)
-            }
+        .fullScreenCover(isPresented: Binding(
+            get: { presentation.isViewerPresented },
+            set: { if !$0 { presentation.handle(.beginViewerDismiss) } }
+        ), onDismiss: {
+            presentation.handle(.viewerDismissed)
         }) {
             if let loadDocument {
                 AidenVisualViewer(
                     title: visual.title,
                     loadDocument: loadDocument,
                     onAddToMessage: onAddToMessage,
-                    onViewImage: snapshot == nil ? nil : { opensGalleryAfterViewer = true }
+                    onViewImage: snapshot.map { snapshot in
+                        { presentation.handle(.requestGalleryFromViewer(snapshot.id)) }
+                    }
                 )
             }
         }
@@ -796,7 +817,7 @@ struct AidenVisualRowView: View {
 
     private var openInteractiveButton: some View {
         Button {
-            isViewerPresented = true
+            presentation.handle(.openViewer)
         } label: {
             Label("Open interactive", systemImage: "hand.tap")
                 .font(.caption.weight(.semibold))
@@ -856,18 +877,18 @@ struct AidenVisualRowView: View {
                 reduceMotion: reduceMotion
             )
             .contentShape(Rectangle())
-            .onTapGesture { isViewerPresented = true }
+            .onTapGesture { presentation.handle(.openViewer) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Loading \(visual.title)")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { isViewerPresented = true }
+            .accessibilityAction { presentation.handle(.openViewer) }
         }
     }
 
     /// Opens the live visual full screen, where a tall one scrolls.
     private var expandButton: some View {
         Button {
-            isViewerPresented = true
+            presentation.handle(.openViewer)
         } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.caption.weight(.semibold))
@@ -948,9 +969,9 @@ struct AidenVisualRowView: View {
     private func openSnapshot(_ attachment: AidenMessageAttachment) {
         switch action {
         case .openInteractive:
-            isViewerPresented = true
+            presentation.handle(.openViewer)
         case .viewImage, .textOnly:
-            gallerySelection = AidenAttachmentGallerySelection(id: attachment.id)
+            presentation.handle(.openGallery(attachment.id))
         }
     }
 
@@ -985,13 +1006,16 @@ struct AidenVisualRowView: View {
         .accessibilityAction { openSnapshot(attachment) }
         .accessibilityActions {
             if action == .openInteractive {
-                Button("Open interactive") { isViewerPresented = true }
+                Button("Open interactive") { presentation.handle(.openViewer) }
                 Button("View image") {
-                    gallerySelection = AidenAttachmentGallerySelection(id: attachment.id)
+                    presentation.handle(.openGallery(attachment.id))
                 }
             }
         }
-        .fullScreenCover(item: $gallerySelection) { selection in
+        .fullScreenCover(item: Binding(
+            get: { presentation.gallerySelection },
+            set: { if $0 == nil { presentation.handle(.galleryDismissed) } }
+        )) { selection in
             AidenAttachmentGalleryView(
                 attachments: [attachment],
                 initialAttachmentID: selection.id,
@@ -1051,60 +1075,50 @@ struct AidenReasoningCard: View {
     @State private var liveLine = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
             Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+                withAidenMotion(.choose, reduceMotion: reduceMotion) {
                     isExpanded.toggle()
                 }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: AidenSpacing.xs) {
                     Text(label)
-                        .font(.caption.weight(.semibold))
+                        .aidenType(.control)
                         .aidenActivityShimmer(active)
                         .layoutPriority(1)
-                    ZStack(alignment: .leading) {
-                        if !liveLine.isEmpty {
-                            Text(liveLine)
-                                .id(liveLine)
-                                .transition(.asymmetric(
-                                    insertion: .opacity.combined(with: .offset(y: 4)),
-                                    removal: .opacity
-                                ))
-                        }
+                    AidenDisclosureMark(isExpanded: isExpanded)
+                    if active && !isExpanded && !liveLine.isEmpty {
+                        Text(liveLine)
+                            .id(liveLine)
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .transition(.opacity)
+                            .accessibilityHidden(true)
                     }
-                    .font(.caption)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .opacity(active && !isExpanded ? 1 : 0)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: active)
-                    .accessibilityHidden(true)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    Spacer(minLength: 0)
                 }
-                .frame(height: 36)
+                .foregroundStyle(palette.secondary)
+                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AidenPressStyle(scale: 1))
+            .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
 
             if isExpanded {
                 ScrollView {
                     Text(text)
-                        .font(.caption)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
                 }
                 .frame(maxHeight: 144, alignment: .top)
-                .padding(.bottom, 10)
+                .padding(.bottom, AidenSpacing.xs)
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, 12)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .contain)
         .onChange(of: text, initial: true) { refreshLiveLine() }
         .onChange(of: active) { refreshLiveLine() }
@@ -1114,7 +1128,7 @@ struct AidenReasoningCard: View {
         guard active else { return }
         let line = AidenAgentActivityPresentation.latestReasoningLine(text)
         guard !line.isEmpty, line != liveLine else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+        withAidenMotion(.fade, reduceMotion: reduceMotion) {
             liveLine = line
         }
     }
@@ -1127,12 +1141,10 @@ struct AidenActivityPhaseCard: View {
 
     var body: some View {
         Text(label)
-            .font(.caption.weight(.semibold))
+            .aidenType(.control)
             .foregroundStyle(palette.secondary)
             .aidenActivityShimmer(active)
-            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-            .padding(.horizontal, 12)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
             .accessibilityLabel(label)
     }
 }

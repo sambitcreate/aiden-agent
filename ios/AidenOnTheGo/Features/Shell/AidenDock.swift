@@ -64,7 +64,6 @@ struct AidenBottomChromePlan: Equatable {
         keyboardIsUp: Bool,
         hasNoComputers: Bool,
         runningHome: AidenRunningHome,
-        isComposerExpanded: Bool,
         suppressesTabBar: Bool = false
     ) -> Self {
         let isDock = AidenTabChrome.resolve(besideList: besideList) == .dock
@@ -80,7 +79,8 @@ struct AidenBottomChromePlan: Equatable {
                 && runningHome == .accessory
                 && !showsConversation
                 && !keyboardIsUp
-                && !(showsHomeComposer && isComposerExpanded)
+                // Home has its own Running section.
+                && !showsHomeComposer
         )
     }
 }
@@ -337,8 +337,12 @@ struct AidenDock: View, Equatable {
     /// clamp doesn't reach, so it stops where the clamp does (xxxLarge).
     private var iconSize: CGFloat { min(scaledIconSize, 27) }
 
-    /// The loupe's flight and snap spring: quick and settled without overshoot.
-    static let selectionSpring = Animation.spring(response: 0.24, dampingFraction: 0.86)
+    /// The loupe's flight and snap curve from `AidenMotion`.
+    static let selectionSpring = AidenMotion.choose.animation(reduceMotion: false) ?? .snappy(duration: 0.22)
+
+    private var selectionAnimation: Animation? {
+        AidenMotion.choose.animation(reduceMotion: reduceMotion)
+    }
 
     private var basePillWidth: CGFloat {
         let slotWidth = slotFrames.values.first?.width ?? Self.targetSlotWidth
@@ -418,9 +422,10 @@ struct AidenDock: View, Equatable {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityIdentifier("aiden.dock")
-        .gesture(AidenDockHorizontalPanGesture(
-            onChanged: handlePanChanged,
-            onEnded: handlePanEnded,
+        .gesture(AidenHorizontalPan(
+            space: .named(Self.trackCoordinateSpace),
+            onChanged: { handlePanChanged(locationX: $0.x, velocityX: $1) },
+            onEnded: { _ in handlePanEnded() },
             onCancelled: cancelScrub
         ))
         .background {
@@ -454,6 +459,8 @@ struct AidenDock: View, Equatable {
             }
         }
         .coordinateSpace(name: Self.trackCoordinateSpace)
+        // The bar rides the keyboard: without this its pill trails the icons.
+        .geometryGroup()
     }
 
     private func tabButton(_ tab: AidenAppTab) -> some View {
@@ -527,20 +534,6 @@ struct AidenDock: View, Equatable {
                     .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
             }
         }
-        .overlay {
-            if tab == .chats, needsYouCount > 0 {
-                // Kept outside the glyph scale so the unread dot never shows a double edge.
-                Color.clear
-                    .frame(width: iconSize + 2, height: iconSize + 2)
-                    .overlay(alignment: .topTrailing) {
-                        Circle()
-                            .fill(palette.danger)
-                            .frame(width: 8, height: 8)
-                            .offset(x: 3, y: -2)
-                    }
-                    .allowsHitTesting(false)
-            }
-        }
         .contentShape(Rectangle())
     }
 
@@ -585,7 +578,7 @@ struct AidenDock: View, Equatable {
             loupe.centerX = slotFrames[oldBarTab]?.midX
         }
 
-        let outcome = withAnimation(Self.selectionSpring) {
+        let outcome = withAnimation(selectionAnimation) {
             loupe.handleSelectionChange(
                 targetX: targetX,
                 isShowing: tabPresence.isShowing,
@@ -599,7 +592,7 @@ struct AidenDock: View, Equatable {
         settleTask = Task { @MainActor in
             try? await Task.sleep(for: Self.settleDelay)
             guard !Task.isCancelled, loupe.dragLock != .horizontal else { return }
-            withAnimation(Self.selectionSpring) {
+            withAnimation(selectionAnimation) {
                 loupe.finishSettle()
             }
             settleTask = nil
@@ -614,7 +607,7 @@ struct AidenDock: View, Equatable {
             settleTask = nil
             loupe.hoveredTab = selection.barTab
             if !reduceMotion {
-                withAnimation(Self.selectionSpring) {
+                withAnimation(selectionAnimation) {
                     loupe.lift = 1
                 }
             } else {
@@ -656,7 +649,7 @@ struct AidenDock: View, Equatable {
         if reduceMotion {
             loupe.resetToRest()
         } else {
-            withAnimation(Self.selectionSpring) {
+            withAnimation(selectionAnimation) {
                 loupe.centerX = didChangeTab ? snapX : nil
                 loupe.lift = 0
                 loupe.velocityX = 0
@@ -681,7 +674,7 @@ struct AidenDock: View, Equatable {
         if reduceMotion {
             loupe.resetToRest()
         } else {
-            withAnimation(Self.selectionSpring) {
+            withAnimation(selectionAnimation) {
                 loupe.finishSettle()
             }
         }
@@ -703,58 +696,6 @@ extension AidenDock {
     }
 }
 
-/// Horizontal pan recognizer for scrubbing across dock slots. Using UIKit's
-/// `UIPanGestureRecognizer` via `UIGestureRecognizerRepresentable` keeps
-/// horizontal scrubbing completely clear of vertical scrolls, button taps, and
-/// SwiftUI's gesture-synthesized accessibility buttons.
-private struct AidenDockHorizontalPanGesture: UIGestureRecognizerRepresentable {
-    let onChanged: (CGFloat, CGFloat) -> Void
-    let onEnded: () -> Void
-    let onCancelled: () -> Void
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
-            let velocity = pan.velocity(in: pan.view)
-            return abs(velocity.x) > abs(velocity.y)
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool {
-            false
-        }
-    }
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
-        Coordinator()
-    }
-
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let recognizer = UIPanGestureRecognizer()
-        recognizer.maximumNumberOfTouches = 1
-        recognizer.cancelsTouchesInView = true
-        recognizer.delegate = context.coordinator
-        return recognizer
-    }
-
-    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        switch recognizer.state {
-        case .began, .changed:
-            let location = context.converter.location(in: .named("aiden.dock.track"))
-            let velocityX = recognizer.velocity(in: recognizer.view).x
-            onChanged(location.x, velocityX)
-        case .ended:
-            onEnded()
-        case .cancelled, .failed:
-            onCancelled()
-        default:
-            break
-        }
-    }
-}
-
 /// A dock tab's press: it dims and settles a little, as a system tab does.
 private struct AidenDockItemButtonStyle: ButtonStyle {
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -763,7 +704,7 @@ private struct AidenDockItemButtonStyle: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.6 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+            .aidenAnimation(.press, value: configuration.isPressed)
     }
 }
 
@@ -788,13 +729,13 @@ struct AidenChromeIconButtonStyle: ButtonStyle {
             .contentShape(Circle())
             .aidenChromeGlass(isInteractive: true, in: Circle())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+            .aidenAnimation(.press, value: configuration.isPressed)
+            .accessibilityShowsLargeContentViewer { configuration.label }
     }
 }
 
 /// The Chats tab's All / Inbox filter: a glass capsule at the top of both
-/// lists, the chosen side in the dock's neutral pill. Inbox carries the same
-/// dot as the dock while chats wait on the person.
+/// lists beside a chat, the chosen side in the dock's neutral pill.
 ///
 /// VoiceOver reads each side as a tab, chosen or not, with the Inbox's count
 /// in its name, as the dock reads Chats.
@@ -815,6 +756,10 @@ struct AidenChatsFilterPicker: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityIdentifier("aiden.chatsFilter")
+        // Neither name can wrap or shorten, so at the largest sizes the bar
+        // would be wider than the phone and push the page's edges off it. A held
+        // press shows each name large.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func segment(_ filter: AidenAppTab, title: String) -> some View {
@@ -822,29 +767,22 @@ struct AidenChatsFilterPicker: View {
         return Button {
             onSelect(filter)
         } label: {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-                if filter == .inbox, needsYouCount > 0 {
-                    Circle()
-                        .fill(palette.danger)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
+                .padding(.horizontal, AidenSpacing.l)
+                .frame(minHeight: AidenSettingsTokens.minimumHitSize - 4)
+                .background {
+                    if isSelected {
+                        Capsule().fill(AidenListRowBackground.selectedFill(palette))
+                    }
                 }
-            }
-            .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
-            .padding(.horizontal, AidenSpacing.l)
-            .frame(minHeight: AidenSettingsTokens.minimumHitSize - 4)
-            .background {
-                if isSelected {
-                    Capsule().fill(AidenListRowBackground.selectedFill(palette))
-                }
-            }
-            .contentShape(Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(AidenDockItemButtonStyle())
+        .accessibilityShowsLargeContentViewer { Text(title) }
         .accessibilityLabel(Text(accessibilityName(of: filter, title: title)))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityInputLabels([Text(title)])

@@ -122,10 +122,6 @@ final class AidenNetworkAvailability: AidenNetworkPathSource {
     /// Low Data Mode: optional background reads such as transcript prefetch
     /// stay off while the system asks apps to save data.
     private(set) var isConstrained = false
-    /// Primary network interface and sorted gateways used to detect
-    /// Wi-Fi ↔ cellular / VPN handovers and Wi-Fi gateway changes while
-    /// `isNetworkAvailable` stays true.
-    private(set) var routeSignature: AidenNetworkRouteSignature?
     private var waiters: [UUID: (available: Bool, continuation: CheckedContinuation<Void, Error>)] = [:]
 
     init(isNetworkAvailable: Bool = true) {
@@ -145,21 +141,6 @@ final class AidenNetworkAvailability: AidenNetworkPathSource {
 
     func setConstrained(_ constrained: Bool) {
         isConstrained = constrained
-    }
-
-    /// Records the currently satisfied primary route signature. Returns `true`
-    /// only when a previously known route switches to a different non-nil
-    /// primary interface or gateway set.
-    @discardableResult
-    func setRouteSignature(_ signature: AidenNetworkRouteSignature?) -> Bool {
-        guard let signature else { return false }
-        guard let previous = routeSignature else {
-            routeSignature = signature
-            return false
-        }
-        guard signature != previous else { return false }
-        routeSignature = signature
-        return true
     }
 
     func waitUntil(available: Bool) async throws {
@@ -189,6 +170,85 @@ final class AidenNetworkAvailability: AidenNetworkPathSource {
     }
 }
 
+/// The route the phone is on, and whether its listeners still have to hear of it.
+struct AidenNetworkRouteMachine: Equatable, Sendable {
+    typealias Route = AidenNetworkRouteSignature
+    typealias DebounceID = Int
+
+    enum State: Equatable, Sendable {
+        /// No route seen yet.
+        case unknown
+        case settled(Route)
+        /// On a new route listeners hear of once it has held.
+        case switching(to: Route, DebounceID)
+        /// The last route seen, and nothing reaches it now.
+        case offline(Route?)
+        /// Went offline on a new route before listeners heard of it. They are
+        /// told once a path is back, whichever route it takes.
+        case offlineOwingSwitch(Route)
+    }
+
+    enum Event: Equatable, Sendable {
+        /// Nil when the path works but its route can't be read.
+        case satisfied(Route?)
+        case unsatisfied
+        case debounceElapsed(DebounceID)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case notifyPathChanged
+        case startDebounce(DebounceID)
+        case cancelDebounce
+        case notifySwitched
+    }
+
+    private(set) var state: State = .unknown
+    private var lastDebounceID: DebounceID = 0
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.satisfied(let route), .unknown), (.satisfied(let route), .offline(nil)):
+            state = route.map(State.settled) ?? .unknown
+            return [.notifyPathChanged]
+        case (.satisfied(let route), .settled(let last)), (.satisfied(let route), .offline(let last?)):
+            guard let route, route != last else {
+                state = .settled(last)
+                return [.notifyPathChanged]
+            }
+            return [.notifyPathChanged] + startSwitch(to: route)
+        case (.satisfied(let route), .offlineOwingSwitch(let last)):
+            return [.notifyPathChanged] + startSwitch(to: route ?? last)
+        case (.satisfied(let route), .switching(let next, _)):
+            guard let route, route != next else { return [.notifyPathChanged] }
+            return [.notifyPathChanged] + startSwitch(to: route)
+
+        case (.unsatisfied, .unknown):
+            state = .offline(nil)
+            return []
+        case (.unsatisfied, .settled(let route)):
+            state = .offline(route)
+            return []
+        case (.unsatisfied, .switching(let route, _)):
+            state = .offlineOwingSwitch(route)
+            return [.cancelDebounce]
+        case (.unsatisfied, .offline), (.unsatisfied, .offlineOwingSwitch):
+            return []
+
+        case (.debounceElapsed(let id), .switching(let route, let current)) where id == current:
+            state = .settled(route)
+            return [.notifySwitched]
+        case (.debounceElapsed, _):
+            return []
+        }
+    }
+
+    private mutating func startSwitch(to route: Route) -> [Effect] {
+        lastDebounceID += 1
+        state = .switching(to: route, lastDebounceID)
+        return [.startDebounce(lastDebounceID)]
+    }
+}
+
 /// Process-wide `NWPathMonitor` that publishes into `AidenNetworkAvailability`.
 @MainActor
 final class AidenNetworkPathMonitor {
@@ -196,11 +256,13 @@ final class AidenNetworkPathMonitor {
 
     let availability = AidenNetworkAvailability()
     private let monitor = NWPathMonitor()
-    private let interfaceSwitchDebouncer = AidenInterfaceSwitchDebouncer()
+    private var route = AidenNetworkRouteMachine()
+    private let interfaceSwitchDebouncer: AidenInterfaceSwitchDebouncer
     private var pathChangeListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var interfaceSwitchListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     private init() {
+        interfaceSwitchDebouncer = AidenInterfaceSwitchDebouncer()
         // Deliver on the main queue and apply synchronously: hopping through
         // unstructured Tasks would not keep rapid path changes in order, so a
         // stale "unsatisfied" could land after a newer "satisfied".
@@ -219,23 +281,34 @@ final class AidenNetworkPathMonitor {
         monitor.start(queue: .main)
     }
 
-    private func handlePathUpdate(
+    #if DEBUG
+    /// A monitor that never watches the system's path; tests feed it updates.
+    init(debouncer: AidenInterfaceSwitchDebouncer) {
+        interfaceSwitchDebouncer = debouncer
+    }
+    #endif
+
+    func handlePathUpdate(
         available: Bool,
         constrained: Bool,
         signature: AidenNetworkRouteSignature?
     ) {
         availability.setAvailable(available)
         availability.setConstrained(constrained)
-        let switched = available && availability.setRouteSignature(signature)
-        if available {
-            pathChangeListeners.values.forEach { $0.yield() }
-        } else {
-            interfaceSwitchDebouncer.cancel()
-        }
-        if switched {
-            interfaceSwitchDebouncer.schedule { [weak self] in
-                guard let self, self.availability.isNetworkAvailable else { return }
-                self.interfaceSwitchListeners.values.forEach { $0.yield() }
+        send(available ? .satisfied(signature) : .unsatisfied)
+    }
+
+    private func send(_ event: AidenNetworkRouteMachine.Event) {
+        for effect in route.handle(event) {
+            switch effect {
+            case .notifyPathChanged:
+                pathChangeListeners.values.forEach { $0.yield() }
+            case .startDebounce(let id):
+                interfaceSwitchDebouncer.schedule { [weak self] in self?.send(.debounceElapsed(id)) }
+            case .cancelDebounce:
+                interfaceSwitchDebouncer.cancel()
+            case .notifySwitched:
+                interfaceSwitchListeners.values.forEach { $0.yield() }
             }
         }
     }

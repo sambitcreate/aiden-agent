@@ -133,8 +133,8 @@ struct AidenHoldToTalkTracker: Equatable, Sendable {
 }
 
 /// The composer's round primary button: Send, Stop or Talk in one place, so
-/// the field never shifts as the state changes. It matches the existing
-/// `AidenComposerSendButton` and `AidenComposerStopButton` and sizes with them.
+/// the field never shifts as the state changes. It sizes with the composer's
+/// other round buttons.
 struct AidenComposerPrimaryAction: View {
     let state: AidenComposerPrimaryActionState
     var onSend: () -> Void = {}
@@ -153,6 +153,9 @@ struct AidenComposerPrimaryAction: View {
     /// and its hint; the hold is added to the hint.
     var talkLabel: String? = nil
     var talkHint: String? = nil
+    /// How far the target goes past the circle, for a circle drawn smaller
+    /// than a full target.
+    var reach: CGFloat = 0
 
     @AidenComposerActionSize private var actionSize
     @Environment(\.aidenPalette) private var palette
@@ -165,12 +168,12 @@ struct AidenComposerPrimaryAction: View {
             Image(systemName: symbol)
                 .font(.body.weight(.semibold))
                 .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
-                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace, options: .speed(1.8)))
                 .frame(width: actionSize, height: actionSize)
         }
-        .buttonStyle(AidenComposerPrimaryActionStyle(state: state, isPressed: $isPressed))
+        .buttonStyle(AidenComposerPrimaryActionStyle(state: state, reach: reach, isPressed: $isPressed))
         .disabled(!state.isEnabled)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: state)
+        .aidenAnimation(.choose, value: state)
         .onChange(of: state, initial: true) { _, state in
             tracker.stateChanged(acceptsHold: state.acceptsHold)
         }
@@ -245,10 +248,13 @@ struct AidenComposerPrimaryAction: View {
 /// Paints the state's fill and reports the press, which the hold timer reads.
 private struct AidenComposerPrimaryActionStyle: ButtonStyle {
     let state: AidenComposerPrimaryActionState
+    let reach: CGFloat
     @Binding var isPressed: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        AidenComposerPrimaryActionBody(label: configuration.label, state: state, isPressed: configuration.isPressed)
+        AidenComposerPrimaryActionBody(
+            label: configuration.label, state: state, reach: reach, isPressed: configuration.isPressed
+        )
             .onChange(of: configuration.isPressed, initial: false) { _, pressed in isPressed = pressed }
     }
 }
@@ -256,6 +262,7 @@ private struct AidenComposerPrimaryActionStyle: ButtonStyle {
 private struct AidenComposerPrimaryActionBody<Label: View>: View {
     let label: Label
     let state: AidenComposerPrimaryActionState
+    let reach: CGFloat
     let isPressed: Bool
 
     @Environment(\.aidenPalette) private var palette
@@ -265,31 +272,27 @@ private struct AidenComposerPrimaryActionBody<Label: View>: View {
     var body: some View {
         label
             .foregroundStyle(foreground)
-            .background(fill, in: Circle())
+            .background(fill, in: Circle().inset(by: reach))
             .contentShape(Circle())
     }
 
     private var foreground: Color {
         guard isEnabled else { return palette.secondary }
-        return switch state {
-        case .stop: palette.danger
-        case .recording: Color(aidenHex: palette.solidFill(.danger).contentHex)
-        case .send, .talk: Color(aidenHex: palette.solidFill(.accent).contentHex)
+        return Color(aidenHex: solid.contentHex)
+    }
+
+    /// Red is only for a live recording. Stop ends a reply and loses nothing,
+    /// so it keeps Send's fill and tells itself apart by its square.
+    private var solid: AidenSolidFill {
+        switch state {
+        case .recording: palette.solidFill(.danger)
+        case .send, .stop, .talk: palette.solidFill(.accent)
         }
     }
 
     private var fill: Color {
         guard isEnabled else { return palette.foreground.opacity(colorScheme == .dark ? 0.18 : 0.12) }
-        switch state {
-        case .stop:
-            return palette.danger.opacity(isPressed ? 0.24 : 0.14)
-        case .recording:
-            let solid = palette.solidFill(.danger)
-            return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
-        case .send, .talk:
-            let solid = palette.solidFill(.accent)
-            return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
-        }
+        return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
     }
 }
 

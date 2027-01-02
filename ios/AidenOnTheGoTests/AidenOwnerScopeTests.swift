@@ -585,6 +585,50 @@ final class AidenOwnerScopeTests: XCTestCase {
         }
     }
 
+    func testWorkLeftBehindForOneRunIsNotPickedUpForAnother() async throws {
+        let a = try model(owner: "studio")
+        let release = try await sendHeldTurn(on: a)
+        await coordinator.switchInstallation(to: "laptop")
+        a.setViewPresent(false)
+        responder.fail(instanceId: "studio", path: "*", code: .cannotConnectToHost)
+        release()
+        try await waitForStreamWorkToEnd(a)
+        let streamRequests = { self.responder.requests(instanceId: "studio").filter { $0.contains("/streams/stream_1") }.count }
+        let before = streamRequests()
+
+        a.activeStreamID = "stream_2"
+        a.setViewPresent(true)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(streamRequests(), before)
+        XCTAssertEqual(a.activeStreamID, "stream_2")
+        a.activeStreamID = "stream_1"
+        a.setViewPresent(true)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(streamRequests(), before, "It was let go of with its run")
+    }
+
+    func testWaitingForTheNetworkBelongsToTheRunThatLostIt() async throws {
+        let network = AidenNetworkAvailability()
+        let a = try model(owner: "studio", networkPath: network)
+        let release = try await sendHeldTurn(on: a)
+        a.setViewPresent(true)
+        network.setAvailable(false)
+        responder.fail(instanceId: "studio", path: "*", code: .notConnectedToInternet)
+        release()
+        try await waitUntil("the wait for the network") { a.isWaitingForNetwork }
+        XCTAssertNil(a.presentedError)
+        XCTAssertEqual(statusProbes(), 0)
+
+        a.activeStreamID = "stream_2"
+        XCTAssertFalse(a.isWaitingForNetwork)
+        network.setAvailable(true)
+        try await waitForStreamWorkToEnd(a)
+        XCTAssertFalse(a.isWaitingForNetwork)
+        XCTAssertEqual(statusProbes(), 0)
+        a.activeStreamID = nil
+        a.setViewPresent(false)
+    }
+
     func testComingBackRestartsAStreamThatStopped() async throws {
         let a = try model(owner: "studio")
         let release = try await sendHeldTurn(on: a)

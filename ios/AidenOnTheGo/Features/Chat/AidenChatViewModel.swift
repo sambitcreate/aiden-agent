@@ -53,28 +53,8 @@ final class AidenChatViewModel {
     let draftStore: AidenChatDraftStore
     let visualDocumentCache: AidenVisualDocumentCache
     private let modelPreferenceStore: AidenModelPreferenceStore
-    /// Set once the user picks a model in this chat; from then on the
-    /// in-session choice wins over the remembered per-host preference.
-    @ObservationIgnored private var hasExplicitModelSelection = false
-    /// A pick made on this phone that the Mac hasn't accepted yet. Only then
-    /// does a send ask the Mac to keep its level as the chat's own.
-    @ObservationIgnored private var hasUnsentModelPick = false
+    @ObservationIgnored private var modelPick = AidenModelPickMachine()
     @ObservationIgnored private var resolvedWithAgentSlider = false
-    /// Counts the person's model picks in this chat, so a send can tell
-    /// whether one was made while it was out.
-    @ObservationIgnored private var modelPickGeneration = 0
-    /// The pick count when the saved send with this key was first built, so
-    /// its retry still loses to a pick made while it waited. A send loaded
-    /// from disk has none here and counts as older than every pick made since
-    /// the chat opened.
-    @ObservationIgnored private var sendPickGeneration: (key: UUID, generation: Int)?
-    /// Whether this chat's unsent pick came back from disk when the chat
-    /// opened. Such a pick postdates any saved send that started where new
-    /// chats start (a chat pick exists only once the chat has messages, and
-    /// that send was built with none of the person's), so it beats that
-    /// send's hold. A send that carried a pick was built after it, and its
-    /// own pick is what comes back, so the hold still keeps it.
-    @ObservationIgnored private var restoredChatPick = false
     /// The send being built or out right now, from the moment its optimistic
     /// message fills the chat until it returns. A catalog landing meanwhile
     /// resolves the chip from this send's intent, not from that message.
@@ -85,30 +65,27 @@ final class AidenChatViewModel {
     @ObservationIgnored var beforeRemovalAttachmentCleanup: (() async -> Void)?
     @ObservationIgnored var beforeConsumerAdmission: (() async -> Void)?
     var isRemoved: Bool { deletionLifetime?.isRemoved == true }
-    @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var ownedStream = AidenOwnedStreamMachine()
+    @ObservationIgnored private var streamReader = AidenTaskSlot<AidenOwnedStreamMachine.ReaderID>()
     /// The view that shows this chat has left the screen.
     @ObservationIgnored private var isViewGone = false
-    /// Work a left-behind chat stopped, kept so the view can pick it up again.
-    @ObservationIgnored private var leftBehindWork: LeftBehindWork?
-    @ObservationIgnored private var progressTask: Task<Void, Never>?
+    @ObservationIgnored private var progressObserver = AidenTaskSlot<UInt64>()
+    /// Moves on with every start and every stop, so a load that began before a
+    /// stop knows not to start an observer, even if none was running.
     @ObservationIgnored private var progressObservationGeneration: UInt64 = 0
-    @ObservationIgnored private var titleRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var titleRefreshID: UUID?
-    @ObservationIgnored private var terminalReconciliationTask: Task<Void, Never>?
+    @ObservationIgnored private var titleRefresh = AidenTaskSlot<UUID>()
+    @ObservationIgnored private var terminalReconciliation = AidenTaskSlot<UUID>()
     /// Bounded re-reads for a just-settled reply whose visual snapshots the
     /// Mac is still capturing (they land after the reply commits).
-    @ObservationIgnored private(set) var visualSnapshotRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var visualSnapshotRefreshID: UUID?
+    @ObservationIgnored private var visualSnapshotRefresh = AidenTaskSlot<UUID>()
+    var visualSnapshotRefreshTask: Task<Void, Never>? { visualSnapshotRefresh.task }
     // Deterministic test seam for the wait between snapshot re-reads.
     @ObservationIgnored var visualSnapshotRefreshSleep: @MainActor (Duration) async throws -> Void = {
         try await Task.sleep(for: $0)
     }
-    @ObservationIgnored private var gapRecoveryStreamID: String?
     var activeStreamID: String? {
         didSet {
-            if activeStreamID != gapRecoveryStreamID {
-                gapRecoveryStreamID = nil
-            }
+            handleOwnedStream(.streamChanged(activeStreamID))
             guard let activeStreamID else { return }
             // This device's own run is accounted for, so the roster announcing
             // its turn later never re-reads the transcript for it.
@@ -154,7 +131,7 @@ final class AidenChatViewModel {
         }
     }
     @ObservationIgnored var transcriptGeneration: UInt64 = 0
-    @ObservationIgnored private var recoveryWarning: String?
+    @ObservationIgnored private var alert = AidenChatAlertMachine()
     @ObservationIgnored private let networkPath: AidenNetworkPathSource?
     let pendingSendCoordinator: AidenPendingSendCoordinator
     var pendingSend: AidenChatDraftStore.PendingSend? { pendingSendCoordinator.pendingSend }
@@ -170,11 +147,11 @@ final class AidenChatViewModel {
     }
     /// The Mac was busy and the saved send will go out again on its own.
     var isWaitingToRetryRateLimitedSend: Bool { pendingSendCoordinator.isWaitingToRetryRateLimitedSend }
-    /// The Mac kept refusing the saved send with a retryable 429 until the
-    /// automatic resends ran out. Nothing was appended, so Retry is safe.
+    /// The Mac refused the saved send with a retryable 429 and no automatic
+    /// resend is coming. Nothing was appended, so Retry is safe.
     var isPendingSendRefusedBecauseBusy: Bool { pendingSendCoordinator.isPendingSendRefusedBecauseBusy }
     var canRetrySend: Bool {
-        pendingSendCoordinator.canRetry(
+        !isRemoved && pendingSendCoordinator.canRetry(
             inputs: AidenPendingSendCoordinator.RetryEligibilityInputs(
                 isConnected: isConnected,
                 isOwnerLive: coordinator.isLive(owner),
@@ -194,8 +171,10 @@ final class AidenChatViewModel {
     }
     func discardPendingSend() async {
         guard !isStarting, !isSubmittingRunInput, let session = draftSession else { return }
+        let discardedKey = pendingSend?.key
         do {
             try await pendingSendCoordinator.discard(session: session)
+            if let discardedKey { recoveryContinueAttemptKeys.remove(discardedKey) }
             // The chip may have shown what the dismissed send meant to keep;
             // with it gone the chat follows its own model and level again.
             resolveModelSelection()
@@ -217,8 +196,10 @@ final class AidenChatViewModel {
     @ObservationIgnored private var composerGeneration: UInt64 = 0
     @ObservationIgnored private var didConsumeVoiceLaunch = false
     @ObservationIgnored private var didConsumeCameraLaunch = false
-    /// Home's Send, waiting for this chat to be able to send it.
-    @ObservationIgnored private var launchSendPrompt: String?
+    /// What a new-chat composer handed this chat to send, until it can.
+    @ObservationIgnored var launchSend: AidenLaunchSend?
+    /// The press that started the chat was already felt.
+    @ObservationIgnored var isDeliveringLaunchSend = false
     /// Home handed this chat its words to send. They also sit in the stored
     /// draft (seeded so a launch that ends early keeps them), so the stored
     /// draft must never come back into the composer over them.
@@ -226,16 +207,51 @@ final class AidenChatViewModel {
     /// Home's send, held so it is owned rather than detached. Never cancelled:
     /// the send outlives the view that started it.
     @ObservationIgnored private var launchSendTask: Task<Void, Never>?
-    @ObservationIgnored private var uploadTask: Task<Int, Never>?
     @ObservationIgnored var ownedUploadReferences: [String: (AidenAttachmentReference, AidenRemoteRequestContext, AidenRemoteClient)] = [:]
     @ObservationIgnored private var attachmentCleanupTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var uploadRevocation: (AidenRemoteClientError, AidenRemoteRequestContext)?
     @ObservationIgnored private var uploadRevocationTask: Task<Void, Never>?
-    @ObservationIgnored private var attachmentPreparationTask: Task<Void, Never>?
-    private var attachmentPreparationID: UUID?
-    var isPreparingAttachments: Bool { attachmentPreparationID != nil }
+    private(set) var isPreparingAttachments = false
 
-    private(set) var chat: AidenChat
+    private(set) var chat: AidenChat {
+        didSet {
+            if chat.messages != oldValue.messages || chat.forkedFrom?.summary != oldValue.forkedFrom?.summary {
+                messagesRevision &+= 1
+            }
+        }
+    }
+    /// Monotonic revision bumped only when `chat.messages` or its fork summary
+    /// changes, so `AidenSettledMessageRows.==` skips settled-row re-diffing in
+    /// O(1) while streaming tokens update `liveText`.
+    private(set) var messagesRevision: UInt64 = 0
+    /// Tracks recently sent user message and image attachment IDs so only
+    /// freshly sent items play the composer-to-transcript arrival transition.
+    let sendArrival = AidenSendArrivalTracker()
+    @ObservationIgnored private var sendArrivalCompletionTasks: [String: Task<Void, Never>] = [:]
+    /// Attempt keys belonging to one-tap `"Continue"` recovery sends so an
+    /// automatic HTTP 429 retry never clears or consumes an unrelated draft.
+    @ObservationIgnored private var recoveryContinueAttemptKeys: Set<UUID> = []
+    /// Defers clearing a completed arrival ID until after the settle transition
+    /// finishes so `.onAppear` never mutates `@Observable activeIDs` synchronously
+    /// during the arrival frame and triggers a redundant settled-row re-diff.
+    func scheduleSendArrivalCompletion(_ id: String, delay: Duration = .milliseconds(350)) {
+        guard sendArrival.activeIDs.contains(id), sendArrivalCompletionTasks[id] == nil else { return }
+        sendArrivalCompletionTasks[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.sendArrivalCompletionTasks.removeValue(forKey: id)
+            self.sendArrival.complete(id)
+        }
+    }
+
+    private func clearSendArrival(messageID: String, attachments: [AidenAttachmentReference]) {
+        sendArrivalCompletionTasks.removeValue(forKey: messageID)?.cancel()
+        sendArrival.complete(messageID)
+        for attachment in attachments where attachment.kind == .image {
+            sendArrivalCompletionTasks.removeValue(forKey: attachment.id)?.cancel()
+            sendArrival.complete(attachment.id)
+        }
+    }
     private(set) var catalog: AidenModelCatalog?
     @ObservationIgnored private var catalogETag: String?
     /// A catalog read has finished, landed or failed. Home's Send waits for
@@ -245,6 +261,8 @@ final class AidenChatViewModel {
     /// The Mac holds visible messages older than the first one on screen.
     private(set) var hasOlderMessages = false
     private(set) var isLoadingEarlierMessages = false
+    /// Inline retryable error from the last upward history page fetch.
+    private(set) var earlierMessagesError: String?
     /// Set once a newest-transcript read has settled what is on screen, so a
     /// later refresh keeps earlier pages the reader loaded.
     @ObservationIgnored private var hasSettledTranscriptWindow = false
@@ -264,15 +282,14 @@ final class AidenChatViewModel {
             let isActive = streamState.map { !$0.isTerminal } ?? false
             guard wasActive != isActive else { return }
             // A run starting or ending retires the last approval's answered line.
-            approvalAnsweredButton = nil
+            handleApprovalCard(.runChanged)
             if !isActive { runInputMode = .queue }
             if reportsChanges { onChatActivityChanged(chat.id, isActive ? .active : .idle) }
         }
     }
-    private var networkWaitStreamID: String?
     /// The live stream lost its transport while the device is offline and is
     /// parked until the path returns. No error is shown in this state.
-    var isWaitingForNetwork: Bool { networkWaitStreamID != nil && networkWaitStreamID == activeStreamID }
+    private(set) var isWaitingForNetwork = false
     private(set) var liveText = "" {
         didSet { if liveText != oldValue { scheduleStreamingScrollTrigger() } }
     }
@@ -300,16 +317,11 @@ final class AidenChatViewModel {
     /// not (`liveText` + `pendingLiveText`). Lets a cumulative update append
     /// only its new suffix instead of re-reading the whole reply per event.
     @ObservationIgnored private var receivedLiveTextUTF8Count = 0
-    /// Whether the last reveal tick held a trailing fragment back; the next
-    /// tick releases it even without new whitespace.
-    @ObservationIgnored private var heldStreamingFragmentLastTick = false
+    @ObservationIgnored private var liveReveal = AidenLiveRevealMachine()
+    @ObservationIgnored private var liveRevealTick = AidenTaskSlot<AidenLiveRevealMachine.Tick>()
     /// Whether reveal ticks pace a burst out. Off under Reduce Motion, where
     /// each tick shows every whole word received.
     @ObservationIgnored private var pacesStreamingReveal = true
-    /// The run is done: drain the remaining backlog in a few ticks while the
-    /// settled transcript is read.
-    @ObservationIgnored private var finishesStreamingReveal = false
-    @ObservationIgnored private var pendingStreamingRevealTask: Task<Void, Never>?
     @ObservationIgnored private let streamingRevealTick: @Sendable () async throws -> Void
     /// Generations whose image this phone watched being generated; their
     /// settled image plays the arrival reveal once.
@@ -325,13 +337,33 @@ final class AidenChatViewModel {
         messageRenderIDs[id] ?? id
     }
     private(set) var isRenaming = false
+    @ObservationIgnored private var approvalCard = AidenApprovalCardMachine()
+    private var shownApproval: AidenPendingApproval?
     var pendingApproval: AidenPendingApproval? {
-        // A card back on screen (a refusal, or the next request) replaces the answered line.
-        didSet { if pendingApproval != nil { approvalAnsweredButton = nil } }
+        get { shownApproval }
+        set { handleApprovalCard(newValue.map { .shown($0) } ?? .taken) }
     }
     /// Revision 61: the tapped button, whose `answered` line shows at once in
     /// the card's place until the Mac confirms or the answer fails.
     private(set) var approvalAnsweredButton: AidenApprovalCardButton?
+    /// Approval IDs whose arrival rise/fade has already played, so a reconnect
+    /// or scroll recycle never replays `.aidenArrive` for the same approval.
+    @ObservationIgnored private var arrivedApprovalIDs: Set<String> = []
+
+    func hasApprovalArrived(_ id: String) -> Bool {
+        arrivedApprovalIDs.contains(id)
+    }
+
+    func markApprovalArrived(_ id: String) {
+        arrivedApprovalIDs.insert(id)
+    }
+
+    private func handleApprovalCard(_ event: AidenApprovalCardMachine.Event) {
+        approvalCard.handle(event)
+        if shownApproval != approvalCard.approval { shownApproval = approvalCard.approval }
+        if approvalAnsweredButton != approvalCard.answeredButton { approvalAnsweredButton = approvalCard.answeredButton }
+    }
+
     var pendingQuestion: AidenPendingQuestion?
     var isRespondingToQuestion = false
     var isRespondingToApproval = false
@@ -358,31 +390,28 @@ final class AidenChatViewModel {
     /// Shared staging store keeping in-flight cards and zero-flash preview handoffs.
     let attachmentStagingStore = AidenAttachmentStagingStore()
     var stagingAttachments: [AidenStagingAttachment] { attachmentStagingStore.items }
-    @ObservationIgnored private var activeStagingBatchID: UUID?
-    /// Active and unwinding staging workers keyed by batch ID; joined by `onRemovalCleanup`
-    /// and never awaiting `joinDeferredUploadRevocation()`.
+    @ObservationIgnored private var staging = AidenAttachmentStagingMachine()
+    @ObservationIgnored private var stagingPick = AidenTaskSlot<UUID>()
+    /// Stays until the pick has wound down, so removal can join its cleanup.
     @ObservationIgnored private var stagingWorkerTasks: [UUID: Task<Void, Never>] = [:]
-    /// Batch IDs whose already-promoted references survive user Stop / chat leave.
-    @ObservationIgnored private var batchesKeepingStagedOnCancel: Set<UUID> = []
     private(set) var isUploadingAttachment = false
     /// How far the attachments being uploaded have got; nil while none are.
     private(set) var uploadProgress: AidenUploadProgress?
-    @ObservationIgnored private var uploadProgressID: UUID?
-    /// Stop on the progress bar keeps the pictures that already reached the Mac.
-    @ObservationIgnored private var stopKeepsStagedUploads = false
     let appControlsCache = AidenAppControlCache()
     let appProposalsCache = AidenAppProposalCache()
     @ObservationIgnored private var appControlsRefreshTask: Task<Void, Never>?
     private(set) var taskProgress: AidenRemoteChatTaskProgress?
     private(set) var agentRoster: AidenRemoteChatAgentRoster?
     private(set) var historicalAgentRosters: [AidenRemoteChatAgentRoster] = []
+    @ObservationIgnored private var taskProjection = AidenLiveProjection<AidenRemoteChatTaskProgress>()
+    @ObservationIgnored private var rosterProjection = AidenLiveProjection<AidenRemoteChatAgentRoster>()
     private(set) var isTaskProgressStale = false
     private(set) var isAgentRosterStale = false
     /// Public agent IDs with a Stop request in flight, so repeated taps cannot
     /// dispatch twice and the control can show progress.
     private(set) var interruptingAgentIds: Set<String> = []
     var isProgressStale: Bool { isTaskProgressStale || isAgentRosterStale }
-    var isProgressObservationRunning: Bool { progressTask != nil }
+    var isProgressObservationRunning: Bool { progressObserver.isRunning }
     var draft = "" {
         didSet {
             guard draft != oldValue else { return }
@@ -402,7 +431,12 @@ final class AidenChatViewModel {
     /// The stop the person last put this chat on, by id. Two stops can name
     /// the same model and level; this keeps the chat on the one they chose.
     var agentSliderChosenStopId: String?
-    var presentedError: String?
+    private var alertMessage: String?
+    /// What the chat's alert says. Setting nil is the person dismissing it.
+    var presentedError: String? {
+        get { alertMessage }
+        set { handleAlert(newValue.map(AidenChatAlertMachine.Event.reported) ?? .dismissed) }
+    }
 
     var isReadOnlyFixture: Bool {
 #if DEBUG
@@ -537,16 +571,13 @@ final class AidenChatViewModel {
         let draftInstanceId = owner.instanceId
         let draftChatId = chat.id
         lifetime.onRemovalCleanup = { @MainActor [weak self] in
-            // Neither worker awaits `joinDeferredUploadRevocation()`, so joining
-            // them cannot create an upload -> purge -> upload deadlock on 401.
+            // No worker awaits `joinDeferredUploadRevocation()`, so joining them
+            // cannot create an upload -> purge -> upload deadlock on 401.
             while let workers = self?.stagingWorkerTasks.values, !workers.isEmpty {
                 let snapshot = Array(workers)
                 for worker in snapshot { worker.cancel() }
                 for worker in snapshot { await worker.value }
             }
-            let uploading = self?.uploadTask
-            uploading?.cancel()
-            _ = await uploading?.value
             await self?.cleanupOwnedAttachmentsForRemoval()
             await draftStore.remove(instanceId: draftInstanceId, chatId: draftChatId)
         }
@@ -574,20 +605,18 @@ final class AidenChatViewModel {
 
     deinit {
         pendingStreamingScrollTriggerTask?.cancel()
-        pendingStreamingRevealTask?.cancel()
-        streamTask?.cancel()
-        progressTask?.cancel()
-        titleRefreshTask?.cancel()
-        visualSnapshotRefreshTask?.cancel()
-        terminalReconciliationTask?.cancel()
+        liveRevealTick.task?.cancel()
+        streamReader.task?.cancel()
+        progressObserver.task?.cancel()
+        titleRefresh.task?.cancel()
+        visualSnapshotRefresh.task?.cancel()
+        terminalReconciliation.task?.cancel()
         draftPersistenceTask?.cancel()
-        attachmentPreparationTask?.cancel()
+        stagingPick.task?.cancel()
         stagingWorkerTasks.values.forEach { $0.cancel() }
         runInputReceiptTask?.cancel()
-        uploadTask?.cancel()
-        skillCatalogTask?.cancel()
-        mentionAgentsTask?.cancel()
-        mentionFilesTask?.cancel()
+        suggestionReads.values.forEach { $0.task?.cancel() }
+        sendArrivalCompletionTasks.values.forEach { $0.cancel() }
         // uploadRevocationTask is left running on purpose: it hands a revoked
         // credential to the coordinator, which must purge the upload whether
         // or not this chat is still open. attachmentCleanupTasks hold self
@@ -599,31 +628,25 @@ final class AidenChatViewModel {
         // Redact published content synchronously with lifetime invalidation.
         chat.messages = []
         hasOlderMessages = false
+        earlierMessagesError = nil
+        sendArrivalCompletionTasks.values.forEach { $0.cancel() }
+        sendArrivalCompletionTasks.removeAll()
+        recoveryContinueAttemptKeys.removeAll()
+        sendArrival.reset()
         draftPersistenceTask?.cancel()
         draftPersistenceTask = nil
         draftSession = nil
         draftGeneration &+= 1
         composerGeneration &+= 1
-        // Cancel all active and unwinding staging workers without removing them
-        // from `stagingWorkerTasks` so `onRemovalCleanup` joins every cleanup.
-        batchesKeepingStagedOnCancel = []
         attachmentStagingStore.resetAll()
-        attachmentPreparationTask?.cancel()
-        attachmentPreparationTask = nil
-        attachmentPreparationID = nil
-        activeStagingBatchID = nil
-        stagingWorkerTasks.values.forEach { $0.cancel() }
-        uploadTask?.cancel()
-        isUploadingAttachment = false
-        uploadProgressID = nil
-        uploadProgress = nil
+        handleStaging(.removed)
         pendingAttachments = []
         runInputReceiptTask?.cancel()
         runInputReceipt = nil
         transcriptGeneration &+= 1
-        streamTask?.cancel()
-        terminalReconciliationTask?.cancel()
-        titleRefreshTask?.cancel()
+        streamReader.task?.cancel()
+        terminalReconciliation.task?.cancel()
+        titleRefresh.task?.cancel()
         stopVisualSnapshotRefresh()
         stopProgressObservation()
         clearProgressState()
@@ -639,8 +662,8 @@ final class AidenChatViewModel {
         tools = []
         activityTimeline = nil
         pendingApproval = nil
+        pendingQuestion = nil
         streamState = nil
-        networkWaitStreamID = nil
         clearRecoveryWarning()
         if let removedStreamID {
             Task { await liveActivities.updateStatus(instanceID: instanceId, streamID: removedStreamID, state: .cancelled) }
@@ -662,7 +685,7 @@ final class AidenChatViewModel {
         guard !text.isEmpty else { return }
         pendingLiveText += text
         receivedLiveTextUTF8Count += text.utf8.count
-        scheduleStreamingReveal()
+        handleLiveReveal(.received)
     }
 
     /// Mirrors a cumulative reply (a foreign run's projection). Growth that
@@ -690,10 +713,8 @@ final class AidenChatViewModel {
 
     /// Replaces the visible reply and drops anything still buffered.
     func replaceLiveText(_ text: String) {
-        cancelPendingStreamingReveal()
+        handleLiveReveal(.replaced)
         pendingLiveText = ""
-        heldStreamingFragmentLastTick = false
-        finishesStreamingReveal = false
         receivedLiveTextUTF8Count = text.utf8.count
         liveText = text
     }
@@ -702,58 +723,51 @@ final class AidenChatViewModel {
     /// structural and lost-stream paths call this so nothing received is
     /// ever left hidden.
     func flushPendingStreamingContent() {
-        cancelPendingStreamingReveal()
-        heldStreamingFragmentLastTick = false
+        handleLiveReveal(.flushed)
         guard !pendingLiveText.isEmpty else { return }
         let text = pendingLiveText
         pendingLiveText = ""
         liveText += text
     }
 
-    private func scheduleStreamingReveal() {
-        guard pendingStreamingRevealTask == nil else { return }
-        let tick = streamingRevealTick
-        pendingStreamingRevealTask = Task { @MainActor [weak self] in
-            try? await tick()
-            // A cancelled tick was already replaced or flushed; it must not
-            // clear the slot a newer tick owns.
-            guard let self, !Task.isCancelled else { return }
-            self.pendingStreamingRevealTask = nil
-            self.revealStreamingTick()
+    private func handleLiveReveal(_ event: AidenLiveRevealMachine.Event) {
+        switch liveReveal.handle(event) {
+        case .startTick(let tick):
+            liveRevealTick.start(tick) { [weak self, streamingRevealTick] in
+                try? await streamingRevealTick()
+                // A cancelled tick was already replaced or flushed.
+                guard let self, !Task.isCancelled, liveRevealTick.finish(tick) else { return }
+                revealStreamingTick(tick)
+            }
+        case .cancelTick:
+            liveRevealTick.cancel()
+        case nil:
+            break
         }
     }
 
     /// One reveal tick: shows buffered text through the gate, then
     /// reschedules only while a fragment is held.
-    private func revealStreamingTick() {
+    private func revealStreamingTick(_ tick: AidenLiveRevealMachine.Tick) {
         let (shown, held) = AidenStreamingRevealGate.cut(
             pendingLiveText,
-            heldPreviousTick: heldStreamingFragmentLastTick,
+            heldPreviousTick: liveReveal.heldLastTick,
             paced: pacesStreamingReveal,
-            finishing: finishesStreamingReveal
+            finishing: liveReveal.isFinishing
         )
         pendingLiveText = held
-        heldStreamingFragmentLastTick = !held.isEmpty
         if !shown.isEmpty { liveText += shown }
-        if heldStreamingFragmentLastTick { scheduleStreamingReveal() }
+        handleLiveReveal(.ticked(tick, holdsText: !held.isEmpty))
     }
 
     /// Keeps revealing what is buffered, faster, without a final dump.
     private func finishStreamingReveal() {
         guard !pendingLiveText.isEmpty else { return }
-        finishesStreamingReveal = true
-        // A held fragment is final now; nothing more will complete it.
-        heldStreamingFragmentLastTick = true
-        scheduleStreamingReveal()
+        handleLiveReveal(.runDone)
     }
 
     func setPacesStreamingReveal(_ paces: Bool) {
         pacesStreamingReveal = paces
-    }
-
-    private func cancelPendingStreamingReveal() {
-        pendingStreamingRevealTask?.cancel()
-        pendingStreamingRevealTask = nil
     }
 
     var isConnected: Bool {
@@ -857,9 +871,22 @@ final class AidenChatViewModel {
     }
 
     var canSend: Bool {
+        (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty) && canTakeTurn
+    }
+
+    /// True when the chat is idle and connected enough to send a one-tap
+    /// `"Continue"` recovery turn without touching the composer's draft.
+    var canSendRecoveryContinue: Bool {
+        canTakeTurn
+    }
+
+    /// Everything Send needs besides something to send.
+    private var canTakeTurn: Bool {
         guard !isReadOnlyPresentation, !isRemoved, pendingSend == nil, sendRecoveryError == nil else { return false }
-        return (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty) &&
-        isConnected && coordinator.isLive(owner)
+        // The chat keeps one saved send. Guidance for a run that just ended may
+        // still be writing its own; once the Mac answers it, this can go out.
+        guard !isSubmittingRunInput || lastRunInputAttempt == nil else { return false }
+        return isConnected && coordinator.isLive(owner)
             && !isStarting && !isRestoringStream && activeStreamID == nil && !isPreparingAttachments && !isUploadingAttachment && stagingAttachments.isEmpty && !isStreaming && hasTurnModelAuthority
     }
 
@@ -1119,7 +1146,7 @@ final class AidenChatViewModel {
             // `URLError(.cancelled)`, and that one must be shown.
             let screenClosed = Task.isCancelled || error is CancellationError
             if generation == transcriptGeneration, !isStarting, chat.messages.isEmpty, !screenClosed {
-                presentedError = error.localizedDescription
+                handleAlert(.loadFailed(error.localizedDescription))
             }
         }
         await catalogRefresh
@@ -1141,13 +1168,19 @@ final class AidenChatViewModel {
               isCurrentProgressObservation(observationGeneration, context: context) else { return }
         // A running observer already owns a live progress channel whose
         // snapshots supersede a one-off fetch, so a reload does not duplicate it.
-        guard progressTask == nil else { return }
+        guard !progressObserver.isRunning else { return }
         await loadProgressSnapshot(
             context: context,
             observationGeneration: observationGeneration
         )
         guard isCurrentProgressObservation(observationGeneration, context: context) else { return }
         startProgressObservation(initialSnapshotLoaded: true)
+    }
+
+    /// The model list alone, for a composer whose chat isn't made yet.
+    func loadModelsBeforeChat() async {
+        guard let context = liveOwner else { return }
+        await refreshModelCatalog(context: context)
     }
 
     private func refreshModelCatalog(context: AidenRemoteRequestContext) async {
@@ -1300,11 +1333,8 @@ final class AidenChatViewModel {
     /// revoked or switched installation must never leave child state visible
     /// while the parent transcript is being purged or reloaded.
     func clearProgressState() {
-        taskProgress = nil
-        agentRoster = nil
-        historicalAgentRosters = []
-        isTaskProgressStale = false
-        isAgentRosterStale = false
+        clearTaskProgressState()
+        clearAgentProgressState()
         appControlsRefreshTask?.cancel()
         appControlsRefreshTask = nil
         appControlsCache.clearSnapshots()
@@ -1317,14 +1347,24 @@ final class AidenChatViewModel {
     }
 
     private func clearTaskProgressState() {
-        taskProgress = nil
-        isTaskProgressStale = false
+        handleTaskProjection(.cleared)
     }
 
     private func clearAgentProgressState() {
-        agentRoster = nil
+        handleRosterProjection(.cleared)
         historicalAgentRosters = []
-        isAgentRosterStale = false
+    }
+
+    private func handleTaskProjection(_ event: AidenLiveProjection<AidenRemoteChatTaskProgress>.Event) {
+        taskProjection.handle(event)
+        if taskProgress != taskProjection.value { taskProgress = taskProjection.value }
+        if isTaskProgressStale != taskProjection.isLastKnown { isTaskProgressStale = taskProjection.isLastKnown }
+    }
+
+    private func handleRosterProjection(_ event: AidenLiveProjection<AidenRemoteChatAgentRoster>.Event) {
+        rosterProjection.handle(event)
+        if agentRoster != rosterProjection.value { agentRoster = rosterProjection.value }
+        if isAgentRosterStale != rosterProjection.isLastKnown { isAgentRosterStale = rosterProjection.isLastKnown }
     }
 
     private func clearProgressStateForLostAccess() {
@@ -1379,11 +1419,11 @@ final class AidenChatViewModel {
         // so the chat checks for one while it is in the foreground.
         startForeignRunProbeIfNeeded()
         clearProgressStateForLostAccess()
-        guard progressTask == nil,
+        guard !progressObserver.isRunning,
               canReadTaskProgress || canReadAgentRoster || canReadAppControls else { return }
         progressObservationGeneration &+= 1
         let generation = progressObservationGeneration
-        progressTask = Task { [weak self] in
+        progressObserver.start(generation) { [weak self] in
             await self?.observeProgress(
                 generation: generation,
                 initialSnapshotLoaded: initialSnapshotLoaded
@@ -1395,18 +1435,17 @@ final class AidenChatViewModel {
     func stopProgressObservation() {
         stopForeignRunProbe()
         progressObservationGeneration &+= 1
-        progressTask?.cancel()
-        progressTask = nil
+        progressObserver.cancel()
         clearProgressStateForLostAccess()
-        isTaskProgressStale = taskProgress != nil
-        isAgentRosterStale = agentRoster != nil
+        handleTaskProjection(.lapsed)
+        handleRosterProjection(.lapsed)
     }
 
     /// Await the current progress observer, if any, without cancelling it or
     /// starting a new one. A finished observer releases its own handle inside
     /// its task body, so this returns only after that release has happened.
     func waitForProgressObservation() async {
-        await progressTask?.value
+        await progressObserver.task?.value
     }
 
     private func loadProgressSnapshot(
@@ -1415,8 +1454,9 @@ final class AidenChatViewModel {
     ) async {
         guard isCurrentProgressObservation(observationGeneration, context: context),
               canReadTaskProgress || canReadAgentRoster || canReadAppControls else { return }
-        var taskFetchFailed = false
-        var rosterFetchFailed = false
+        // Each projection owns its freshness. A failed roster refresh must not
+        // label a successfully refreshed task snapshot as last-known, or vice
+        // versa.
         do {
             let client = try coordinator.remoteClient(for: context)
             if canReadTaskProgress {
@@ -1424,13 +1464,14 @@ final class AidenChatViewModel {
                     let snapshot = try await client.taskProgress(chatId: chat.id)
                     guard isCurrentProgressObservation(observationGeneration, context: context) else { return }
                     acceptTaskProgress(snapshot)
+                    handleTaskProjection(.confirmed)
                 } catch let error where aidenIsCancellation(error) {
                     return
                 } catch {
-                    taskFetchFailed = true
                     clearProgressStateIfCredentialRevoked(error)
                     if await coordinator.handleCredentialRevocation(error, context: context) { return }
                     if isProgressAccessDenied(error) { clearTaskProgressState() }
+                    handleTaskProjection(.lapsed)
                 }
             }
             if canReadAgentRoster {
@@ -1438,13 +1479,14 @@ final class AidenChatViewModel {
                     let snapshot = try await client.agentRoster(chatId: chat.id)
                     guard isCurrentProgressObservation(observationGeneration, context: context) else { return }
                     acceptAgentRoster(snapshot)
+                    handleRosterProjection(.confirmed)
                 } catch let error where aidenIsCancellation(error) {
                     return
                 } catch {
-                    rosterFetchFailed = true
                     clearProgressStateIfCredentialRevoked(error)
                     if await coordinator.handleCredentialRevocation(error, context: context) { return }
                     if isProgressAccessDenied(error) { clearAgentProgressState() }
+                    handleRosterProjection(.lapsed)
                 }
             }
         } catch let error where aidenIsCancellation(error) {
@@ -1454,11 +1496,6 @@ final class AidenChatViewModel {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
             if isProgressAccessDenied(error) { clearProgressStateForLostAccess() }
         }
-        // Each projection owns its freshness. A failed roster refresh must not
-        // label a successfully refreshed task snapshot as last-known, or vice
-        // versa.
-        isTaskProgressStale = taskFetchFailed && taskProgress != nil
-        isAgentRosterStale = rosterFetchFailed && agentRoster != nil
     }
 
     private func observeProgress(generation: UInt64, initialSnapshotLoaded: Bool = false) async {
@@ -1492,8 +1529,8 @@ final class AidenChatViewModel {
                         guard let self else { return }
                         await MainActor.run {
                             guard resumed, self.isCurrentProgressObservation(generation, context: context) else { return }
-                            self.isTaskProgressStale = false
-                            self.isAgentRosterStale = false
+                            self.handleTaskProjection(.confirmed)
+                            self.handleRosterProjection(.confirmed)
                         }
                     }
                 )
@@ -1515,8 +1552,8 @@ final class AidenChatViewModel {
                     // Until a fresh invalidation arrives, do not show live controls.
                     appControlsCache.clearSnapshots()
                     appProposalsCache.clearViews()
-                    isTaskProgressStale = taskProgress != nil
-                    isAgentRosterStale = agentRoster != nil
+                    handleTaskProjection(.lapsed)
+                    handleRosterProjection(.lapsed)
                 }
             } catch let error where aidenIsCancellation(error) {
                 return
@@ -1530,8 +1567,8 @@ final class AidenChatViewModel {
                     clearProgressState()
                     return
                 }
-                isTaskProgressStale = taskProgress != nil
-                isAgentRosterStale = agentRoster != nil
+                handleTaskProjection(.lapsed)
+                handleRosterProjection(.lapsed)
                 // A full progress-connection pool answers 429 with a delay;
                 // reconnecting sooner would only be refused again.
                 serverRequestedDelay = AidenStreamNetworkRecovery.serverRequestedDelayMilliseconds(after: error)
@@ -1553,10 +1590,9 @@ final class AidenChatViewModel {
     /// handle only if this is still the current generation so an older
     /// cancelled observer cannot clear a newly started observer.
     private func finishProgressObservation(generation: UInt64) {
-        guard generation == progressObservationGeneration else { return }
-        progressTask = nil
-        isTaskProgressStale = taskProgress != nil
-        isAgentRosterStale = agentRoster != nil
+        guard progressObserver.finish(generation) else { return }
+        handleTaskProjection(.lapsed)
+        handleRosterProjection(.lapsed)
     }
 
     private func isCurrentProgressObservation(
@@ -1584,7 +1620,7 @@ final class AidenChatViewModel {
             guard let snapshot = event.taskProgress,
                   snapshot.chatId == chat.id else { return }
             if acceptTaskProgress(snapshot) || (taskProgress?.epoch == snapshot.epoch && taskProgress?.revision == snapshot.revision) {
-                isTaskProgressStale = false
+                handleTaskProjection(.confirmed)
             }
         case .agentsUpdate:
             guard canReadAgentRoster else {
@@ -1594,7 +1630,7 @@ final class AidenChatViewModel {
             guard let snapshot = event.agentRoster,
                   snapshot.chatId == chat.id else { return }
             if acceptAgentRoster(snapshot) || (agentRoster?.epoch == snapshot.epoch && agentRoster?.revision == snapshot.revision) {
-                isAgentRosterStale = false
+                handleRosterProjection(.confirmed)
             }
         case .appControlsChanged:
             appControlsRefreshTask?.cancel()
@@ -1620,7 +1656,7 @@ final class AidenChatViewModel {
             incomingEpoch: snapshot.epoch,
             incomingRevision: snapshot.revision
         ) else { return false }
-        taskProgress = snapshot
+        handleTaskProjection(.received(snapshot))
         return true
     }
 
@@ -1646,7 +1682,7 @@ final class AidenChatViewModel {
     private func applyAgentRoster(_ snapshot: AidenRemoteChatAgentRoster) -> Bool {
         guard let current = agentRoster else {
             historicalAgentRosters.removeAll { $0.epoch != snapshot.epoch }
-            agentRoster = snapshot
+            handleRosterProjection(.received(snapshot))
             return true
         }
         // Roster revision is global for the chat projection, including when a
@@ -1666,10 +1702,8 @@ final class AidenChatViewModel {
             if current.epoch == snapshot.epoch, current.turnId != nil {
                 upsertHistoricalRoster(current)
             }
-            agentRoster = snapshot
-            return true
         }
-        agentRoster = snapshot
+        handleRosterProjection(.received(snapshot))
         return true
     }
 
@@ -1774,9 +1808,7 @@ final class AidenChatViewModel {
     /// chat alone until its next send, so reopening the chat still shows it and
     /// the model other chats start with never changes.
     private func rememberExplicitModelSelection() {
-        modelPickGeneration &+= 1
-        hasExplicitModelSelection = true
-        hasUnsentModelPick = true
+        modelPick.handle(.picked)
         guard !isReadOnlyFixture, !isRemoved, !chat.isBotChat,
               let context = liveOwner else { return }
         let selection = AidenChatModelSelection(
@@ -1820,25 +1852,39 @@ final class AidenChatViewModel {
     }
 
     func send(retry: Bool = false) async {
-        await send(retry: retry, automatic: false, authority: nil)
+        await send(retry: retry, automatic: false, authority: nil, overrideText: nil)
+    }
+
+    /// Sends a one-tap `"Continue"` message to recover a failed or interrupted
+    /// turn without modifying or clearing any text currently in the composer.
+    func sendRecoveryContinue() async {
+        await send(retry: false, automatic: false, authority: nil, overrideText: "Continue")
     }
 
     /// `authority` is the pairing that authorized an automatic resend; it is
     /// never swapped for a newer pairing of the same Mac.
-    private func send(retry: Bool, automatic: Bool, authority: AidenRemoteRequestContext?) async {
-        if !automatic {
-            // A person's own send or Retry replaces a scheduled resend.
-            pendingSendCoordinator.cancelAutomaticRetryForManualAction()
-        }
+    private func send(
+        retry: Bool,
+        automatic: Bool,
+        authority: AidenRemoteRequestContext?,
+        overrideText: String? = nil
+    ) async {
         if retry, let mode = pendingSend?.inputMode { await submitRunInput(mode, retry: true); return }
         guard !isReadOnlyPresentation else { return }
         let retryAttempt = retry ? pendingSend : nil
-        guard retry ? canRetrySend : canSend else { return }
-        let text = retryAttempt?.request.text ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFreshRecoveryContinue = overrideText != nil && retryAttempt == nil
+        let isRecoveryContinue = isFreshRecoveryContinue
+            || retryAttempt.map { recoveryContinueAttemptKeys.contains($0.key) } == true
+        if isFreshRecoveryContinue {
+            guard canTakeTurn else { return }
+        } else {
+            guard retry ? canRetrySend : canSend else { return }
+        }
+        let text = retryAttempt?.request.text ?? overrideText ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
         switch aidenImageSendRecovery(
             isBotChat: chat.isBotChat,
             acceptsImages: acceptsImageAttachments,
-            hasPendingImage: pendingAttachments.contains(where: { $0.kind == .image })
+            hasPendingImage: !isRecoveryContinue && pendingAttachments.contains(where: { $0.kind == .image })
         ) {
         case .proceed:
             break
@@ -1851,7 +1897,7 @@ final class AidenChatViewModel {
         }
         // The chat stopped qualifying while the chip was on: keep the message
         // rather than send it to the main checkout.
-        if retryAttempt == nil, startsInNewWorktree, !offersNewWorktree {
+        if retryAttempt == nil, !isRecoveryContinue, startsInNewWorktree, !offersNewWorktree {
             startsInNewWorktree = false
             presentedError = AidenNewWorktreeCopy.noLongerOffered
             return
@@ -1860,8 +1906,10 @@ final class AidenChatViewModel {
               coordinator.isLive(context) else { return }
         // A saved send is only ever sent with the device credential it was made under.
         if let retryAttempt, retryAttempt.deviceId != context.deviceId { return }
-        let submittedAttachments = retryAttempt?.attachments ?? pendingAttachments
-        let submittedSkill = selectedSkill
+        let submittedAttachments: [AidenAttachmentReference] = isRecoveryContinue
+            ? []
+            : (retryAttempt?.attachments ?? pendingAttachments)
+        let submittedSkill = isRecoveryContinue ? nil : selectedSkill
         let modelSelection = turnModelSelection
         // A pick the person made here asks the Mac to keep the level as the
         // chat's own, and so does a new chat's first send: the Mac stores no
@@ -1871,22 +1919,17 @@ final class AidenChatViewModel {
         // the answer its first attempt got, even if a refresh has filled the
         // chat since.
         let keepsSelection = retryAttempt.map { $0.keepsSelection == true }
-            ?? (!chat.isBotChat && (hasUnsentModelPick || chat.messages.isEmpty))
+            ?? (!chat.isBotChat && (modelPick.isUnsent || chat.messages.isEmpty))
         // What the send keeps: the pick it carries, or, with no pick made,
         // where a new chat starts. Captured here, before the optimistic
         // message fills the chat, and resolved against the catalog whenever
         // it lands.
         let startsWhereNewChatsStart = retryAttempt.map { $0.startsWhereNewChatsStart == true }
-            ?? (keepsSelection && !hasUnsentModelPick)
+            ?? (keepsSelection && !modelPick.isUnsent)
         // Where new chats start, frozen now: a pick in another new chat can
         // change the remembered choice while this send waits.
         let newChatStart = retryAttempt.map(\.newChatStart)
             ?? (startsWhereNewChatsStart && !isReadOnlyFixture ? modelPreferenceStore.selection(for: instanceId) : nil)
-        // A retry counts picks from when its send was first built, so a pick
-        // made while it waited still wins.
-        let pickGeneration = retryAttempt.map { retry in
-            sendPickGeneration.flatMap { $0.key == retry.key ? $0.generation : nil } ?? 0
-        } ?? modelPickGeneration
         let savesSelection = agentSlider != nil && keepsSelection
         let request = retryAttempt?.request ?? AidenTurnRequestBuilder.make(
             text: text,
@@ -1897,7 +1940,7 @@ final class AidenChatViewModel {
             skill: submittedSkill.map(AidenSkillInvocation.init(entry:)),
             saveSelection: savesSelection
         )
-        let makesWorktree = retryAttempt == nil && startsInNewWorktree && offersNewWorktree
+        let makesWorktree = retryAttempt == nil && !isRecoveryContinue && startsInNewWorktree && offersNewWorktree
         let previousUpdatedAt = chat.updatedAt
         let optimisticID = "local-\(UUID().uuidString.lowercased())"
         let now = Date()
@@ -1917,11 +1960,12 @@ final class AidenChatViewModel {
             createdAt: now
         )
 
+        // A person's own send or Retry replaces a scheduled resend, but only one
+        // that leaves: Return in the composer comes here with nothing to send.
+        if !automatic { pendingSendCoordinator.cancelAutomaticRetryForManualAction() }
         composerGeneration &+= 1
         transcriptGeneration &+= 1
-        titleRefreshTask?.cancel()
-        titleRefreshTask = nil
-        titleRefreshID = nil
+        titleRefresh.cancel()
         stopVisualSnapshotRefresh()
         explicitSendCount &+= 1
         isStarting = true
@@ -1930,13 +1974,21 @@ final class AidenChatViewModel {
             transcriptGeneration &+= 1
             if !isRemoved, coordinator.isLive(context), chat.isTitlePending { schedulePendingTitleRefresh(context: context) }
         }
-        presentedError = nil
-        draftPersistenceTask?.cancel()
-        suppressesDraftPersistence = true
-        if retryAttempt == nil || draft == text { draft = "" }
-        suppressesDraftPersistence = false
+        handleAlert(.runStarted)
+        if !isRecoveryContinue {
+            draftPersistenceTask?.cancel()
+            suppressesDraftPersistence = true
+            if retryAttempt == nil || draft == text { draft = "" }
+            suppressesDraftPersistence = false
+        }
         let clearedDraftGeneration = draftGeneration
-        pendingAttachments = retryAttempt == nil ? [] : pendingAttachments.filter { attachment in !submittedAttachments.contains { $0.id == attachment.id } }
+        if !isRecoveryContinue {
+            pendingAttachments = retryAttempt == nil ? [] : pendingAttachments.filter { attachment in !submittedAttachments.contains { $0.id == attachment.id } }
+        }
+        sendArrival.markSent(optimisticID)
+        for attachment in optimisticMessage.attachments ?? [] where attachment.kind == .image {
+            sendArrival.markSent(attachment.id)
+        }
         chat.messages.append(optimisticMessage)
         chat.updatedAt = now
         streamState = .queued
@@ -1948,7 +2000,8 @@ final class AidenChatViewModel {
             startsWhereNewChatsStart: startsWhereNewChatsStart,
             newChatStart: newChatStart
         )
-        sendPickGeneration = (attempt.key, pickGeneration)
+        if isRecoveryContinue { recoveryContinueAttemptKeys.insert(attempt.key) }
+        modelPick.handle(retryAttempt == nil ? .sendBuilt(attempt.key) : .sendRetried(attempt.key))
         sendInFlight = attempt
         defer { if sendInFlight?.key == attempt.key { sendInFlight = nil } }
         let idempotencyKey = attempt.key
@@ -1956,13 +2009,16 @@ final class AidenChatViewModel {
         /// the send (New worktree waits on a fetch), so anything typed meanwhile
         /// stays beside it.
         func restoreFailedSend() {
+            clearSendArrival(messageID: optimisticID, attachments: submittedAttachments)
             chat.messages.removeAll { $0.id == optimisticID }
             chat.updatedAt = previousUpdatedAt
-            draft = AidenDraftSendReconciliation.failedDraft(submitted: text, current: draft)
-            pendingAttachments = AidenDraftSendReconciliation.failedAttachments(
-                submitted: submittedAttachments,
-                current: pendingAttachments
-            )
+            if !isRecoveryContinue {
+                draft = AidenDraftSendReconciliation.failedDraft(submitted: text, current: draft)
+                pendingAttachments = AidenDraftSendReconciliation.failedAttachments(
+                    submitted: submittedAttachments,
+                    current: pendingAttachments
+                )
+            }
             streamState = nil
         }
         /// A revoked machine's chat stays on screen until the person leaves it,
@@ -1972,6 +2028,7 @@ final class AidenChatViewModel {
         func returnToRevokedChat(told: Bool = false) async -> Bool {
             guard !isRemoved, coordinator.isRetained(context), told || isOwnerRevoked else { return false }
             restoreFailedSend()
+            recoveryContinueAttemptKeys.remove(attempt.key)
             await pendingSendCoordinator.clearAfterRevocation(key: attempt.key, session: draftSession)
             presentedError = AidenDockCopy.machineRevoked
             coordinator.haptics.play(.error, scope: hapticScope)
@@ -2028,20 +2085,18 @@ final class AidenChatViewModel {
             // A pick made after this send was built may name the very level the
             // send carried. If the send couldn't ask the Mac to keep that
             // level, the pick wasn't delivered: it stays the chat's unsent
-            // pick, so the next send asks. A pick counted in this session is
-            // newer when the count moved. A pick restored from disk is newer
-            // than a send that carried none of the person's: one that kept
-            // where new chats start, or a plain send that kept nothing. A send
-            // that carried a pick restores that same pick, so it isn't newer.
-            // A record from before `keepsSelection` was saved can't tell.
-            let pickPostdatesSend = modelPickGeneration != pickGeneration
-                || (restoredChatPick && (attempt.startsWhereNewChatsStart == true || attempt.keepsSelection == false))
+            // pick, so the next send asks. A record from before
+            // `keepsSelection` was saved can't tell whether it carried one.
+            let pickPostdatesSend = modelPick.isNewer(
+                than: attempt.key,
+                carryingNoPick: attempt.startsWhereNewChatsStart == true || attempt.keepsSelection == false
+            )
             let pickUndelivered = pickPostdatesSend && agentSlider != nil
                 && request.saveSelection != true && request.thinkingLevel != nil
             // Otherwise the Mac now holds this pick as the chat's own model.
             if !pickUndelivered, request.providerId == selectedProviderId, request.modelId == selectedModelId,
                request.thinkingLevel == selectedThinkingLevel {
-                hasUnsentModelPick = false
+                modelPick.handle(.delivered(attempt.key))
             }
             if !chat.isBotChat, !pickUndelivered {
                 modelPreferenceStore.forgetChat(
@@ -2063,14 +2118,12 @@ final class AidenChatViewModel {
             // Custom, and the next send asks the Mac to keep it. A pick the
             // person made while this send was out wins.
             if keepsSelection, agentSlider != nil, request.saveSelection != true, !chat.isBotChat,
-               !hasUnsentModelPick, modelPickGeneration == pickGeneration, !isRemoved,
-               !(restoredChatPick && attempt.startsWhereNewChatsStart == true),
+               !modelPick.isUnsent, !pickPostdatesSend, !isRemoved,
                let sent = keptSelection(for: attempt) {
                 selectedProviderId = sent.providerId
                 selectedModelId = sent.modelId
                 selectedThinkingLevel = sent.thinkingLevel
-                hasExplicitModelSelection = true
-                hasUnsentModelPick = true
+                modelPick.handle(.heldFromSend)
                 // A Mac forgotten or re-paired while the send was out keeps
                 // nothing here.
                 if coordinator.isRetained(context) {
@@ -2120,7 +2173,8 @@ final class AidenChatViewModel {
                 }
                 accepted = (try? await cache.saveActiveStream(stream, instanceId: instanceId, chatId: chat.id, chatWriteToken: acceptedWriteToken)) ?? true
                 guard accepted else { return }
-                if let draftSession,
+                if !isRecoveryContinue,
+                   let draftSession,
                    draftGeneration == clearedDraftGeneration,
                    draft.isEmpty {
                     _ = try? await draftStore.save("", session: draftSession)
@@ -2146,20 +2200,28 @@ final class AidenChatViewModel {
                     await liveActivities.updateStatus(instanceID: instanceId, streamID: stream.streamId, state: .cancelled)
                 }
                 if coordinator.isLive(context) {
+                    clearSendArrival(messageID: optimisticID, attachments: submittedAttachments)
                     chat.messages.removeAll { $0.id == optimisticID }
                     streamState = nil
                 }
                 return
             }
-            guard !isRemoved, coordinator.isLive(context) else { return }
+            guard !isRemoved else { return }
             pendingSendCoordinator.markAccepted(resetTurnAttempts: true)
+            recoveryContinueAttemptKeys.remove(attempt.key)
             continueInNewChatRefusal = nil
             if chat.messages.contains(where: { $0.id == optimisticID }) {
                 messageRenderIDs[response.message.id] = optimisticID
             }
             chat = acceptedChat
-            if retryAttempt == nil { selectedSkill = nil }
-            if retryAttempt != nil, draft == text || draft.hasPrefix(text + "\n\n") { consumeRunInputDraft(text) }
+            if retryAttempt == nil, !isRecoveryContinue { selectedSkill = nil }
+            if retryAttempt != nil, !isRecoveryContinue, draft == text || draft.hasPrefix(text + "\n\n") { consumeRunInputDraft(text) }
+            guard coordinator.isLive(context) else {
+                // The Mac has the message, but this phone can't follow the reply:
+                // another request found it revoked, or it was paired again.
+                streamState = nil
+                return
+            }
             replaceLiveText("")
             reasoning = ""
             tools = []
@@ -2167,7 +2229,9 @@ final class AidenChatViewModel {
             pendingApproval = nil
             pendingQuestion = nil
             streamState = .queued
-            coordinator.haptics.play(.actionStarted, scope: hapticScope, dedupeKey: "turn-start:\(response.streamId)")
+            if !isDeliveringLaunchSend {
+                coordinator.haptics.play(.actionStarted, scope: hapticScope, dedupeKey: "turn-start:\(response.streamId)")
+            }
             startStreaming(stream, context: context, feedbackPolicy: .localTurn)
         } catch let error where aidenIsCancellation(error) {
             guard !isRemoved, coordinator.isLive(context) else {
@@ -2192,8 +2256,9 @@ final class AidenChatViewModel {
                    isContextLive: { self.coordinator.isLive(context) },
                    onReplaced: { freshKey in
                        // The resend still loses to a pick made while it waited.
-                       if let carried = self.sendPickGeneration, carried.key == attempt.key {
-                           self.sendPickGeneration = (freshKey, carried.generation)
+                       self.modelPick.handle(.sendRekeyed(attempt.key, to: freshKey))
+                       if self.recoveryContinueAttemptKeys.remove(attempt.key) != nil {
+                           self.recoveryContinueAttemptKeys.insert(freshKey)
                        }
                    },
                    onRetry: { [weak self] in
@@ -2206,74 +2271,13 @@ final class AidenChatViewModel {
             if case AidenRemoteClientError.server(let status, let body) = error,
                AidenDraftSendReconciliation.refusalSettlesSend(status: status, code: body.code),
                let session = draftSession {
+                recoveryContinueAttemptKeys.remove(attempt.key)
                 await pendingSendCoordinator.settleDefinitiveRefusal(key: attempt.key, session: session)
             }
             continueInNewChatRefusal = AidenContinueInNewChatRefusal(error: error)
             if pendingSend == nil { presentedError = error.localizedDescription }
             coordinator.haptics.play(.error, scope: hapticScope)
         }
-    }
-
-    /// Both picker callbacks enter here synchronously, before transferring or
-    /// converting selected files. Selection already owns the composer even
-    /// though no upload reference exists yet.
-    @discardableResult
-    func prepareAttachments<Selection>(
-        _ selection: Result<[Selection], Error>,
-        prepare: @escaping @MainActor (Selection) async throws -> AidenAttachmentUpload
-    ) -> Task<Void, Never>? {
-        guard !isReadOnlyPresentation, !isRemoved else { return nil }
-        let selections: [Selection]
-        do {
-            selections = try selection.get()
-        } catch let error where aidenIsCancellation(error) {
-            return nil
-        } catch let error as CocoaError where error.code == .userCancelled {
-            return nil
-        } catch {
-            presentedError = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
-            return nil
-        }
-        let capacity = max(0, 10 - pendingAttachments.count)
-        guard !selections.isEmpty, capacity > 0,
-              isConnected, !isPreparingAttachments, !isUploadingAttachment, !isStarting, !isStreaming,
-              let context = liveOwner else { return nil }
-        composerGeneration &+= 1
-        let preparationID = UUID()
-        attachmentPreparationID = preparationID
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if attachmentPreparationID == preparationID {
-                    attachmentPreparationID = nil
-                    attachmentPreparationTask = nil
-                }
-            }
-            var uploads: [AidenAttachmentUpload] = []
-            var failures = max(0, selections.count - capacity)
-            for selection in selections.prefix(capacity) {
-                guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
-                do {
-                    uploads.append(try await prepare(selection))
-                } catch let error where aidenIsCancellation(error) {
-                    return
-                } catch {
-                    failures += 1
-                }
-            }
-            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  attachmentPreparationID == preparationID else { return }
-            failures += await upload(uploads)
-            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  attachmentPreparationID == preparationID else { return }
-            if failures > 0 {
-                presentedError = failures == 1
-                    ? String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
-                    : String(localized: "\(failures) selected attachments could not be added. Other attachments are still ready to send.")
-            }
-        }
-        attachmentPreparationTask = task
-        return task
     }
 
     /// Synchronously inserts optimistic staging cards and prepares/uploads each
@@ -2294,31 +2298,19 @@ final class AidenChatViewModel {
         let rawImages = ownerServer?.supportsRawUploads == true
 
         composerGeneration &+= 1
-        presentedError = nil
+        handleAlert(.cleared)
         attachmentStagingStore.beginBatch(accepted)
 
-        let preparationID = UUID()
-        let progressID = UUID()
-        attachmentPreparationID = preparationID
-        activeStagingBatchID = preparationID
-        uploadProgressID = progressID
+        let pick = UUID()
+        handleStaging(.picked(pick))
 
         // Inner worker: joined by `onRemovalCleanup`; records deferred revocation
         // without awaiting `joinDeferredUploadRevocation()` to prevent 401 self-deadlock.
         let worker = Task { [weak self] in
             guard let self else { return }
             defer {
-                stagingWorkerTasks.removeValue(forKey: preparationID)
-                batchesKeepingStagedOnCancel.remove(preparationID)
-                if activeStagingBatchID == preparationID {
-                    activeStagingBatchID = nil
-                    isUploadingAttachment = false
-                    attachmentStagingStore.finishBatch()
-                }
-                if uploadProgressID == progressID {
-                    uploadProgressID = nil
-                    uploadProgress = nil
-                }
+                stagingWorkerTasks.removeValue(forKey: pick)
+                handleStaging(.workEnded(pick))
             }
 
             var failedCount = overflowFailures
@@ -2329,7 +2321,7 @@ final class AidenChatViewModel {
                     await cleanupCancelledStagedBatch(
                         promoted: promotedReferences,
                         unpromoted: nil,
-                        batchID: preparationID,
+                        pick: pick,
                         context: context
                     )
                     return
@@ -2370,7 +2362,7 @@ final class AidenChatViewModel {
                     await cleanupCancelledStagedBatch(
                         promoted: promotedReferences,
                         unpromoted: nil,
-                        batchID: preparationID,
+                        pick: pick,
                         context: context
                     )
                     return
@@ -2382,7 +2374,7 @@ final class AidenChatViewModel {
                         await cleanupCancelledStagedBatch(
                             promoted: promotedReferences,
                             unpromoted: nil,
-                            batchID: preparationID,
+                            pick: pick,
                             context: context
                         )
                         return
@@ -2400,14 +2392,14 @@ final class AidenChatViewModel {
                     await cleanupCancelledStagedBatch(
                         promoted: promotedReferences,
                         unpromoted: nil,
-                        batchID: preparationID,
+                        pick: pick,
                         context: context
                     )
                     return
                 }
 
-                if activeStagingBatchID == preparationID {
-                    isUploadingAttachment = true
+                handleStaging(.uploadStarted(pick))
+                if staging.state == .uploading(pick) {
                     uploadProgress = AidenUploadProgress(index: index, count: accepted.count, fraction: 0)
                 }
                 attachmentStagingStore.setPhase(.uploading(0), for: item.id)
@@ -2422,7 +2414,7 @@ final class AidenChatViewModel {
                         progress: { [weak self] fraction in
                             guard let acceptedFraction = percentGate.accept(fraction) else { return }
                             Task { @MainActor in
-                                self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                                self?.recordUploadProgress(acceptedFraction, index: index, pick: pick)
                                 self?.attachmentStagingStore.setPhase(.uploading(acceptedFraction), for: item.id)
                             }
                         }
@@ -2450,7 +2442,7 @@ final class AidenChatViewModel {
                         await cleanupCancelledStagedBatch(
                             promoted: promotedReferences,
                             unpromoted: reference,
-                            batchID: preparationID,
+                            pick: pick,
                             context: context
                         )
                         return
@@ -2470,7 +2462,7 @@ final class AidenChatViewModel {
                         await cleanupCancelledStagedBatch(
                             promoted: promotedReferences,
                             unpromoted: reference,
-                            batchID: preparationID,
+                            pick: pick,
                             context: context
                         )
                         return
@@ -2496,7 +2488,7 @@ final class AidenChatViewModel {
                             await cleanupCancelledStagedBatch(
                                 promoted: promotedReferences,
                                 unpromoted: nil,
-                                batchID: preparationID,
+                                pick: pick,
                                 context: context
                             )
                             return
@@ -2513,7 +2505,7 @@ final class AidenChatViewModel {
                             await cleanupCancelledStagedBatch(
                                 promoted: promotedReferences,
                                 unpromoted: nil,
-                                batchID: preparationID,
+                                pick: pick,
                                 context: context
                             )
                             return
@@ -2528,7 +2520,7 @@ final class AidenChatViewModel {
                     await cleanupCancelledStagedBatch(
                         promoted: promotedReferences,
                         unpromoted: nil,
-                        batchID: preparationID,
+                        pick: pick,
                         context: context
                     )
                     return
@@ -2543,7 +2535,7 @@ final class AidenChatViewModel {
                         await cleanupCancelledStagedBatch(
                             promoted: promotedReferences,
                             unpromoted: nil,
-                            batchID: preparationID,
+                            pick: pick,
                             context: context
                         )
                         return
@@ -2553,7 +2545,7 @@ final class AidenChatViewModel {
             }
 
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  activeStagingBatchID == preparationID else { return }
+                  staging.isWorking(on: pick) else { return }
             if failedCount > 0 {
                 presentedError = failedCount == 1
                     ? String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
@@ -2561,31 +2553,45 @@ final class AidenChatViewModel {
                 coordinator.haptics.play(promotedReferences.isEmpty ? .error : .warning, scope: hapticScope)
             }
         }
-        stagingWorkerTasks[preparationID] = worker
+        stagingWorkerTasks[pick] = worker
 
         // Outer task: awaits the worker, clears preparation gate, then joins
         // any deferred 401 revocation outside `onRemovalCleanup`'s awaited task.
-        let task = Task { [weak self] in
+        return stagingPick.start(pick) { [weak self] in
             await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
             }
             guard let self else { return }
-            if attachmentPreparationID == preparationID {
-                attachmentPreparationID = nil
-                attachmentPreparationTask = nil
-            }
+            stagingPick.finish(pick)
+            handleStaging(.pickEnded(pick))
             await joinDeferredUploadRevocation()
         }
-        attachmentPreparationTask = task
-        return task
+    }
+
+    private func handleStaging(_ event: AidenAttachmentStagingMachine.Event) {
+        let effects = staging.handle(event)
+        if isPreparingAttachments != staging.isPreparing { isPreparingAttachments = staging.isPreparing }
+        if isUploadingAttachment != staging.isUploading { isUploadingAttachment = staging.isUploading }
+        for effect in effects {
+            switch effect {
+            case .cancelWork:
+                attachmentStagingStore.cancelAll()
+                stagingPick.cancel()
+                stagingWorkerTasks.values.forEach { $0.cancel() }
+            case .clearCards:
+                attachmentStagingStore.finishBatch()
+            case .clearProgress:
+                uploadProgress = nil
+            }
+        }
     }
 
     private func cleanupCancelledStagedBatch(
         promoted: [AidenAttachmentReference],
         unpromoted: AidenAttachmentReference?,
-        batchID: UUID,
+        pick: UUID,
         context: AidenRemoteRequestContext
     ) async {
         // An unpromoted upload that raced cancellation is always cleaned up on the Mac.
@@ -2596,7 +2602,7 @@ final class AidenChatViewModel {
         // already moved them out of `pendingAttachments`); removal/revocation cleans all.
         let keepPromoted = !isRemoved
             && coordinator.isLive(context)
-            && batchesKeepingStagedOnCancel.contains(batchID)
+            && staging.keepsUploads(of: pick)
         guard !keepPromoted else { return }
         for reference in promoted {
             await cleanupOwnedAttachment(reference.id)
@@ -2613,35 +2619,7 @@ final class AidenChatViewModel {
     }
 
     func cancelAttachmentPreparation() {
-        if !isRemoved, let batchID = activeStagingBatchID {
-            batchesKeepingStagedOnCancel.insert(batchID)
-        }
-        attachmentStagingStore.cancelAll()
-        activeStagingBatchID = nil
-        attachmentPreparationTask?.cancel()
-        attachmentPreparationTask = nil
-        attachmentPreparationID = nil
-        stagingWorkerTasks.values.forEach { $0.cancel() }
-        if uploadTask == nil {
-            isUploadingAttachment = false
-            uploadProgressID = nil
-            uploadProgress = nil
-        }
-    }
-
-    @discardableResult
-    func upload(_ uploads: [AidenAttachmentUpload]) async -> Int {
-        guard uploadTask == nil, !isRemoved else { return uploads.count }
-        let task = Task { await performUpload(uploads) }
-        uploadTask = task
-        let failures = await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        uploadTask = nil
-        await joinDeferredUploadRevocation()
-        return failures
+        handleStaging(.stopped)
     }
 
     private func deferUploadRevocation(_ error: Error, context: AidenRemoteRequestContext) -> Bool {
@@ -2679,112 +2657,9 @@ final class AidenChatViewModel {
         if uploadRevocationTask == revocation { uploadRevocationTask = nil }
     }
 
-    private func performUpload(_ uploads: [AidenAttachmentUpload]) async -> Int {
-        guard !uploads.isEmpty else { return 0 }
-        guard !isReadOnlyPresentation, !isRemoved else { return uploads.count }
-        guard isConnected, !isUploadingAttachment, !isStreaming, pendingAttachments.count < 10 else {
-            return uploads.count
-        }
-        guard let context = liveOwner else { return uploads.count }
-        guard let uploadClient = try? coordinator.remoteClient(for: context) else { return uploads.count }
-        let imageWriteToken = cache.reserveChatWrite()
-        composerGeneration &+= 1
-        isUploadingAttachment = true
-        presentedError = nil
-        let progressID = UUID()
-        uploadProgressID = progressID
-        stopKeepsStagedUploads = false
-        defer {
-            isUploadingAttachment = false
-            if uploadProgressID == progressID {
-                uploadProgressID = nil
-                uploadProgress = nil
-            }
-        }
-        // Revision 50: a Mac that granted `attachments:raw` takes a picture as its own bytes.
-        let rawImages = ownerServer?.supportsRawUploads == true
-        let batch = Array(uploads.prefix(10 - pendingAttachments.count))
-        var failedCount = 0
-        var acceptedReferences: [AidenAttachmentReference] = []
-        for (index, upload) in batch.enumerated() {
-            if isRemoved || Task.isCancelled {
-                await cleanupCancelledUpload(acceptedReferences)
-                return uploads.count
-            }
-            uploadProgress = AidenUploadProgress(index: index, count: batch.count, fraction: 0)
-            do {
-                let reference = try await uploadClient.uploadAttachment(
-                    chatId: chat.id,
-                    upload: upload,
-                    rawImages: rawImages,
-                    progress: { [weak self] fraction in
-                        Task { @MainActor in
-                            self?.recordUploadProgress(fraction, index: index, id: progressID)
-                        }
-                    }
-                )
-                guard reference.isValid() else { throw AidenRemoteClientError.invalidResponse }
-                ownedUploadReferences[reference.id] = (reference, context, uploadClient)
-                guard !isRemoved, coordinator.isLive(context) else {
-                    acceptedReferences.append(reference)
-                    await cleanupCancelledUpload(acceptedReferences)
-                    return uploads.count
-                }
-                if Task.isCancelled {
-                    acceptedReferences.append(reference)
-                    await cleanupCancelledUpload(acceptedReferences)
-                    return uploads.count
-                }
-                pendingAttachments.append(reference)
-                acceptedReferences.append(reference)
-                if case .image(_, let mimeType, let data) = upload {
-                    let attachment = AidenMessageAttachment(
-                        id: reference.id,
-                        name: reference.name,
-                        mimeType: mimeType,
-                        kind: .image,
-                        size: reference.size
-                    )
-                    if isRemoved || Task.isCancelled {
-                        await cleanupCancelledUpload(acceptedReferences)
-                        return uploads.count
-                    }
-                    _ = try? await cache.saveAttachmentImage(
-                        data,
-                        instanceId: instanceId,
-                        deviceId: context.deviceId,
-                        chatId: chat.id,
-                        attachment: attachment,
-                        writeToken: imageWriteToken
-                    )
-                    if isRemoved || Task.isCancelled {
-                        await cleanupCancelledUpload(acceptedReferences)
-                        return uploads.count
-                    }
-                }
-            } catch let error where aidenIsCancellation(error) {
-                await cleanupCancelledUpload(acceptedReferences)
-                return uploads.count
-            } catch {
-                if deferUploadRevocation(error, context: context) {
-                    return uploads.count
-                }
-                guard !isRemoved, coordinator.isLive(context) else { return uploads.count }
-                failedCount += 1
-            }
-        }
-        if failedCount > 0 {
-            presentedError = failedCount == 1
-                ? String(localized: "One attachment could not be uploaded. Other attachments are still ready to send.")
-                : String(localized: "\(failedCount) attachments could not be uploaded. Other attachments are still ready to send.")
-            coordinator.haptics.play(acceptedReferences.isEmpty ? .error : .warning, scope: hapticScope)
-        }
-        return failedCount
-    }
-
     /// A late report from an earlier upload or batch never moves the bar back.
-    private func recordUploadProgress(_ fraction: Double, index: Int, id: UUID) {
-        guard uploadProgressID == id, let current = uploadProgress, current.index == index,
+    private func recordUploadProgress(_ fraction: Double, index: Int, pick: UUID) {
+        guard staging.state == .uploading(pick), let current = uploadProgress, current.index == index,
               let next = current.advanced(to: fraction) else { return }
         uploadProgress = next
     }
@@ -2793,19 +2668,7 @@ final class AidenChatViewModel {
     /// reached the Mac stays ready to send, as on Android.
     func cancelUploads() {
         guard isUploadingAttachment || isPreparingAttachments || !stagingAttachments.isEmpty else { return }
-        stopKeepsStagedUploads = true
         cancelAttachmentPreparation()
-        uploadTask?.cancel()
-    }
-
-    private func cleanupCancelledUpload(
-        _ references: [AidenAttachmentReference]
-    ) async {
-        // A closed chat drops everything; Stop keeps the attachments already shown.
-        let kept = stopKeepsStagedUploads && !isRemoved ? Set(pendingAttachments.map(\.id)) : []
-        for reference in references where !kept.contains(reference.id) {
-            await cleanupOwnedAttachment(reference.id)
-        }
     }
 
     private func cleanupOwnedAttachment(_ id: String) async {
@@ -2834,11 +2697,6 @@ final class AidenChatViewModel {
         // Do not await a purge from the lifetime cleanup that purge joins. The
         // upload caller joins the owned task instead.
         startDeferredUploadRevocation()
-    }
-
-    @discardableResult
-    func upload(_ upload: AidenAttachmentUpload) async -> Int {
-        await self.upload([upload])
     }
 
     func removeAttachment(_ attachment: AidenAttachmentReference) async {
@@ -2933,37 +2791,42 @@ final class AidenChatViewModel {
         await start()
     }
 
-    /// Home's Send: `prompt` goes in the composer now and is sent once the
-    /// chat can send (`sendForLaunch()`), with no second press.
+    /// A new-chat composer's Send: its words go in this composer now, and all
+    /// of it is sent once the chat can send (`sendForLaunch()`), with no
+    /// second press.
     func queueLaunchSend(_ launch: AidenLaunchSend) {
-        let prompt = launch.prompt
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        launchSendPrompt = prompt
+        guard !launch.isEmpty else { return }
+        launchSend = launch
         hasLaunchSend = true
-        // Home chose New worktree: the first message makes it, as the chip in
-        // the chat would. Send drops it with a reason if the chat stops
+        // That composer chose New worktree: the first message makes it, as the
+        // chip in the chat would. Send drops it with a reason if the chat stops
         // qualifying first.
         if launch.inNewWorktree { startsInNewWorktree = true }
-        if draft.isEmpty, pendingAttachments.isEmpty { draft = prompt }
+        if let model = launch.model {
+            modelPick.handle(.picked)
+            selectedProviderId = model.providerId
+            selectedModelId = model.modelId
+            selectedThinkingLevel = model.thinkingLevel
+        }
+        if draft.isEmpty, pendingAttachments.isEmpty { draft = launch.prompt }
     }
 
     /// The chat can send and knows its models: a send before the catalog
     /// lands has no Agent Slider, so it would drop the stop Home showed.
     var isReadyForLaunchSend: Bool {
-        canSend && (catalog != nil || hasSettledModelCatalog)
+        canTakeTurn && (canSend || launchSend?.files.isEmpty == false) && (catalog != nil || hasSettledModelCatalog)
     }
 
-    /// Sends Home's prompt the first time the chat can. Consumed then, so a
-    /// remount never sends it twice, and only sent while the composer still
-    /// holds exactly it: words the person changed in the meantime stay theirs.
+    /// Sends what was queued the first time the chat can. Consumed then, so a
+    /// remount never sends it twice.
     func sendForLaunch() {
-        guard let prompt = launchSendPrompt, isReadyForLaunchSend else { return }
-        launchSendPrompt = nil
-        guard draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                == prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-              pendingAttachments.isEmpty else { return }
+        guard let launch = launchSend, isReadyForLaunchSend else { return }
+        launchSend = nil
+        guard pendingAttachments.isEmpty,
+              draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                  == launch.prompt.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
         // Not the composer's task: the send outlives the view that started it.
-        launchSendTask = Task { await self.send() }
+        launchSendTask = Task { await self.deliver(launch) }
     }
 
     /// One-shot launch admission for opening the in-app camera picker from a
@@ -3126,6 +2989,7 @@ final class AidenChatViewModel {
             if lastRunInputAttempt == attempt { lastRunInputAttempt = nil }
             if AidenRunInputPresentation.consumesDraft(result) {
                 if retry { consumeRunInputDraft(text) } else { persistDraftNow() }
+                explicitSendCount &+= 1
                 if let receipt = AidenRunInputPresentation.receipt(for: result) {
                     showRunInputReceipt(receipt)
                 }
@@ -3218,19 +3082,13 @@ final class AidenChatViewModel {
         return value
     }
 
-    var skillCatalog: [AidenRemoteSkillCatalogEntry] = []
+    /// What was read, and the workspace it is about.
+    var loadedSkills: (workspaceId: String, entries: [AidenRemoteSkillCatalogEntry])?
     var selectedSkill: AidenRemoteSkillCatalogEntry?
-    var skillCatalogLoaded = false
-    var skillCatalogRetryPending = true
     var mentionAgents: [AidenRemoteChatAgent]?
-    var mentionAgentsLoaded = false
-    var mentionAgentsRetryPending = true
-    var mentionFiles: [AidenWorkspaceFileEntry] = []
-    var mentionFilesLoaded = false
-    var mentionFilesRetryPending = true
-    @ObservationIgnored var skillCatalogTask: Task<Void, Never>?
-    @ObservationIgnored var mentionAgentsTask: Task<Void, Never>?
-    @ObservationIgnored var mentionFilesTask: Task<Void, Never>?
+    var loadedMentionFiles: (workspaceId: String, entries: [AidenWorkspaceFileEntry])?
+    @ObservationIgnored var suggestionLoads: [AidenSuggestionSource: AidenSuggestionLoadMachine] = [:]
+    @ObservationIgnored var suggestionReads: [AidenSuggestionSource: AidenTaskSlot<UUID>] = [:]
 
     private func consumeRunInputDraft(_ text: String) {
         let remaining = AidenRunInputPresentation.consumedDraft(submitted: text, current: draft)
@@ -3307,14 +3165,14 @@ final class AidenChatViewModel {
               let card = approval.card, card.buttons.contains(button),
               button.decision == .deny || button.offeredScope == .once || approval.scopes.contains(button.offeredScope) else { return }
         await respondToApproval(button.decision, approvalID: approvalID, scope: button.offeredScope) {
-            self.approvalAnsweredButton = button
+            self.handleApprovalCard(.answered(button))
         }
     }
 
     /// An answer the Mac didn't confirm takes its answered line back; a card
     /// the refresh restores would replace it anyway.
     func retractApprovalAnsweredLine() {
-        approvalAnsweredButton = nil
+        handleApprovalCard(.answerUnconfirmed)
     }
 
     func respondToApproval(
@@ -3327,6 +3185,9 @@ final class AidenChatViewModel {
               let approval = pendingApproval, approval.id == approvalID else { return }
         guard approval.expiresAt > Date() else {
             pendingApproval = nil
+            if let streamID = activeStreamID, let context = liveOwner {
+                await restorePendingApproval(streamID: streamID, context: context)
+            }
             return
         }
         if activeStreamID == nil, foreignRun != nil {
@@ -3379,7 +3240,8 @@ final class AidenChatViewModel {
                 }
                 return
             }
-            coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
+            let hapticEvent: AidenHapticEvent = decision == .allow ? .success : .soft
+            coordinator.haptics.play(hapticEvent, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
         } catch let error where aidenIsCancellation(error) {
             guard !isRemoved, coordinator.isLive(context), activeStreamID == streamID,
                   streamState?.isTerminal != true else { return }
@@ -3444,7 +3306,7 @@ final class AidenChatViewModel {
                 }
                 return
             }
-            coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
+            coordinator.haptics.play(.soft, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
             guard coordinator.isLive(context), activeStreamID == streamID,
@@ -3505,21 +3367,19 @@ final class AidenChatViewModel {
         // The slider came or went since the last resolution, whichever refresh
         // brought it. The level the model menu filled in was derived, not
         // chosen: resolve afresh so the chat lands on the slider's terms.
-        if catalog != nil, (agentSlider != nil) != resolvedWithAgentSlider, !hasExplicitModelSelection {
+        if catalog != nil, (agentSlider != nil) != resolvedWithAgentSlider, !modelPick.isPicked {
             selectedProviderId = nil
             selectedModelId = nil
             selectedThinkingLevel = nil
         }
         // An unsent pick made in this chat before it was last closed wins
         // like a pick made now.
-        if !hasExplicitModelSelection, !isReadOnlyFixture, !chat.isBotChat, !chat.messages.isEmpty,
+        if !modelPick.isPicked, !isReadOnlyFixture, !chat.isBotChat, !chat.messages.isEmpty,
            let pick = modelPreferenceStore.chatSelection(for: instanceId, chatID: chat.id) {
             selectedProviderId = pick.providerId
             selectedModelId = pick.modelId
             selectedThinkingLevel = pick.thinkingLevel
-            hasExplicitModelSelection = true
-            hasUnsentModelPick = true
-            restoredChatPick = true
+            modelPick.handle(.restored)
         }
         var selection = AidenChatModelAuthority.resolvedSelection(
             chat: chat,
@@ -3527,10 +3387,10 @@ final class AidenChatViewModel {
             selectedProviderId: selectedProviderId,
             selectedModelId: selectedModelId,
             selectedThinkingLevel: selectedThinkingLevel,
-            remembered: hasExplicitModelSelection || isReadOnlyFixture || chat.isBotChat
+            remembered: modelPick.isPicked || isReadOnlyFixture || chat.isBotChat
                 ? nil
                 : modelPreferenceStore.selection(for: instanceId),
-            hasExplicitSelection: hasExplicitModelSelection,
+            hasExplicitSelection: modelPick.isPicked,
             exactLevels: agentSlider != nil
         )
         // A new chat's first send that named no level, out or waiting to
@@ -3538,7 +3398,7 @@ final class AidenChatViewModel {
         // is not one the Mac has given a level yet. A pick the person made
         // since wins, and so does a level or model the Mac has given the chat
         // since (`keptSelection` then holds nothing).
-        if !hasExplicitModelSelection, let attempt = sendInFlight ?? pendingSend,
+        if !modelPick.isPicked, let attempt = sendInFlight ?? pendingSend,
            attempt.startsWhereNewChatsStart == true, attempt.request.saveSelection != true,
            attempt.request.thinkingLevel == nil, let kept = keptSelection(for: attempt) {
             selection = kept
@@ -3550,13 +3410,16 @@ final class AidenChatViewModel {
     }
 
     private func showRecoveryWarning(_ message: String) {
-        presentedError = message
-        recoveryWarning = message
+        handleAlert(.recoveryFailed(message))
     }
 
     private func clearRecoveryWarning() {
-        if let recoveryWarning, presentedError == recoveryWarning { presentedError = nil }
-        recoveryWarning = nil
+        handleAlert(.recovered)
+    }
+
+    private func handleAlert(_ event: AidenChatAlertMachine.Event) {
+        alert.handle(event)
+        if alertMessage != alert.message { alertMessage = alert.message }
     }
 
     private func restoreStreamIfNeeded(needed: Bool) async {
@@ -3627,19 +3490,30 @@ final class AidenChatViewModel {
         feedbackPolicy: AidenStreamFeedbackPolicy
     ) {
         guard !isRemoved else { return }
-        terminalReconciliationTask?.cancel()
-        terminalReconciliationTask = nil
-        streamTask?.cancel()
+        terminalReconciliation.cancel()
+        streamReader.cancel()
         activeStreamID = stream.streamId
         lastLocalTurnId = stream.turnId
         if streamState == nil { streamState = .reconciling }
-        streamTask = Task { [weak self] in
-            await self?.consume(stream, context: context, feedbackPolicy: feedbackPolicy)
+        let reader = UUID()
+        handleOwnedStream(.readerStarted(reader))
+        streamReader.start(reader) { [weak self] in
+            await self?.consume(stream, as: reader, context: context, feedbackPolicy: feedbackPolicy)
+            self?.streamReader.finish(reader)
+            self?.handleOwnedStream(.readerReturned(reader))
         }
+    }
+
+    @discardableResult
+    private func handleOwnedStream(_ event: AidenOwnedStreamMachine.Event) -> [AidenOwnedStreamMachine.Effect] {
+        let effects = ownedStream.handle(event)
+        if isWaitingForNetwork != ownedStream.isWaitingForNetwork { isWaitingForNetwork = ownedStream.isWaitingForNetwork }
+        return effects
     }
 
     private func consume(
         _ original: AidenChatCache.ActiveStream,
+        as reader: AidenOwnedStreamMachine.ReaderID,
         context: AidenRemoteRequestContext,
         feedbackPolicy: AidenStreamFeedbackPolicy
     ) async {
@@ -3648,7 +3522,7 @@ final class AidenChatViewModel {
         var recovery = AidenStreamNetworkRecovery(path: networkPath ?? AidenNetworkAvailability())
         let streamID = original.streamId
         let onWaiting: (Bool) async -> Void = { [weak self] waiting in
-            await self?.setWaitingForNetwork(waiting, streamID: streamID)
+            await self?.setWaitingForNetwork(waiting, reader: reader, streamID: streamID)
         }
         while !Task.isCancelled && coordinator.isLive(context) && activeStreamID == stream.streamId {
             do {
@@ -3767,27 +3641,13 @@ final class AidenChatViewModel {
         }
     }
 
-    /// What a left-behind chat stopped doing. The cached stream record stays,
-    /// so a fresh model for this chat restores the run as it does after a relaunch.
-    private enum LeftBehindWork {
-        case stream(AidenChatCache.ActiveStream, AidenStreamFeedbackPolicy)
-        case reconciliation(streamID: String)
-
-        var streamID: String {
-            switch self {
-            case .stream(let stream, _): stream.streamId
-            case .reconciliation(let streamID): streamID
-            }
-        }
-    }
-
     /// Ends a failed retry loop once nothing would ever come back for it. A
     /// loop holds the model, so without this an unreachable machine keeps a
     /// closed chat and its requests going for good. Runs without suspending:
-    /// the view coming back must find either a running loop or `leftBehindWork`.
-    private func stopIfLeftBehind(_ work: LeftBehindWork) -> Bool {
+    /// the view coming back must find either a running loop or what it left behind.
+    private func stopIfLeftBehind(_ work: AidenOwnedStreamMachine.LeftBehindWork) -> Bool {
         guard isLeftBehind else { return false }
-        leftBehindWork = work
+        handleOwnedStream(.leftBehind(work))
         Task { [liveActivities, instanceId] in
             await liveActivities.markStale(instanceID: instanceId, streamID: work.streamID)
         }
@@ -3801,35 +3661,39 @@ final class AidenChatViewModel {
         if !isReadOnlyFixture {
             coordinator.setOnScreen(present, view: self, instanceId: owner.instanceId)
         }
-        guard present, let work = leftBehindWork else { return }
-        leftBehindWork = nil
-        guard !isRemoved, activeStreamID == work.streamID, let context = liveOwner else { return }
-        switch work {
-        case .stream(let stream, let feedbackPolicy):
-            startStreaming(stream, context: context, feedbackPolicy: feedbackPolicy)
-        case .reconciliation(let streamID):
-            scheduleTerminalReconciliation(expectedStreamID: streamID, context: context)
+        guard present else { return }
+        for case .resume(let work) in handleOwnedStream(.viewReturned) {
+            guard !isRemoved, let context = liveOwner else { return }
+            switch work {
+            case .stream(let stream, let feedbackPolicy):
+                startStreaming(stream, context: context, feedbackPolicy: feedbackPolicy)
+            case .reconciliation(let streamID):
+                scheduleTerminalReconciliation(expectedStreamID: streamID, context: context)
+            }
         }
     }
 
     /// Await the stream loop and any reconciliation after it, without starting
     /// or cancelling either.
     func waitForStreamWork() async {
-        await streamTask?.value
-        await terminalReconciliationTask?.value
+        await streamReader.task?.value
+        await terminalReconciliation.task?.value
     }
 
-    private func setWaitingForNetwork(_ waiting: Bool, streamID: String) async {
-        if waiting {
-            guard !isRemoved, activeStreamID == streamID else { return }
-            networkWaitStreamID = streamID
-            // Losing the network is not an error: drop any recovery warning so
-            // the composer shows no banner while the run waits.
-            clearRecoveryWarning()
-            await liveActivities.markStale(instanceID: instanceId, streamID: streamID)
-        } else if networkWaitStreamID == streamID {
-            networkWaitStreamID = nil
+    private func setWaitingForNetwork(
+        _ waiting: Bool,
+        reader: AidenOwnedStreamMachine.ReaderID,
+        streamID: String
+    ) async {
+        guard waiting else {
+            handleOwnedStream(.networkReturned(reader))
+            return
         }
+        guard !isRemoved, handleOwnedStream(.networkLost(reader)).contains(.showNetworkLost) else { return }
+        // Losing the network is not an error: drop any recovery warning so
+        // the composer shows no banner while the run waits.
+        clearRecoveryWarning()
+        await liveActivities.markStale(instanceID: instanceId, streamID: streamID)
     }
 
     private func apply(
@@ -3848,7 +3712,7 @@ final class AidenChatViewModel {
         // end of the reply jump. A snapshot replaces or suppresses live text,
         // so buffered fragments must be dropped rather than flushed first.
         if event.type == .done {
-            if gapRecoveryStreamID != event.streamId {
+            if !ownedStream.missedEvents(of: event.streamId) {
                 finishStreamingReveal()
             }
         } else if event.type != .textDelta, event.type != .heartbeat, event.type != .snapshot {
@@ -3878,7 +3742,7 @@ final class AidenChatViewModel {
         guard let payload = event.payload else { return }
         switch event.type {
         case .snapshot:
-            let alreadyInGapRecovery = gapRecoveryStreamID == event.streamId
+            let alreadyInGapRecovery = ownedStream.missedEvents(of: event.streamId)
             let isReset = payload.reason == .reset && !hasSequenceGap && !alreadyInGapRecovery
             replaceLiveText("")
             reasoning = ""
@@ -3887,7 +3751,7 @@ final class AidenChatViewModel {
                 await reconcileChat(context: context)
                 break
             }
-            gapRecoveryStreamID = event.streamId
+            handleOwnedStream(.eventsMissed(streamID: event.streamId))
             if !alreadyInGapRecovery {
                 tools = []
                 activityTimeline = nil
@@ -3909,7 +3773,7 @@ final class AidenChatViewModel {
                     )
                     break
                 }
-                if gapRecoveryStreamID == event.streamId,
+                if ownedStream.missedEvents(of: event.streamId),
                    pendingApproval != nil || pendingQuestion != nil {
                     await restorePendingApproval(
                         streamID: event.streamId,
@@ -3930,7 +3794,7 @@ final class AidenChatViewModel {
                 await publishLiveActivityStatus(streamID: event.streamId, state: state)
             }
         case .textDelta:
-            if gapRecoveryStreamID == event.streamId {
+            if ownedStream.missedEvents(of: event.streamId) {
                 if pendingApproval == nil, pendingQuestion == nil {
                     streamState = .running
                 }
@@ -3942,7 +3806,7 @@ final class AidenChatViewModel {
                 await liveActivities.appendResponse(payload.text ?? "", instanceID: instanceId, streamID: event.streamId)
             }
         case .reasoningDelta:
-            guard gapRecoveryStreamID != event.streamId else { break }
+            guard !ownedStream.missedEvents(of: event.streamId) else { break }
             reasoning += payload.text ?? ""
             if AidenQuietOpenChat.publishesAmbientProgress(isChatForegrounded: isAmbientSurfaceQuiet) {
                 await liveActivities.reasoning(instanceID: instanceId, streamID: event.streamId)
@@ -3981,7 +3845,7 @@ final class AidenChatViewModel {
             // The terminal chat reconciliation renders the durable, fixed-copy
             // outcome inline. Avoid covering that actionable state with a
             // second generic modal alert.
-            presentedError = nil
+            handleAlert(.cleared)
             streamState = .error
             alertRun(.failed, id: event.streamId)
             if feedbackPolicy.allowsFeedback {
@@ -4013,7 +3877,7 @@ final class AidenChatViewModel {
         case .done:
             pendingApproval = nil
             pendingQuestion = nil
-            if gapRecoveryStreamID == event.streamId,
+            if ownedStream.missedEvents(of: event.streamId),
                let messageId = payload.messageId,
                chat.messages.contains(where: { $0.id == messageId }) {
                 clearLiveOutput()
@@ -4459,6 +4323,7 @@ final class AidenChatViewModel {
             }
         ) else { return false }
         hasOlderMessages = hasOlder
+        if !hasOlder { earlierMessagesError = nil }
         hasSettledTranscriptWindow = true
         scheduleVisualSnapshotRefresh(context: context)
         return true
@@ -4468,10 +4333,9 @@ final class AidenChatViewModel {
     /// visual snapshot the Mac is capturing. One schedule runs at a time; the
     /// re-reads it makes come back through here and are absorbed by it.
     private func scheduleVisualSnapshotRefresh(context: AidenRemoteRequestContext) {
-        guard visualSnapshotRefreshTask == nil, nextVisualSnapshotRefreshDelay(attempt: 0) != nil else { return }
+        guard !visualSnapshotRefresh.isRunning, nextVisualSnapshotRefreshDelay(attempt: 0) != nil else { return }
         let refreshID = UUID()
-        visualSnapshotRefreshID = refreshID
-        visualSnapshotRefreshTask = Task { [weak self] in
+        visualSnapshotRefresh.start(refreshID) { [weak self] in
             var attempt = 0
             while true {
                 guard !Task.isCancelled,
@@ -4483,9 +4347,7 @@ final class AidenChatViewModel {
                 guard !Task.isCancelled, let model = self,
                       await model.rereadForVisualSnapshots(context: context) else { break }
             }
-            guard let model = self, model.visualSnapshotRefreshID == refreshID else { return }
-            model.visualSnapshotRefreshTask = nil
-            model.visualSnapshotRefreshID = nil
+            self?.visualSnapshotRefresh.finish(refreshID)
         }
     }
 
@@ -4521,19 +4383,18 @@ final class AidenChatViewModel {
     /// Stop waiting for late snapshots: the chat left the screen, the app went
     /// to the background, or a new turn started. The next load re-arms it.
     func stopVisualSnapshotRefresh() {
-        visualSnapshotRefreshTask?.cancel()
-        visualSnapshotRefreshTask = nil
-        visualSnapshotRefreshID = nil
+        visualSnapshotRefresh.cancel()
     }
 
     /// Page back one window from the oldest message on screen. If the Mac no
     /// longer has that message (`revision_conflict`), reload from the newest.
-    func loadEarlierMessages() async {
+    func loadEarlierMessages(isAutomatic: Bool = false) async {
         guard !isReadOnlyFixture, hasOlderMessages, !isLoadingEarlierMessages, !isRemoved,
               ownerServer?.supportsChatMessagesWindow == true,
               let context = liveOwner,
               coordinator.isLive(context),
               let cursor = AidenTranscriptWindowing.earlierCursor(in: chat.messages) else { return }
+        earlierMessagesError = nil
         isLoadingEarlierMessages = true
         defer { isLoadingEarlierMessages = false }
         do {
@@ -4548,6 +4409,7 @@ final class AidenChatViewModel {
             let presentation = AidenTranscriptWindowing.prepending(page, to: chat.messages)
             chat.messages = presentation.messages
             hasOlderMessages = presentation.hasOlder
+            earlierMessagesError = nil
         } catch let error where aidenIsCancellation(error) {
             return
         } catch {
@@ -4556,7 +4418,10 @@ final class AidenChatViewModel {
             if Self.isRevisionConflict(error) {
                 await reloadLatestTranscriptWindow(context: context)
             } else {
-                presentedError = error.localizedDescription
+                earlierMessagesError = error.localizedDescription
+                if !isAutomatic {
+                    presentedError = error.localizedDescription
+                }
             }
         }
     }
@@ -4609,17 +4474,11 @@ final class AidenChatViewModel {
     }
 
     private func schedulePendingTitleRefresh(context: AidenRemoteRequestContext) {
-        guard titleRefreshTask == nil else { return }
+        guard !titleRefresh.isRunning else { return }
         let refreshID = UUID()
-        titleRefreshID = refreshID
-        titleRefreshTask = Task { [weak self] in
+        titleRefresh.start(refreshID) { [weak self] in
             guard let self else { return }
-            defer {
-                if titleRefreshID == refreshID {
-                    titleRefreshTask = nil
-                    titleRefreshID = nil
-                }
-            }
+            defer { titleRefresh.finish(refreshID) }
             for delay in AidenChatTitleReconciliation.retryMilliseconds {
                 do {
                     try await Task.sleep(for: .milliseconds(delay))
@@ -4728,10 +4587,11 @@ final class AidenChatViewModel {
         expectedStreamID: String,
         context: AidenRemoteRequestContext
     ) {
-        guard terminalReconciliationTask == nil else { return }
-        terminalReconciliationTask = Task { [weak self] in
+        guard !terminalReconciliation.isRunning else { return }
+        let reconciliationID = UUID()
+        terminalReconciliation.start(reconciliationID) { [weak self] in
             guard let self else { return }
-            defer { terminalReconciliationTask = nil }
+            defer { terminalReconciliation.finish(reconciliationID) }
             var attempt = 0
             while !Task.isCancelled && coordinator.isLive(context) && activeStreamID == expectedStreamID {
                 do {

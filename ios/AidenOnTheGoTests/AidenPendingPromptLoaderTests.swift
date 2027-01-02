@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import AidenOnTheGo
 
@@ -517,6 +518,182 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         await eventually("the card to leave its skeleton") { loader.entry(for: row)?.prompt != nil }
     }
 
+    func testAnAnswerStoppedOnItsWayPutsThePromptBackWithoutSayingSo() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+        let before = loader.entry(for: row)
+        loader.answer(row, choice: try XCTUnwrap(try loadedApproval(loader, row).choices.last))
+        await eventually("the answer to go out") { machine.answersOut == 1 }
+
+        machine.settleAnswer(with: URLError(.cancelled))
+        await eventually("the prompt to come back") { loader.entry(for: row) == before }
+        XCTAssertNil(loader.failures[row])
+        XCTAssertTrue(loader.answeredVersions.isEmpty)
+    }
+
+    func testAMachineOutOfReachWhenItsTurnComesLeavesTheRowPlainAndReadsItLater() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let rows = (1...4).map { id("chat-\($0)") }
+        for row in rows { loader.appear(row, key: "v1") }
+        XCTAssertEqual(machine.readCount, 3)
+
+        machine.access = .none
+        loader.disappear(rows[0])
+        XCTAssertNil(loader.entry(for: rows[3]), "Its skeleton waits on a read that isn't coming")
+        XCTAssertEqual(machine.readCount, 3)
+
+        machine.access = full
+        loader.appear(rows[3], key: "v1")
+        XCTAssertEqual(loader.entry(for: rows[3]), .loading)
+        XCTAssertEqual(machine.readCount, 4)
+    }
+
+    func testLeavingTheListStopsReadsAndKeepsPrompts() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let rows = (1...5).map { id("chat-\($0)") }
+        for row in rows { loader.appear(row, key: "v1") }
+        machine.send(try approvalEvent(), to: rows[0])
+        await eventually("the approval") { loader.entry(for: rows[0])?.prompt != nil }
+
+        loader.stopReading()
+
+        XCTAssertNotNil(loader.entry(for: rows[0])?.prompt)
+        for row in rows.dropFirst() { XCTAssertNil(loader.entry(for: row)) }
+        let reads = machine.readCount
+        loader.appear(rows[0], key: "v1")
+        XCTAssertEqual(machine.readCount, reads, "A prompt already read isn't read again")
+        loader.appear(rows[1], key: "v1")
+        XCTAssertEqual(machine.readCount, reads + 1)
+    }
+
+    /// A row can leave the list while its answer is out, as when the machine
+    /// drops for a moment. The machine still took the answer.
+    func testAnAnswerThatLandsAfterItsRowLeftStillCounts() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let row = id("chat-1"), lost = id("chat-2")
+        for row in [row, lost] {
+            loader.appear(row, key: "v1")
+            machine.send(try approvalEvent(), to: row)
+            await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+            loader.answer(row, choice: try XCTUnwrap(try loadedApproval(loader, row).choices.last))
+        }
+        await eventually("the answers to go out") { machine.answersOut == 2 }
+
+        loader.retain([])
+        XCTAssertNil(loader.entry(for: row))
+        machine.settleAnswer()
+        machine.settleAnswer(with: try serverError(409, code: "approval_resolved", details: #","details":{"decision":"deny"}"#))
+
+        await eventually("both Live Activities to hear of it") { machine.settlements.count == 2 }
+        XCTAssertEqual(machine.settlements, [
+            .approval(approvalID: "approval-1", decision: .allow),
+            .approval(approvalID: "approval-1", decision: .deny),
+        ])
+        XCTAssertEqual(machine.refreshed, [row, lost], "The rows' machine wasn't read again")
+        XCTAssertNil(loader.entry(for: row), "A row that left got a card back")
+        XCTAssertTrue(loader.failures.isEmpty)
+    }
+
+    /// A read that failed or ran out of time says nothing of the run, so the
+    /// row reads it again the next time it shows.
+    func testAReadThatFailedIsTriedAgainWhenTheRowShowsAgain() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(
+            source: machine.source, readTimeout: .milliseconds(80), settleDelay: .milliseconds(20), retryDelay: .milliseconds(20)
+        )
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        await eventually("the read to run out of time") { loader.entry(for: row) == .unavailable }
+
+        try await Task.sleep(for: .milliseconds(100))
+        loader.appear(row, key: "v1")
+        XCTAssertEqual(machine.readCount, 2, "One timeout hid the prompt until the row changed")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+
+        // A run that answered and has nothing open isn't asked again.
+        let idle = id("chat-2")
+        loader.appear(idle, key: "v1")
+        machine.send(try endedEvent(), to: idle)
+        await eventually("the run's end") { loader.entry(for: idle) == .unavailable }
+        loader.appear(idle, key: "v1")
+        XCTAssertEqual(machine.readCount, 3)
+    }
+
+    private struct PromptList: View {
+        let id: AidenHostObjectID
+        let revision: String
+        let loader: AidenPendingPromptLoader
+
+        var body: some View {
+            let now = Date(timeIntervalSince1970: 1_793_000_000)
+            let summary = AidenChatSummary(
+                id: id.objectId, workspaceId: "alpha", title: "Chat", titlePending: false,
+                createdAt: now, updatedAt: now, revision: revision, activity: .active,
+                rowState: .needsApproval, unread: false, lastRunFailed: false, inbox: AidenChatInboxSignals()
+            )
+            let row = AidenUnifiedInboxRow(
+                id: id, content: .chat(summary, .hidden(now)), isOnline: true, isPinned: false, workspaceName: nil,
+                offer: AidenInboxRowOffer(markRead: false, done: false, snooze: false, alsoMarkRead: false)
+            )
+            List {
+                AidenInboxPromptRow(row: row, summary: summary, loader: loader, open: {}) { Text("Plain") }
+            }
+            .environment(AidenHapticCenter())
+        }
+    }
+
+    /// The card gives way to the plain row when its read fails. That is one row
+    /// changing its look, not a row coming back on screen.
+    func testARowThatStaysOnScreenReadsAFailingRunOnce() async throws {
+        let machine = Machine(access: full)
+        machine.supportsPromptSnapshot = true
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let row = id("chat-1")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let page = UIHostingController(rootView: PromptList(id: row, revision: "r1", loader: loader))
+        window.rootViewController = page
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        await eventually("the read to fail", timeout: 20) { loader.entry(for: row) == .unavailable }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(machine.snapshotRequests.count, 1, "The row kept asking")
+        XCTAssertEqual(loader.entry(for: row), .unavailable)
+
+        // A new version brings the card back.
+        machine.supportsPromptSnapshot = false
+        page.rootView = PromptList(id: row, revision: "r2", loader: loader)
+        await eventually("the new version's read", timeout: 20) { machine.readCount > 0 }
+        try await Task.sleep(for: .milliseconds(500))
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval", timeout: 5) { loader.entry(for: row)?.prompt != nil }
+    }
+
+    /// A connection that closes stops its requests without the card asking.
+    func testAReadStoppedByItsConnectionGivesItsTurnBack() async throws {
+        let machine = Machine(access: full)
+        machine.supportsPromptSnapshot = true
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let rows = (1...4).map { id("chat-\($0)") }
+        for _ in 1...3 { machine.queueSnapshot(.failure(URLError(.cancelled))) }
+        for row in rows { loader.appear(row, key: "v1") }
+
+        await eventually("the fourth row's turn") { machine.snapshotRequests.contains(rows[3]) }
+        XCTAssertEqual(loader.entry(for: rows[0]), .unavailable, "The card kept its skeleton")
+    }
+
     func testAnAnsweredCardKeepsSayingSoWhenTheRunHasNothingLeftOpen() async throws {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
@@ -692,5 +869,228 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         machine.send(try approvalEvent("approval-413", runId: "run-413"), to: row)
         await eventually("approval loaded over SSE fallback") { loader.entry(for: row)?.prompt != nil }
         XCTAssertEqual(try loadedApproval(loader, row).approvalId, "approval-413")
+    }
+
+    func testAPromptCardMovesEachStateOneWay() {
+        typealias Machine = AidenPromptCardMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let idle = machine(), queued = machine(after: .appeared("v1"))
+        let reading = machine(after: .appeared("v1"), .turnCame(1))
+        let read = machine(after: .appeared("v1"), .turnCame(1), .readEnded(1, .prompt(nil)))
+        let failed = machine(after: .appeared("v1"), .turnCame(1), .readEnded(1, .nothing))
+        let answering = machine(after: .appeared("v1"), .turnCame(1), .readEnded(1, .prompt(nil)), .answerSent)
+        let answeringThenReads = machine(after: .appeared("v1"), .turnCame(1), .answerSent)
+        let unlisted = machine(after: .answerSent, .leftTheList)
+        let back = machine(after: .answerSent, .leftTheList, .appeared("v2"))
+        XCTAssertEqual(idle.state, .idle(read: nil))
+        XCTAssertEqual(queued.state, .queued("v1"))
+        XCTAssertEqual(reading.state, .reading("v1", 1))
+        XCTAssertEqual(read.state, .idle(read: "v1"))
+        XCTAssertEqual(failed.state, .failed("v1", 1))
+        XCTAssertEqual(answering.state, .answering(read: "v1", next: nil))
+        XCTAssertEqual(answeringThenReads.state, .answering(read: nil, next: "v1"))
+        XCTAssertEqual(unlisted.state, .answeringUnlisted(next: nil))
+        XCTAssertEqual(back.state, .answeringUnlisted(next: "v2"))
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (idle, .appeared("v1"), .queued("v1"), [.showLoading, .queue]),
+            (idle, .disappeared, .idle(read: nil), []),
+            (idle, .leftTheList, .idle(read: nil), []),
+            (idle, .answerSent, .answering(read: nil, next: nil), []),
+            (read, .appeared("v1"), .idle(read: "v1"), []),
+            (read, .appeared("v2"), .queued("v2"), [.showLoading, .queue]),
+            (read, .disappeared, .idle(read: "v1"), []),
+            (read, .leftTheList, .idle(read: nil), []),
+            (queued, .appeared("v1"), .queued("v1"), []),
+            (queued, .appeared("v2"), .queued("v2"), [.stopRead, .showLoading, .queue]),
+            (queued, .disappeared, .idle(read: nil), [.stopRead, .hideLoading]),
+            (queued, .leftTheList, .idle(read: nil), [.stopRead]),
+            (queued, .turnCame(2), .reading("v1", 2), []),
+            (queued, .answerSent, .answering(read: nil, next: "v1"), [.stopRead]),
+            (reading, .appeared("v1"), .reading("v1", 1), []),
+            (reading, .appeared("v2"), .queued("v2"), [.stopRead, .showLoading, .queue]),
+            (reading, .disappeared, .idle(read: nil), [.stopRead, .hideLoading]),
+            (reading, .leftTheList, .idle(read: nil), [.stopRead]),
+            (reading, .unreachable(1), .idle(read: nil), [.stopRead, .hideLoading]),
+            (reading, .failedToOpen(1), .idle(read: nil), [.stopRead, .show(nil, version: nil)]),
+            (reading, .readEnded(1, .prompt(nil)), .idle(read: "v1"), [.stopRead, .show(nil, version: "v1")]),
+            (reading, .readEnded(1, .nothing), .failed("v1", 1), [.stopRead, .show(nil, version: "v1"), .rest(1)]),
+            (reading, .readEnded(1, .cancelled), .failed("v1", 1), [.stopRead, .show(nil, version: "v1"), .rest(1)]),
+            (reading, .answerSent, .answering(read: nil, next: "v1"), [.stopRead]),
+            (failed, .appeared("v1"), .failed("v1", 1), []),
+            (failed, .appeared("v2"), .queued("v2"), [.showLoading, .queue]),
+            (failed, .disappeared, .failed("v1", 1), []),
+            (failed, .leftTheList, .idle(read: nil), []),
+            (failed, .rested(1), .idle(read: nil), []),
+            (failed, .answerSent, .answering(read: nil, next: nil), []),
+            (answering, .appeared("v1"), .answering(read: "v1", next: nil), []),
+            (answering, .appeared("v2"), .answering(read: "v1", next: "v2"), []),
+            (answering, .disappeared, .answering(read: "v1", next: nil), []),
+            (answering, .leftTheList, .answeringUnlisted(next: nil), []),
+            (answering, .answerEnded, .idle(read: "v1"), []),
+            (answeringThenReads, .answerEnded, .queued("v1"), [.showLoading, .queue]),
+            (unlisted, .appeared("v2"), .answeringUnlisted(next: "v2"), []),
+            (unlisted, .disappeared, .answeringUnlisted(next: nil), []),
+            (unlisted, .answerEnded, .idle(read: nil), []),
+            (back, .leftTheList, .answeringUnlisted(next: nil), []),
+            (back, .answerEnded, .queued("v2"), [.showLoading, .queue]),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for from in [idle, read, queued, reading, failed, answering, unlisted] {
+            for event in [Machine.Event.unreachable(9), .failedToOpen(9), .readEnded(9, .nothing), .rested(9)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A read that was stopped changed \(from.state)")
+            }
+            XCTAssertFalse(from.isReading(9))
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        let refused: [(Machine, [Machine.Event])] = [
+            (idle, [.turnCame(2), .answerEnded]), (queued, [.answerEnded]), (reading, [.turnCame(2), .answerEnded]),
+            (failed, [.turnCame(2), .answerEnded]),
+            (answering, [.turnCame(2), .answerSent]), (unlisted, [.turnCame(2), .answerSent]),
+        ]
+        for (from, events) in refused {
+            for event in events {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
+
+    func testAnsweringAndRollbackPlayExpectedHaptics() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(10))
+        var played: [(AidenHapticEvent, String?)] = []
+        loader.onHaptic = { event, key in played.append((event, key)) }
+
+        let chatA = id("chat-allow")
+        loader.appear(chatA, key: "v1")
+        await eventually("stream opened") { machine.readCount == 1 }
+        machine.send(try approvalEvent("a1"), to: chatA)
+        await eventually("approval loaded") {
+            if case .loaded(.approval) = loader.entry(for: chatA) { return true }
+            return false
+        }
+        guard case .loaded(.approval(let promptA)) = loader.entry(for: chatA),
+              let allow = promptA.choices.first(where: { $0.decision == .allow }),
+              let deny = promptA.choices.first(where: { $0.decision == .deny }) else {
+            return XCTFail("Missing approval choices")
+        }
+
+        // Allow does NOT fire before settlement; refusal rolls back and plays .error.
+        loader.answer(chatA, choice: allow)
+        XCTAssertTrue(played.isEmpty, "Haptic must not fire before authoritative settlement")
+        await eventually("answer 1 in flight") { machine.answersOut == 1 }
+        machine.settleAnswer(with: URLError(.networkConnectionLost))
+        await eventually("rolled back 1") { loader.failures[chatA] != nil }
+        XCTAssertEqual(played.map(\.0), [.error])
+        XCTAssertEqual(played.last?.1, "prompt-error:\(chatA.storageKey):v1:1")
+
+        // Retry Allow -> fail again gets a distinct attempt dedupe key so the second .error isn't silenced.
+        loader.answer(chatA, choice: allow)
+        await eventually("answer 2 in flight") { machine.answersOut == 1 }
+        machine.settleAnswer(with: URLError(.timedOut))
+        await eventually("rolled back 2") { played.count == 2 }
+        XCTAssertEqual(played.map(\.0), [.error, .error])
+        XCTAssertEqual(played.last?.1, "prompt-error:\(chatA.storageKey):v1:2")
+        XCTAssertNotEqual(played[0].1, played[1].1)
+
+        // Deny settles -> .soft fires on authoritative settlement with storageKey + attempt.
+        loader.answer(chatA, choice: deny)
+        await eventually("deny in flight") { machine.answersOut == 1 }
+        XCTAssertEqual(played.count, 2, "Deny haptic must wait for settlement")
+        machine.settleAnswer()
+        await eventually("deny settled") {
+            if case .answered = loader.entry(for: chatA) { return true }
+            return false
+        }
+        XCTAssertEqual(played.map(\.0), [.error, .error, .soft])
+        XCTAssertEqual(played.last?.1, "prompt-answer:\(chatA.storageKey):v1:3")
+
+        // Another paired Mac with the same chat objectId and version uses its own storageKey (no collision)
+        // and Allow settling plays .success.
+        let otherMacChat = AidenHostObjectID(instanceId: "laptop", deviceId: "phone", objectId: "chat-allow")
+        loader.appear(otherMacChat, key: "v1")
+        await eventually("other mac stream opened") { machine.readCount == 2 }
+        machine.send(try approvalEvent("a1"), to: otherMacChat)
+        await eventually("other mac approval loaded") {
+            if case .loaded(.approval) = loader.entry(for: otherMacChat) { return true }
+            return false
+        }
+        guard case .loaded(.approval(let promptOther)) = loader.entry(for: otherMacChat),
+              let allowOther = promptOther.choices.first(where: { $0.decision == .allow }) else {
+            return XCTFail("Missing other mac approval choice")
+        }
+        loader.answer(otherMacChat, choice: allowOther)
+        await eventually("other mac answer in flight") { machine.answersOut == 1 }
+        machine.settleAnswer()
+        await eventually("other mac settled") {
+            if case .answered = loader.entry(for: otherMacChat) { return true }
+            return false
+        }
+        XCTAssertEqual(played.map(\.0), [.error, .error, .soft, .success])
+        XCTAssertEqual(played.last?.1, "prompt-answer:\(otherMacChat.storageKey):v1:1")
+        XCTAssertNotEqual(played[2].1, played[3].1)
+
+        // Answered elsewhere (409 loser) plays ZERO haptics.
+        let loserChat = id("chat-loser")
+        loader.appear(loserChat, key: "v1")
+        await eventually("loser stream opened") { machine.readCount == 3 }
+        machine.send(try approvalEvent("a-loser"), to: loserChat)
+        await eventually("loser approval loaded") {
+            if case .loaded(.approval) = loader.entry(for: loserChat) { return true }
+            return false
+        }
+        guard case .loaded(.approval(let promptLoser)) = loader.entry(for: loserChat),
+              let allowLoser = promptLoser.choices.first(where: { $0.decision == .allow }) else {
+            return XCTFail("Missing loser approval choice")
+        }
+        let countBeforeLoser = played.count
+        loader.answer(loserChat, choice: allowLoser)
+        await eventually("loser answer in flight") { machine.answersOut == 1 }
+        machine.settleAnswer(with: try serverError(409, code: "approval_resolved", details: #","details":{"decision":"deny"}"#))
+        await eventually("loser settled") {
+            if case .answered = loader.entry(for: loserChat) { return true }
+            return false
+        }
+        XCTAssertEqual(played.count, countBeforeLoser, "Prompt answered elsewhere must play no haptic")
+
+        // Question reply plays .soft on settlement.
+        let chatQ = id("chat-question")
+        loader.appear(chatQ, key: "vq1")
+        await eventually("question stream opened") { machine.readCount == 4 }
+        machine.send(try questionEvent(), to: chatQ)
+        await eventually("question loaded") {
+            if case .loaded(.question) = loader.entry(for: chatQ) { return true }
+            return false
+        }
+        guard case .loaded(.question(let promptQ)) = loader.entry(for: chatQ),
+              let option = promptQ.replies.first else {
+            return XCTFail("Missing question reply")
+        }
+        loader.reply(chatQ, with: option)
+        await eventually("reply in flight") { machine.answersOut == 1 }
+        XCTAssertEqual(played.count, countBeforeLoser)
+        machine.settleAnswer()
+        await eventually("reply settled") {
+            if case .answered = loader.entry(for: chatQ) { return true }
+            return false
+        }
+        XCTAssertEqual(played.map(\.0), [.error, .error, .soft, .success, .soft])
+        XCTAssertEqual(played.last?.1, "prompt-answer:\(chatQ.storageKey):vq1:1")
     }
 }

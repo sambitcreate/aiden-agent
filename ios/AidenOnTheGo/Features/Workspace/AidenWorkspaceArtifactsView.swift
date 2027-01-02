@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The page a workspace's Artifacts tile opens: the pages Aiden saved in the
+/// The page a workspace's Artifacts row opens: the pages Aiden saved in the
 /// workspace, newest first. A row opens its page as a read-only snapshot in
 /// the sandboxed viewer, drawn for the phone's light or dark look and theme.
 struct AidenWorkspaceArtifactsView: View {
@@ -10,7 +10,6 @@ struct AidenWorkspaceArtifactsView: View {
     let owner: AidenRemoteRequestContext
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
     @State private var model: AidenWorkspaceArtifactsModel
     @State private var opened: AidenWorkspaceArtifactSummary?
 
@@ -22,13 +21,12 @@ struct AidenWorkspaceArtifactsView: View {
     }
 
     var body: some View {
-        // Inline, under the workspace page's own large title.
-        AidenLargeTitlePage("Artifacts", subtitle: "\(workspace.name)", titleDisplayMode: .inline) {
-            content
+        AidenLargeTitlePage("Artifacts") {
+            LazyVStack(alignment: .leading, spacing: 0) { content }
         }
         .refreshable { await load() }
         .task(id: routeKey) { await load() }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: model.phase)
+        .aidenAnimation(.fade, value: model.phase)
         .fullScreenCover(item: $opened) { artifact in
             AidenVisualViewer(title: artifact.title, loadDocument: { appearance in
                 await model.document(artifact, appearance: appearance, transport: transport())
@@ -39,35 +37,37 @@ struct AidenWorkspaceArtifactsView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .loading:
-            AidenSettingsSection {
-                ForEach(0..<3, id: \.self) { index in
-                    AidenSkeletonRow(titleWidth: [0.58, 0.42, 0.5][index], showsSubtitle: false)
-                }
+            ForEach(0..<3, id: \.self) { index in
+                AidenSkeletonRow(showsIcon: false, titleWidth: [0.58, 0.42, 0.5][index], showsSubtitle: false)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding - AidenSettingsTokens.rowHPadding)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Loading pages")
         case .loaded where model.artifacts.isEmpty:
-            AidenSettingsSection(footer: refreshFooter) {
-                AidenSettingsRow(
-                    icon: "square.on.square",
-                    title: "No pages yet",
-                    subtitle: "Pages Aiden saves in this workspace show here."
-                )
-            }
+            AidenPlainNotice("No pages yet", message: String(localized: "Pages Aiden saves in this workspace show here.")) { EmptyView() }
+                .padding(.vertical, AidenSpacing.xxxl)
+            footnotes
         case .loaded:
-            AidenSettingsSection(footer: refreshFooter) {
-                ForEach(model.artifacts) { artifact in
-                    AidenWorkspaceArtifactRow(artifact: artifact) { opened = artifact }
-                }
+            ForEach(model.artifacts) { artifact in
+                AidenWorkspaceArtifactRow(artifact: artifact) { opened = artifact }
             }
-        case .unavailable(let reason), .failed(let reason):
-            AidenSettingsSection {
-                AidenSettingsRow(
-                    icon: "square.on.square",
-                    title: model.phase == .unavailable(reason) ? "No pages here" : "Pages didn't load",
-                    subtitle: "\(reason)"
-                )
-            }
+            footnotes
+        case .unavailable(let reason):
+            AidenPlainNotice("No pages here", message: reason) { EmptyView() }
+                .padding(.vertical, AidenSpacing.xxxl)
+        case .failed(let reason):
+            AidenLoadFailureLine("Couldn't load the pages.", reason: reason) { await load() }
+        }
+    }
+
+    @ViewBuilder private var footnotes: some View {
+        if let refreshFooter {
+            Text(refreshFooter)
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, AidenSpacing.m)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
         }
     }
 
@@ -117,20 +117,14 @@ private struct AidenWorkspaceArtifactRow: View {
     let artifact: AidenWorkspaceArtifactSummary
     let action: () -> Void
 
-    @Environment(\.aidenPalette) private var palette
-
     var body: some View {
-        AidenSettingsRow(icon: "doc.richtext", title: "\(artifact.title)", action: action) {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                Text(AidenInboxDuration.text(since: artifact.updatedAt, now: context.date))
-                    .aidenType(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(palette.secondary)
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            Button(action: action) {
+                AidenTextRow(title: artifact.title, time: AidenRowTime.text(for: artifact.updatedAt, now: context.date))
             }
-            // The age always shows: a long title wraps around it instead of
-            // squeezing it out, since the kit offers the title its width first.
-            .fixedSize()
+            .buttonStyle(AidenTextRowButtonStyle())
         }
+        .padding(.horizontal, AidenSettingsTokens.captionHPadding - AidenSpacing.s)
         .accessibilityLabel(Text(verbatim: artifact.title))
         .accessibilityValue(Text(Self.updated(artifact.updatedAt)))
         .accessibilityHint("Opens the page")

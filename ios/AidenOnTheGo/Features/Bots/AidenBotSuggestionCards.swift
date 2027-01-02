@@ -16,6 +16,7 @@ struct AidenBotSettingsChangeCardView: View {
     let onRespond: (AidenBotSettingsChangeDecision) -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
         if change.isHeld {
@@ -39,12 +40,16 @@ struct AidenBotSettingsChangeCardView: View {
     }
 
     private var receipt: some View {
-        AidenBotReceiptLine(
+        AidenInlineActionRow(
             symbol: "slider.horizontal.3",
-            text: receiptText,
-            action: change.undoable && change.status == .pending && canRespond ? "Undo" : nil,
-            isBusy: isBusy
-        ) { onRespond(.undo) }
+            text: "\(receiptText)",
+            actionTitle: change.undoable && change.status == .pending && canRespond ? "Undo" : nil,
+            isBusy: isBusy,
+            action: change.undoable && change.status == .pending && canRespond ? {
+                haptics?.play(.soft)
+                onRespond(.undo)
+            } : nil
+        )
     }
 
     private var heldReason: String {
@@ -56,35 +61,36 @@ struct AidenBotSettingsChangeCardView: View {
     }
 
     private var held: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             Label(change.title, systemImage: "slider.horizontal.3")
-                .font(.headline)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
                 .foregroundStyle(palette.foreground)
                 .accessibilityAddTraits(.isHeader)
             Text(heldReason)
-                .font(.subheadline)
+                .aidenType(.control)
                 .foregroundStyle(palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             let other = change.lines.filter { $0 != "Instructions" }
             if !other.isEmpty {
                 Text(other.joined(separator: " · "))
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
             }
             if let instructions = change.instructions {
                 Text("Apply replaces \(botName)’s instructions with this text.")
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
                 AidenBotInstructionsDiffView(
                     lines: change.instructionsDiff
                         ?? instructions.components(separatedBy: "\n").map { .init(kind: .same, text: $0) }
                 )
             }
-            status.padding(.top, 4)
+            status.padding(.top, AidenSpacing.xs)
         }
-        .padding(14)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
@@ -93,35 +99,49 @@ struct AidenBotSettingsChangeCardView: View {
         switch change.status {
         case .pending:
             if canRespond {
-                HStack(spacing: 10) {
-                    Button("Dismiss") { onRespond(.dismiss) }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                    Button("Apply") { onRespond(.apply) }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .aidenSolidFillTint()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AidenSpacing.s) { heldButtons }
+                    VStack(alignment: .leading, spacing: AidenSpacing.s) { heldButtons }
                 }
                 .disabled(isBusy)
                 Text("To edit it first, open this Bot on your computer.")
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
             } else {
                 Text(AidenBotSessionCopy.finishOnMacReadOnly)
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
             }
         case .applied:
-            Label("Applied", systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(palette.success)
+            Label("Applied", systemImage: "checkmark")
+                .aidenType(.control)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.successText)
         case .edited:
-            Label("Edited and applied on your computer", systemImage: "checkmark").font(.subheadline).foregroundStyle(palette.success)
+            Label("Edited and applied on your computer", systemImage: "checkmark")
+                .aidenType(.control)
+                .foregroundStyle(palette.successText)
         case .dismissed:
-            Text("Dismissed").font(.subheadline).foregroundStyle(palette.secondary)
+            Text("Dismissed").aidenType(.control).foregroundStyle(palette.secondary)
         case .restored:
-            Text("Restored").font(.subheadline).foregroundStyle(palette.secondary)
+            Text("Restored").aidenType(.control).foregroundStyle(palette.secondary)
         case .undoRefused:
-            Text("Changed again since, so not undone").font(.subheadline).foregroundStyle(palette.secondary)
+            Text("Changed again since, so not undone").aidenType(.control).foregroundStyle(palette.secondary)
         }
+    }
+
+    @ViewBuilder
+    private var heldButtons: some View {
+        Button("Dismiss") {
+            haptics?.play(.soft)
+            onRespond(.dismiss)
+        }
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+        Button("Apply") {
+            haptics?.play(.success)
+            onRespond(.apply)
+        }
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
     }
 }
 
@@ -149,7 +169,7 @@ struct AidenBotInstructionsDiffView: View {
             .padding(6)
         }
         .frame(maxHeight: 192)
-        .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(palette.canvas, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
         .accessibilityLabel("Proposed instructions")
     }
 
@@ -179,60 +199,73 @@ struct AidenBotSkillProposalCardView: View {
     let onRespond: (AidenBotSkillProposalDecision) -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
         switch proposal.status {
         case .added:
-            AidenBotReceiptLine(symbol: "checkmark", text: "Added skill: \(proposal.name)", tint: palette.success)
+            AidenInlineActionRow(symbol: "checkmark", text: "Added skill: \(proposal.name)")
         case .dismissed:
-            AidenBotReceiptLine(symbol: "sparkles", text: "Not added: \(proposal.name)")
+            AidenInlineActionRow(symbol: "sparkles", text: "Not added: \(proposal.name)")
         case .pending:
             card
         }
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             Label(proposal.update ? "Update a skill?" : "Add a skill?", systemImage: "sparkles")
-                .font(.headline)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
                 .foregroundStyle(palette.foreground)
                 .accessibilityAddTraits(.isHeader)
             Text("\(proposal.name) · \(proposal.description)")
-                .font(.subheadline)
+                .aidenType(.control)
                 .foregroundStyle(palette.foreground)
                 .fixedSize(horizontal: false, vertical: true)
             if let reason = proposal.reason {
-                Text(reason).font(.footnote).foregroundStyle(palette.secondary)
+                Text(reason)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
             }
             AidenApprovalFoldingText(text: proposal.preview, font: .footnote.monospaced(), accessibilityLabel: "What would load")
-                .padding(10)
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(AidenSpacing.m)
+                .background(palette.canvas, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
             if proposal.previewTruncated {
                 Label("This skill is too long to review here. Add it on your computer.", systemImage: "desktopcomputer")
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if canRespond {
-                HStack(spacing: 10) {
-                    Button(AidenBotSessionCopy.notNow) { onRespond(.dismiss) }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                    if proposal.canAddHere {
-                        Button(proposal.update ? "Update" : "Add") { onRespond(.add) }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
-                            .aidenSolidFillTint()
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AidenSpacing.s) { cardButtons }
+                    VStack(alignment: .leading, spacing: AidenSpacing.s) { cardButtons }
                 }
                 .disabled(isBusy)
-                .padding(.top, 4)
+                .padding(.top, AidenSpacing.xs)
             }
         }
-        .padding(14)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var cardButtons: some View {
+        Button(AidenBotSessionCopy.notNow) {
+            haptics?.play(.soft)
+            onRespond(.dismiss)
+        }
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+        if proposal.canAddHere {
+            Button(proposal.update ? "Update" : "Add") {
+                haptics?.play(.success)
+                onRespond(.add)
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+        }
     }
 }
 
@@ -245,55 +278,75 @@ struct AidenBotLessonCardView: View {
     let onUndo: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
         switch (lesson.kind, lesson.status) {
         case (.proposal, .pending):
             card
         case (.learned, .active):
-            AidenBotReceiptLine(symbol: "lightbulb", text: "Learned: \(lesson.text)", action: canRespond ? "Undo" : nil, isBusy: isBusy, perform: onUndo)
+            AidenInlineActionRow(
+                symbol: "lightbulb",
+                text: "Learned: \(lesson.text)",
+                actionTitle: canRespond ? "Undo" : nil,
+                isBusy: isBusy,
+                action: canRespond ? {
+                    haptics?.play(.soft)
+                    onUndo()
+                } : nil
+            )
         case (.learned, _):
-            AidenBotReceiptLine(symbol: "lightbulb", text: "Learned: \(lesson.text) (undone)")
+            AidenInlineActionRow(symbol: "lightbulb", text: "Learned: \(lesson.text) (undone)")
         case (.proposal, .active):
-            AidenBotReceiptLine(symbol: "checkmark", text: "Added lesson: \(lesson.text)", tint: palette.success)
+            AidenInlineActionRow(symbol: "checkmark", text: "Added lesson: \(lesson.text)")
         case (.proposal, _):
-            AidenBotReceiptLine(symbol: "lightbulb", text: "Not added: \(lesson.text)")
+            AidenInlineActionRow(symbol: "lightbulb", text: "Not added: \(lesson.text)")
         }
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             Label(lesson.routineName.map { "I learned something about \($0)" } ?? "I learned something", systemImage: "lightbulb")
-                .font(.headline)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
                 .foregroundStyle(palette.foreground)
                 .accessibilityAddTraits(.isHeader)
             Text(lesson.text)
-                .font(.subheadline)
+                .aidenType(.control)
                 .foregroundStyle(palette.foreground)
                 .fixedSize(horizontal: false, vertical: true)
             if let runs = lesson.runs, runs > 0 {
                 Text("Based on \(runs) recent run\(runs == 1 ? "" : "s")")
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
             }
             if canRespond {
-                HStack(spacing: 10) {
-                    Button(AidenBotSessionCopy.notNow) { onRespond(.dismiss) }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                    Button("Add") { onRespond(.keep) }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .aidenSolidFillTint()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AidenSpacing.s) { cardButtons }
+                    VStack(alignment: .leading, spacing: AidenSpacing.s) { cardButtons }
                 }
                 .disabled(isBusy)
-                .padding(.top, 4)
+                .padding(.top, AidenSpacing.xs)
             }
         }
-        .padding(14)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var cardButtons: some View {
+        Button(AidenBotSessionCopy.notNow) {
+            haptics?.play(.soft)
+            onRespond(.dismiss)
+        }
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+        Button("Add") {
+            haptics?.play(.success)
+            onRespond(.keep)
+        }
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
     }
 }
 
@@ -303,47 +356,17 @@ struct AidenBotMemoryTidyLine: View {
     let canUndo: Bool
     let onUndo: () -> Void
 
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+
     var body: some View {
-        AidenBotReceiptLine(
+        AidenInlineActionRow(
             symbol: "sdcard",
             text: tidy.changeId == nil ? "Tidied memory (undone)" : "Tidied memory",
-            action: tidy.changeId != nil && canUndo ? "Undo" : nil,
-            perform: onUndo
+            actionTitle: tidy.changeId != nil && canUndo ? "Undo" : nil,
+            action: tidy.changeId != nil && canUndo ? {
+                haptics?.play(.soft)
+                onUndo()
+            } : nil
         )
-    }
-}
-
-/// A quiet one-line receipt with an optional trailing action.
-struct AidenBotReceiptLine: View {
-    let symbol: String
-    let text: String
-    var tint: Color? = nil
-    var action: String? = nil
-    var isBusy = false
-    var perform: () -> Void = {}
-
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(tint ?? palette.secondary)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(.footnote)
-                .foregroundStyle(palette.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            if let action {
-                Button(action, action: perform)
-                    .font(.footnote.weight(.semibold))
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: 44)
-                    .disabled(isBusy)
-                    .accessibilityLabel("\(action): \(text)")
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
     }
 }

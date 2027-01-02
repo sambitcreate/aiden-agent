@@ -74,8 +74,8 @@ final class AidenNewWorkTargetTests: XCTestCase {
         )
     }
 
-    private func homeComposer(store: AidenChatDraftStore, defaults: UserDefaults) -> AidenHomeComposerModel {
-        AidenHomeComposerModel(store: store, defaults: defaults, saveDelay: .zero)
+    private func homeComposer(store: AidenChatDraftStore, defaults: UserDefaults) -> AidenNewChatComposerModel {
+        AidenNewChatComposerModel(store: store, defaults: defaults, saveDelay: .zero)
     }
 
     private func refuseNewChat(on instanceId: String) {
@@ -367,7 +367,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         ))
         let voice = HomeMachineDictation()
         let flow = flow(draftStore: temporaryDraftStore())
-        let home = AidenHomeComposerModel(
+        let home = AidenNewChatComposerModel(
             store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: voice
         )
         await home.restored()
@@ -385,7 +385,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
 
     func testHomeDictationWithNoComputerToAskSaysWhy() async throws {
         let voice = HomeMachineDictation()
-        let home = AidenHomeComposerModel(
+        let home = AidenNewChatComposerModel(
             store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: voice
         )
         await home.restored()
@@ -400,13 +400,13 @@ final class AidenNewWorkTargetTests: XCTestCase {
     func testHomesTalkButtonSaysWhatATapDoesAndOffersDictation() async throws {
         await connectAll()
         let flow = flow(draftStore: temporaryDraftStore())
-        let home = AidenHomeComposerModel(
+        let home = AidenNewChatComposerModel(
             store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: HomeMachineDictation()
         )
         await home.restored()
         Self.setAccessibilityAutomation(true)
         defer { Self.setAccessibilityAutomation(false) }
-        let window = try showSynchronously(AidenHomeComposerSlot(flow: flow, model: home))
+        let window = try showSynchronously(AidenNewChatComposer(flow: flow, model: home, picker: flow.homePicker))
         defer { close(window) }
         _ = runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "New voice chat" } })
 
@@ -427,7 +427,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         var launched: [(AidenHostObjectID, String?)] = []
         let flow = flow(draftStore: drafts, onLaunch: { launched.append(($0, $1)) })
 
-        let outcome = await flow.startChat(sending: "Summarise yesterday's PRs", on: AidenNewWorkTarget(instanceId: "laptop"))
+        let outcome = await flow.startChat(sending: AidenLaunchSend(prompt: "Summarise yesterday's PRs"), on: AidenNewWorkTarget(instanceId: "laptop"))
 
         let id = AidenHostObjectID(instanceId: "laptop", deviceId: try connection("laptop").installation.deviceId, objectId: "chat_new_laptop")
         XCTAssertEqual(outcome, .started(id))
@@ -591,11 +591,11 @@ final class AidenNewWorkTargetTests: XCTestCase {
         var launched: [String: String?] = [:]
         let flow = flow(draftStore: temporaryDraftStore(), onLaunch: { launched[$0.instanceId] = $1 })
 
-        let first = Task { await flow.startChat(sending: "First", on: AidenNewWorkTarget(instanceId: "laptop")) }
+        let first = Task { await flow.startChat(sending: AidenLaunchSend(prompt: "First"), on: AidenNewWorkTarget(instanceId: "laptop")) }
         await assertSettles { self.responder.requests(instanceId: "laptop").contains("POST /chats") }
         XCTAssertFalse(flow.isCreating, "Home's Send leaves the New chat button free")
         XCTAssertEqual(flow.status, "", "Home's Send says nothing in New chat's status line")
-        let second = await flow.startChat(sending: "Second", on: AidenNewWorkTarget(instanceId: "mini"))
+        let second = await flow.startChat(sending: AidenLaunchSend(prompt: "Second"), on: AidenNewWorkTarget(instanceId: "mini"))
         release()
         let firstOutcome = await first.value
 
@@ -617,7 +617,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         var launched = 0
         let flow = flow(draftStore: temporaryDraftStore(), onLaunch: { _, _ in launched += 1 })
 
-        let outcome = await flow.startChat(sending: "Hello", on: AidenNewWorkTarget(instanceId: "laptop"))
+        let outcome = await flow.startChat(sending: AidenLaunchSend(prompt: "Hello"), on: AidenNewWorkTarget(instanceId: "laptop"))
 
         XCTAssertEqual(outcome, .needsChoice)
         XCTAssertEqual(posts("/chats", on: "laptop"), 0)
@@ -633,7 +633,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         let home = homeComposer(store: temporaryDraftStore(), defaults: defaults)
         await home.restored()
         var opened: [String] = []
-        home.place = AidenHomeSendPlace(isOnHome: { true }, open: { opened.append($0.instanceId) })
+        home.place = AidenNewChatSendPlace(isOnHome: { true }, open: { opened.append($0.instanceId) })
         XCTAssertTrue(flow.homePicker.pick("laptop"))
 
         home.session.text = "Summarise yesterday's PRs"
@@ -720,7 +720,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
         await home.restored()
         var opened: [String] = []
-        home.place = AidenHomeSendPlace(isOnHome: { true }, open: { opened.append($0.instanceId) })
+        home.place = AidenNewChatSendPlace(isOnHome: { true }, open: { opened.append($0.instanceId) })
 
         XCTAssertTrue(flow.homePicker.pick("laptop"))
         home.session.text = "First"
@@ -751,7 +751,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         await home.restored()
         var onHome = true
         var opened: [String] = []
-        home.place = AidenHomeSendPlace(isOnHome: { onHome }, open: { opened.append($0.instanceId) })
+        home.place = AidenNewChatSendPlace(isOnHome: { onHome }, open: { opened.append($0.instanceId) })
         XCTAssertTrue(flow.homePicker.pick("laptop"))
 
         home.session.text = "Summarise"
@@ -772,14 +772,14 @@ final class AidenNewWorkTargetTests: XCTestCase {
         replyToNewChat(on: "laptop", workspaceId: "default")
         replyToNewChat(on: "mini", workspaceId: "default")
         let defaults = AidenDemoHosts.isolatedDefaults()
-        defaults.set("mini", forKey: AidenHomeComposerModel.lastMachineKey)
+        defaults.set("mini", forKey: AidenNewChatComposerModel.lastMachineKey)
         let flow = flow(draftStore: temporaryDraftStore())
         let home = homeComposer(store: temporaryDraftStore(), defaults: defaults)
         await home.restored()
 
         home.aim(flow.homePicker)
         XCTAssertEqual(flow.homePicker.target?.instanceId, "mini")
-        XCTAssertTrue(flow.homePicker.pick("laptop"))
+        pickByHand("laptop", on: home, flow)
         // Home aims again whenever it reappears.
         home.aim(flow.homePicker)
         XCTAssertEqual(flow.homePicker.target?.instanceId, "laptop")
@@ -792,6 +792,139 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertEqual(posts("/chats", on: "mini"), 0)
     }
 
+    /// The person picks a computer on Home, as its menu does.
+    private func pickByHand(_ instanceId: String, on home: AidenNewChatComposerModel, _ flow: AidenNewWorkChatFlow) {
+        home.pick(instanceId, on: flow.homePicker)
+    }
+
+    func testAComputerPickedAfterASendElsewhereIsWhereTheNextSendGoes() async throws {
+        await connectAll()
+        for machine in ["studio", "mini"] { replyToNewChat(on: machine, workspaceId: "default") }
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+        home.aim(flow.homePicker)
+        XCTAssertEqual(flow.homePicker.target?.instanceId, "studio", "Home starts on the default")
+
+        pickByHand("mini", on: home, flow)
+        home.session.text = "For Mini"
+        home.send(using: flow)
+        await assertSettles { home.pendingSends == 0 }
+        XCTAssertEqual(home.lastMachine, "mini")
+
+        pickByHand("studio", on: home, flow)
+        // Coming back to Home, or a computer joining the list, aims it again.
+        home.aim(flow.homePicker)
+        XCTAssertEqual(flow.homePicker.target?.instanceId, "studio", "The pill keeps the computer the person picked")
+
+        home.session.text = "For Studio"
+        home.send(using: flow)
+        await assertSettles { home.pendingSends == 0 }
+        XCTAssertEqual(posts("/chats", on: "studio"), 1)
+        XCTAssertEqual(posts("/chats", on: "mini"), 1)
+    }
+
+    func testAComputerPickedByHandThatDropsGivesWayWhenHomeComesBack() async throws {
+        await connectAll()
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+        home.aim(flow.homePicker)
+        pickByHand("laptop", on: home, flow)
+
+        try await takeOffline("laptop")
+        XCTAssertEqual(flow.homePicker.target?.instanceId, "laptop", "It says it's offline under the person, and stays")
+        XCTAssertNotNil(flow.homePicker.refusalMessage)
+
+        home.aim(flow.homePicker)
+        XCTAssertEqual(flow.homePicker.target?.instanceId, "studio")
+        XCTAssertNil(flow.homePicker.refusalMessage)
+    }
+
+    func testTheStatusNamesTheComputerStillStartingAChat() async throws {
+        await connectAll()
+        for machine in ["laptop", "mini"] { replyToNewChat(on: machine, workspaceId: "default") }
+        let releaseLaptop = responder.hold(instanceId: "laptop", path: "/chats")
+        let releaseMini = responder.hold(instanceId: "mini", path: "/chats")
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+
+        pickByHand("laptop", on: home, flow)
+        home.session.text = "First"
+        home.send(using: flow)
+        pickByHand("mini", on: home, flow)
+        home.session.text = "Second"
+        home.send(using: flow)
+        XCTAssertEqual(home.status, "Starting a chat on Mini…")
+
+        releaseMini()
+        await assertSettles { home.pendingSends == 1 }
+        XCTAssertEqual(home.status, "Starting a chat on Laptop…", "Mini's chat has started; Laptop's hasn't")
+        releaseLaptop()
+        await assertSettles { home.pendingSends == 0 }
+        XCTAssertNil(home.status)
+    }
+
+    func testAChatStartedElsewhereDoesntHideWhyWordsCameBack() async throws {
+        await connectAll()
+        refuseNewChat(on: "laptop")
+        replyToNewChat(on: "mini", workspaceId: "default")
+        let release = responder.hold(instanceId: "mini", path: "/chats")
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+
+        pickByHand("mini", on: home, flow)
+        home.session.text = "For Mini"
+        home.send(using: flow)
+        pickByHand("laptop", on: home, flow)
+        home.session.text = "For Laptop"
+        home.send(using: flow)
+        await assertSettles { home.pendingSends == 1 }
+        let reason = try XCTUnwrap(home.notice)
+        XCTAssertEqual(home.session.text, "For Laptop")
+
+        release()
+        await assertSettles { home.pendingSends == 0 }
+        XCTAssertEqual(home.notice, reason, "The words are still in the field, so the reason stays beside them")
+        XCTAssertNil(home.readyChat)
+    }
+
+    func testWithNoComputerSendKeepsTheWordsAndSaysWhatToDo() async throws {
+        coordinator = makeCoordinator([])
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+
+        home.session.text = "Hello"
+        home.send(using: flow)
+
+        XCTAssertEqual(home.session.text, "Hello")
+        XCTAssertEqual(home.notice, "Pair a computer to start a chat.")
+        XCTAssertEqual(home.pendingSends, 0)
+    }
+
+    func testWordsTypedBeforeTheSavedDraftIsReadBackAreKept() async throws {
+        let store = temporaryDraftStore()
+        let earlier = homeComposer(store: store, defaults: AidenDemoHosts.isolatedDefaults())
+        await earlier.restored()
+        earlier.session.text = "Saved last time"
+        earlier.textChanged()
+        await earlier.saved()
+
+        let home = homeComposer(store: store, defaults: AidenDemoHosts.isolatedDefaults())
+        home.session.text = "Typed at once"
+        home.textChanged()
+        await home.restored()
+        XCTAssertEqual(home.session.text, "Typed at once")
+        await home.saved()
+
+        let next = homeComposer(store: store, defaults: AidenDemoHosts.isolatedDefaults())
+        await next.restored()
+        XCTAssertEqual(next.session.text, "Typed at once", "What the field holds is what's saved")
+    }
+
     /// The workspace each `POST /chats` on the machine asked for, oldest first.
     private func newChatWorkspaces(on instanceId: String) -> [String?] {
         responder.postBodies(instanceId: instanceId, path: "/chats").map { body in
@@ -800,8 +933,8 @@ final class AidenNewWorkTargetTests: XCTestCase {
     }
 
     /// A Home composer aimed at Laptop, with its own saved choices.
-    private func homeOnLaptop(_ flow: AidenNewWorkChatFlow, defaults: UserDefaults = AidenDemoHosts.isolatedDefaults()) async -> AidenHomeComposerModel {
-        defaults.set("laptop", forKey: AidenHomeComposerModel.lastMachineKey)
+    private func homeOnLaptop(_ flow: AidenNewWorkChatFlow, defaults: UserDefaults = AidenDemoHosts.isolatedDefaults()) async -> AidenNewChatComposerModel {
+        defaults.set("laptop", forKey: AidenNewChatComposerModel.lastMachineKey)
         let home = homeComposer(store: temporaryDraftStore(), defaults: defaults)
         await home.restored()
         home.aim(flow.homePicker)
@@ -876,7 +1009,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertFalse(flow.homeOffersNewWorktree(in: nil, on: "laptop"), "Just chat has no folder to branch")
         home.choose(folder: "workspace_app", on: "laptop")
         XCTAssertTrue(flow.homeOffersNewWorktree(in: "workspace_app", on: "laptop"))
-        home.startsInNewWorktree = true
+        home.chooseNewWorktree(of: home.folder(on: flow.homePicker.target?.instanceId), on: flow.homePicker.target?.instanceId ?? "")
         home.session.text = "Try the new parser"
         home.send(using: flow)
         XCTAssertFalse(home.startsInNewWorktree, "Each worktree is its own: the next Send starts without one")
@@ -894,7 +1027,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         home.choose(folder: "workspace_app", on: "laptop")
 
         XCTAssertFalse(flow.homeOffersNewWorktree(in: "workspace_app", on: "laptop"))
-        home.startsInNewWorktree = true
+        home.chooseNewWorktree(of: home.folder(on: flow.homePicker.target?.instanceId), on: flow.homePicker.target?.instanceId ?? "")
         home.session.text = "Hello"
         home.send(using: flow)
         await assertSettles { home.pendingSends == 0 }
@@ -907,7 +1040,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         let flow = flow(draftStore: temporaryDraftStore())
         let home = await homeOnLaptop(flow)
         home.choose(folder: "workspace_app", on: "laptop")
-        home.startsInNewWorktree = true
+        home.chooseNewWorktree(of: home.folder(on: flow.homePicker.target?.instanceId), on: flow.homePicker.target?.instanceId ?? "")
 
         home.choose(folder: "workspace_notes", on: "laptop")
 
@@ -967,7 +1100,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
     func testHomeStartsOnTheLastMachineItUsed() async throws {
         await connectAll()
         let defaults = AidenDemoHosts.isolatedDefaults()
-        defaults.set("mini", forKey: AidenHomeComposerModel.lastMachineKey)
+        defaults.set("mini", forKey: AidenNewChatComposerModel.lastMachineKey)
         let flow = flow()
         let home = homeComposer(store: temporaryDraftStore(), defaults: defaults)
 
@@ -1068,6 +1201,83 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertEqual(created.map(\.instanceId), ["laptop"])
     }
 
+    func testAStartSaysEachStepItIsOn() async throws {
+        await coordinator.hosts.connection(for: "studio")?.connect()
+        responder.reply(instanceId: "laptop", method: "POST", path: "/workspaces", status: 201, json: Data("""
+        {"id":"workspace_made","name":"Made here","permission":"ask","memoryEnabled":true,"hasFolder":false,
+        "isManagedWorktree":false,"createdAt":"2026-08-19T19:00:00.000Z",
+        "updatedAt":"2026-08-19T19:00:00.000Z","revision":"workspace_revision_1"}
+        """.utf8))
+        replyToNewChat(on: "laptop", workspaceId: "workspace_made")
+        var created: [AidenHostObjectID] = []
+        let flow = flow { created.append($1) }
+        flow.picker.pick("laptop")
+
+        let work = Task { await flow.create(inNewWorkspaceNamed: "Made here") }
+        await assertSettles { flow.status == "Waiting for your computer…" }
+        XCTAssertTrue(flow.isCreating)
+        let releaseChat = responder.hold(instanceId: "laptop", path: "/chats")
+        await coordinator.hosts.connection(for: "laptop")?.connect()
+        let releaseWorkspace = responder.hold(instanceId: "laptop", path: "/workspaces")
+        await assertSettles { self.posts("/workspaces", on: "laptop") == 1 }
+        XCTAssertEqual(flow.status, "Creating workspace…")
+        releaseWorkspace()
+        await assertSettles { self.posts("/chats", on: "laptop") == 1 }
+        XCTAssertEqual(flow.status, "Opening chat…")
+        releaseChat()
+        await work.value
+
+        XCTAssertEqual(created.count, 1)
+        XCTAssertEqual(flow.status, "")
+        XCTAssertFalse(flow.isCreating)
+    }
+
+    func testASecondStartWhileOneRunsDoesNothing() async throws {
+        await connectAll()
+        replyToNewChat(on: "laptop")
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        var created: [AidenHostObjectID] = []
+        let flow = flow { created.append($1) }
+        flow.picker.pick("laptop")
+        let workspace = try XCTUnwrap(flow.existingWorkspaces.first)
+        let first = Task { await flow.create(in: workspace) }
+        await assertSettles { self.posts("/chats", on: "laptop") == 1 }
+
+        await flow.create(in: workspace)
+        await flow.create(inNewWorkspaceNamed: "Another")
+        XCTAssertTrue(flow.isCreating, "The refused start ended the one that runs")
+        XCTAssertEqual(flow.status, "Opening chat…")
+        release()
+        await first.value
+
+        XCTAssertEqual(created.count, 1)
+        XCTAssertEqual(posts("/chats", on: "laptop"), 1)
+        XCTAssertEqual(posts("/workspaces", on: "laptop"), 0)
+        XCTAssertFalse(flow.isCreating)
+    }
+
+    func testAStoppedStartFreesTheButtonAndOpensNothing() async throws {
+        await connectAll()
+        replyToNewChat(on: "laptop")
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        var created: [AidenHostObjectID] = []
+        let flow = flow { created.append($1) }
+        flow.picker.pick("laptop")
+        let workspace = try XCTUnwrap(flow.existingWorkspaces.first)
+        let stopped = Task { await flow.create(in: workspace) }
+        await assertSettles { self.posts("/chats", on: "laptop") == 1 }
+
+        stopped.cancel()
+        await stopped.value
+        release()
+
+        XCTAssertFalse(flow.isCreating)
+        XCTAssertEqual(flow.status, "")
+        XCTAssertNil(coordinator.presentedError)
+        await flow.create(in: workspace)
+        XCTAssertEqual(created.count, 1, "Only the start that ran to its end opens a chat")
+    }
+
     func testAMachineThatNeverConnectsEndsTheWaitWithAReason() async throws {
         XCTAssertEqual(try connection("laptop").connectionState, .connecting)
         let flow = flow(readinessWait: .milliseconds(300))
@@ -1104,7 +1314,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertFalse(flow.isUnavailable())
         XCTAssertFalse(flow.canStart)
 
-        let labels = try labels(of: AidenNewWorkMachinePicker(picker: flow.picker), showing: "offline")
+        let labels = try await labels(of: AidenNewWorkMachinePicker(picker: flow.picker), showing: "offline")
 
         XCTAssertTrue(labels.contains("Studio is offline. Try again once it’s back."), "\(labels)")
     }
@@ -1115,7 +1325,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         coordinator = makeCoordinator([studio])
         await connectAll()
 
-        let labels = try labels(of: AidenBotCreateView(coordinator: coordinator), showing: "can’t create Bots")
+        let labels = try await labels(of: AidenBotCreateView(coordinator: coordinator), showing: "can’t create Bots")
 
         XCTAssertTrue(labels.contains("Studio can’t create Bots from this phone."), "\(labels)")
     }
@@ -1926,25 +2136,20 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertFalse(responder.requests(instanceId: next).contains("GET /bot-capabilities"))
     }
 
-    // MARK: The Settings row
+    // MARK: The Computers row
 
-    /// Settings' labels, once one `waitingFor` matches shows. Its rows don't
-    /// all show in the same pass: on a cold start the Default computer menu
-    /// can come after Appearance.
-    private func settingsLabels(waitingFor label: (String) -> Bool) throws -> [String] {
+    func testComputersSaysWhereNewWorkStarts() throws {
         Self.setAccessibilityAutomation(true)
         defer { Self.setAccessibilityAutomation(false) }
         let window = try showSynchronously(NavigationStack {
-            AidenAppSettingsView(coordinator: coordinator, appearance: AidenAppearanceStore())
+            AidenMachinesView(coordinator: coordinator, preferences: preferences, addMachine: {})
         })
         defer { close(window) }
-        _ = runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel.map(label) == true } })
-        return accessibleElements(in: window).compactMap(\.accessibilityLabel)
-    }
-
-    func testSettingsHasADefaultMachineRow() throws {
-        let isDefaultRow: (String) -> Bool = { $0.hasPrefix("Default computer") }
-        XCTAssertTrue(try settingsLabels(waitingFor: isDefaultRow).contains(where: isDefaultRow))
+        XCTAssertTrue(
+            runMainLoop(until: {
+                accessibleElements(in: window).contains { $0.accessibilityLabel?.hasPrefix("New work starts on") == true }
+            })
+        )
     }
 
     func testTheDefaultRowOffersOfflineMachinesAndKeepsAHiddenDefault() async throws {
@@ -2036,9 +2241,11 @@ final class AidenNewWorkTargetTests: XCTestCase {
     }
 
     /// The labels a view gives VoiceOver, once one holding `text` shows.
-    private func labels(of view: some View, showing text: String) throws -> [String] {
+    private func labels(of view: some View, showing text: String) async throws -> [String] {
         Self.setAccessibilityAutomation(true)
         defer { Self.setAccessibilityAutomation(false) }
+        // The setting lands on the main queue: a scrolling page built before it never lists what's in it.
+        await settle()
         let window = try showSynchronously(view)
         defer { close(window) }
         _ = runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel?.contains(text) == true } }, timeout: 2)
@@ -2073,6 +2280,56 @@ private final class HomeMachineDictation: AidenComposerVoiceCapture {
     }
 
     func cancelDiscardingRecording() {}
+
+    func testANewChatStartMovesEachStateOneWay() {
+        typealias Machine = AidenNewWorkStartMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let idle = machine(), creating = machine(after: .began(.creatingWorkspace))
+        let scratch = machine(after: .began(.preparingScratch)), opening = machine(after: .began(.openingChat))
+        let waiting = machine(after: .began(.creatingWorkspace), .computerNotReady)
+        func handle(_ event: Machine.Event, in from: Machine) -> (machine: Machine, effects: [Machine.Effect]) {
+            var machine = from
+            let effects = machine.handle(event)
+            return (machine, effects)
+        }
+        XCTAssertEqual(handle(.began(.openingChat), in: idle).effects, [.carryOut])
+
+        let moves: [(Machine, Machine.Event, Machine.State)] = [
+            (idle, .began(.creatingWorkspace), .working(.creatingWorkspace)),
+            (creating, .computerNotReady, .waiting(.creatingWorkspace)),
+            (scratch, .computerNotReady, .waiting(.preparingScratch)),
+            (opening, .computerNotReady, .waiting(.openingChat)),
+            (waiting, .waitEnded, .working(.creatingWorkspace)),
+            (creating, .workspaceMade, .working(.openingChat)),
+            (scratch, .workspaceMade, .working(.openingChat)),
+            (creating, .ended, .idle),
+            (opening, .ended, .idle),
+            (waiting, .ended, .idle),
+        ]
+        for (from, event, state) in moves {
+            XCTAssertEqual(handle(event, in: from).machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let refused: [(Machine, [Machine.Event])] = [
+            (idle, [.computerNotReady, .waitEnded, .workspaceMade, .ended]),
+            (creating, [.began(.openingChat), .waitEnded]),
+            (opening, [.began(.openingChat), .waitEnded, .workspaceMade]),
+            (waiting, [.began(.openingChat), .computerNotReady, .workspaceMade]),
+        ]
+        for (from, events) in refused {
+            for event in events {
+                let (machine, effects) = handle(event, in: from)
+                XCTAssertEqual(effects, [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
 }
 
 #endif

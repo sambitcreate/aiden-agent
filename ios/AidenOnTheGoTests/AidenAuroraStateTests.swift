@@ -561,14 +561,14 @@ final class AidenAuroraStateTests: XCTestCase {
 
     func testFooterNamesEachStillCaseAndLowPowerOnce() {
         for lowPower in [false, true] {
-            let footer = AidenAmbientBackgroundSection.footer(lowPowerMode: lowPower)
+            let footer = AidenHomeAppearanceSection.footer(lowPowerMode: lowPower)
             XCTAssertEqual(footer.components(separatedBy: "Low Power Mode").count - 1, 1, footer)
             XCTAssertTrue(footer.contains("Reduce Transparency"), footer)
             XCTAssertTrue(footer.contains("VoiceOver"), footer)
         }
         XCTAssertNotEqual(
-            AidenAmbientBackgroundSection.footer(lowPowerMode: true),
-            AidenAmbientBackgroundSection.footer(lowPowerMode: false)
+            AidenHomeAppearanceSection.footer(lowPowerMode: true),
+            AidenHomeAppearanceSection.footer(lowPowerMode: false)
         )
     }
 

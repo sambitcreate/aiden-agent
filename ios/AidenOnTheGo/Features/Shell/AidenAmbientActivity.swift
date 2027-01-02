@@ -278,7 +278,12 @@ struct AidenAuroraView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.6), value: activity)
+        .animation(
+            (aidenReduceMotion || systemReduceMotion)
+                ? AidenMotion.fade.animation(reduceMotion: true)
+                : .easeInOut(duration: 0.6),
+            value: activity
+        )
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear { isVisible = true }

@@ -63,7 +63,15 @@ private actor WatchHost: AidenBotWatchTransport {
         if let readError { throw readError }
         return list
     }
-    func discoverBotWatchSources(botId: String) async throws -> AidenBotWatchSources { discoveries += 1; return sources }
+    var holdNextDiscovery = false
+    var heldDiscovery: CheckedContinuation<AidenBotWatchSources, Error>?
+    func holdDiscovery() { holdNextDiscovery = true }
+    func releaseDiscovery(_ value: AidenBotWatchSources) { heldDiscovery?.resume(returning: value); heldDiscovery = nil }
+    func discoverBotWatchSources(botId: String) async throws -> AidenBotWatchSources {
+        discoveries += 1
+        if holdNextDiscovery { holdNextDiscovery = false; return try await withCheckedThrowingContinuation { heldDiscovery = $0 } }
+        return sources
+    }
     func saveBotWatch(botId: String, id: String?, request: AidenBotWatchSaveRequest) async throws -> AidenBotWatch {
         saves.append((id, request))
         if let replayError { throw replayError }
@@ -758,6 +766,136 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertEqual(written["version"] as? Int, 1)
         XCTAssertEqual(written["scope"] as? [String: String], ["instanceID": "host-1", "deviceID": "phone-1", "botID": bot])
     }
+    func testSourcesFoundInOneEditorAreStillThereInTheNext() async throws {
+        let (model, host) = try await setup(); await newDraft(model)
+        XCTAssertNotNil(model.sources); model.discardDraft(); XCTAssertNil(model.draft); XCTAssertNotNil(model.sources)
+        model.begin(); XCTAssertEqual(model.eligibleSources.map(\.id), [sourceID])
+        model.selectTemplate(.mailMessages); XCTAssertNotNil(model.sources); XCTAssertNil(model.draft?.sourceChoiceID)
+        let discoveries = await host.discoveries; XCTAssertEqual(discoveries, 1)
+    }
+
+    func testAConflictOrRemovalClearsItselfWhenTheComputerGoesBack() async throws {
+        let (model, host) = try await setup()
+        model.begin(watch: try decode(AidenBotWatch.self, watchObject())); model.draft?.name = "My name"
+        await host.setList(try list([watchObject(["revision": "2"])])); await model.load()
+        XCTAssertEqual(model.conflict?.revision, "2"); XCTAssertFalse(model.wasRemoved); XCTAssertFalse(model.canSave)
+        model.draft?.name = "My newer name"; XCTAssertNotNil(model.conflict)
+        await host.setList(try list([])); await model.load()
+        XCTAssertNil(model.conflict); XCTAssertTrue(model.wasRemoved)
+        model.useLatestRevision(); XCTAssertTrue(model.wasRemoved, "There is no newer copy to keep the draft on")
+        await host.setList(try list()); await model.load()
+        XCTAssertNil(model.conflict); XCTAssertFalse(model.wasRemoved); XCTAssertTrue(model.canSave); XCTAssertEqual(model.draft?.name, "My newer name")
+    }
+
+    func testATestResultOutlivesFieldEditsAndASaveButNotAnotherDraftOrTemplate() async throws {
+        let (model, host) = try await setup()
+        await host.setTest(try decode(AidenBotWatchTestResult.self, ["checkedAt": 1234, "result": "baseline", "itemCount": 1, "changeCount": 0, "preview": ["One message"]]))
+        func tested() async { await newDraft(model); await model.testDraft(); XCTAssertNotNil(model.testResult) }
+        await tested(); model.draft?.name = "Edited"; XCTAssertNotNil(model.testResult)
+        model.selectTemplate(.mailMessages); XCTAssertNil(model.testResult)
+        model.draft?.sourceChoiceID = sourceID; await model.testDraft(); XCTAssertNotNil(model.testResult)
+        model.discardDraft(); XCTAssertNil(model.testResult)
+        await tested(); model.discardDraft(); await tested()
+        await host.queueSave(.success(try decode(AidenBotWatch.self, watchObject()))); await model.saveDraft()
+        XCTAssertNil(model.draft); XCTAssertNotNil(model.testResult, "The Watches page still shows the last test")
+        model.begin(); XCTAssertNil(model.testResult)
+    }
+
+    func testPausingTheWatchBeingEditedMovesTheCopyItsDraftIsComparedWith() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(watch: watch); model.draft?.name = "My name"
+        let paused = watchObject(["revision": "2", "enabled": false])
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await host.setList(try list([paused]))
+        await model.setEnabled(watch, false)
+        XCTAssertEqual(model.baseline?.revision, "2"); XCTAssertNil(model.conflict); XCTAssertEqual(model.draft?.name, "My name"); XCTAssertTrue(model.canSave)
+    }
+
+    func testOnlyOneJobRunsAtATimeAndAListReadCanRunBesideIt() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(); await host.holdDiscovery(); let job = Task { await model.discover() }
+        while await host.heldDiscovery == nil { await Task.yield() }
+        XCTAssertTrue(model.isBusy)
+        await model.discover(); await model.testSaved(watch); await model.run(watch); await model.remove(watch); model.discardDraft(); model.begin(watch: watch)
+        XCTAssertNotNil(model.draft); XCTAssertNil(model.baseline)
+        await host.setList(try list([])); await model.load(); XCTAssertEqual(model.list?.watches.count, 0); XCTAssertTrue(model.isBusy)
+        await host.releaseDiscovery(try sources()); await job.value
+        XCTAssertFalse(model.isBusy); XCTAssertNotNil(model.sources)
+        let sent = await (host.discoveries, host.tests.count, host.actions.count); XCTAssertEqual(sent.0, 1); XCTAssertEqual(sent.1, 0); XCTAssertEqual(sent.2, 0)
+    }
+
+    func testAJobStaysBusyThroughTheReadThatFollowsIt() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        for run in [{ await model.testSaved(watch) }, { await model.run(watch) }] {
+            await host.holdRead(); let job = Task { await run() }
+            while await host.heldRead == nil { await Task.yield() }
+            XCTAssertTrue(model.isBusy); XCTAssertTrue(model.isLoading)
+            await host.releaseRead(try list()); await job.value
+            XCTAssertFalse(model.isBusy); XCTAssertFalse(model.isLoading)
+        }
+        XCTAssertTrue(model.uncertain)
+    }
+
+    func testAListReadSentBeforeAChangeIsDropped() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        await host.holdRead(); let read = Task { await model.load() }
+        while await host.heldRead == nil { await Task.yield() }
+        let paused = watchObject(["revision": "2", "enabled": false])
+        await host.holdAction(); let pause = Task { await model.setEnabled(watch, false) }
+        while await host.heldAction == nil { await Task.yield() }
+        await host.releaseRead(try list([])); await read.value; XCTAssertEqual(model.list?.watches.count, 1)
+        await host.setList(try list([paused])); await host.releaseAction(.success(try decode(AidenBotWatch.self, paused))); await pause.value
+        XCTAssertEqual(model.list?.watches.first?.revision, "2"); XCTAssertFalse(model.isBusy); XCTAssertFalse(model.isLoading)
+    }
+
+    func testAReloadKeepsTheWatchesAndTheLastFailureUntilItEnds() async throws {
+        let (model, host) = try await setup()
+        await host.failReads(URLError(.notConnectedToInternet)); await model.load()
+        XCTAssertNotNil(model.loadError); XCTAssertNotNil(model.list); XCTAssertFalse(model.isLoading)
+        await host.holdRead(); let job = Task { await model.load() }
+        while await host.heldRead == nil { await Task.yield() }
+        XCTAssertTrue(model.isLoading); XCTAssertNotNil(model.loadError)
+        await host.releaseRead(try list([])); await job.value
+        XCTAssertNil(model.loadError); XCTAssertFalse(model.isLoading); XCTAssertEqual(model.list?.watches.count, 0)
+    }
+    func testNothingOfTheEditorIsLeftAfterItsWatchIsDeletedOrSaved() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(watch: watch); model.draft?.name = "My name"
+        let moved = watchObject(["revision": "2"])
+        await host.setList(try list([moved])); await model.load(); XCTAssertNotNil(model.conflict)
+        await host.setRemoval(try decode(AidenBotWatchRemoval.self, ["id": watch.id, "revision": "3", "removed": true])); await host.setList(try list([]))
+        await model.remove(try decode(AidenBotWatch.self, moved))
+        XCTAssertNil(model.draft); XCTAssertNil(model.baseline); XCTAssertNil(model.conflict); XCTAssertFalse(model.wasRemoved)
+    }
+    func testPausingAWatchThatChangedElsewhereKeepsItsDraftInReview() async throws {
+        let (model, host) = try await setup()
+        model.begin(watch: try decode(AidenBotWatch.self, watchObject())); model.draft?.name = "My name"
+        let theirs = watchObject(["revision": "2", "prompt": "Written on the computer"])
+        await host.setList(try list([theirs])); await model.load(); XCTAssertEqual(model.conflict?.revision, "2"); XCTAssertFalse(model.canSave)
+        let paused = watchObject(["revision": "3", "prompt": "Written on the computer", "enabled": false])
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await host.setList(try list([paused]))
+        await model.setEnabled(try decode(AidenBotWatch.self, theirs), false)
+        XCTAssertEqual(model.conflict?.revision, "3", "Pausing isn't a review of what the computer wrote"); XCTAssertEqual(model.baseline?.revision, "1")
+        XCTAssertFalse(model.canSave, "Saving now would write over it without showing it")
+        model.useLatestRevision(); XCTAssertEqual(model.baseline?.revision, "3"); XCTAssertTrue(model.canSave)
+    }
+    func testAPauseAnsweredOnlyWhenItIsRetriedDoesNotPutItsOwnDraftInReview() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(watch: watch); model.draft?.name = "My name"
+        let paused = watchObject(["revision": "2", "enabled": false]); await host.setList(try list([paused]))
+        await model.setEnabled(watch, false); XCTAssertTrue(model.uncertain); XCTAssertEqual(model.conflict?.revision, "2")
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await model.retryPending()
+        XCTAssertFalse(model.uncertain); XCTAssertNil(model.conflict, "The person's own pause was called someone else's change")
+        XCTAssertEqual(model.baseline?.revision, "2"); XCTAssertEqual(model.draft?.name, "My name"); XCTAssertTrue(model.canSave)
+    }
+    func testAPauseAnsweredAfterSomeoneElsesEditStillAsksForAReviewOfThatEdit() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(watch: watch); model.draft?.name = "My name"
+        let theirs = watchObject(["revision": "3", "enabled": false, "prompt": "Written on the computer"]); await host.setList(try list([theirs]))
+        await model.setEnabled(watch, false); XCTAssertTrue(model.uncertain)
+        await host.failReads(URLError(.timedOut))
+        await host.setAction(.success(try decode(AidenBotWatch.self, watchObject(["revision": "2", "enabled": false])))); await model.retryPending()
+        XCTAssertFalse(model.uncertain); XCTAssertEqual(model.conflict?.revision, "3"); XCTAssertFalse(model.canSave)
+    }
 
     func testCorruptRetentionFailsClosedInsteadOfMintingAnotherMutation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "watch-corrupt-\(UUID())")
@@ -775,10 +913,86 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertTrue(actions.isEmpty)
     }
 
+    func testAWatchOnlyLookedAtLeavesNoDraftBehind() async throws {
+        let (model, _) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        XCTAssertTrue(model.open(watch)); model.leave()
+        XCTAssertNil(model.draft)
+        XCTAssertTrue(model.open(watch)); model.draft?.prompt = "Typed words"; model.leave()
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+        model.discardDraft(); model.begin(); model.leave()
+        XCTAssertNil(model.draft, "An empty new watch is not a draft")
+    }
+
+    func testOpeningAWatchNeverThrowsAwayAKeptDraft() async throws {
+        let (model, _) = try await setup()
+        let watch = try decode(AidenBotWatch.self, watchObject())
+        let other = try decode(AidenBotWatch.self, watchObject(["id": UUID().uuidString.lowercased(), "name": "Other"]))
+        XCTAssertTrue(model.open(watch)); model.draft?.prompt = "Typed words"; model.leave()
+
+        XCTAssertFalse(model.open(other))
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+        XCTAssertEqual(model.baseline?.id, watch.id)
+        XCTAssertNotNil(model.message, "It says why the other watch didn't open")
+
+        XCTAssertTrue(model.open(watch), "The same watch opens where it was left")
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+    }
+
+    func testANewWatchDraftCountsEveryEditedSettingAsAChange() async throws {
+        let (model, _) = try await setup()
+        let edits: [(String, (inout AidenBotWatchDraft) -> Void)] = [
+            ("interval", { $0.everyMinutes = 60 }),
+            ("unreadOnly", { $0.unreadOnly = true }),
+            ("templateID", { $0.templateID = .calendarUpcoming }),
+            ("lookAheadMinutes", { $0.lookAheadMinutes = 120 }),
+            ("timezone", { $0.timezone = $0.timezone == "UTC" ? "America/New_York" : "UTC" }),
+        ]
+        for (label, mutate) in edits {
+            model.begin()
+            XCTAssertFalse(model.hasChanges, "Fresh draft should start unchanged (\(label))")
+            mutate(&model.draft!)
+            XCTAssertTrue(model.hasChanges, "Changing \(label) must count as a change")
+            model.leave()
+            XCTAssertNotNil(model.draft, "Back must keep a draft whose \(label) changed")
+            model.discardDraft()
+        }
+    }
+
+    func testOpenReturnsFalseWhileBusyOrUncertainWithAnUnchangedDraft() async throws {
+        let (model, host) = try await setup()
+        let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin()
+        XCTAssertFalse(model.hasChanges)
+        await host.holdDiscovery()
+        let job = Task { await model.discover() }
+        while await host.heldDiscovery == nil { await Task.yield() }
+        XCTAssertTrue(model.isBusy)
+        XCTAssertFalse(model.open(watch), "open must refuse while busy instead of reusing the unchanged draft")
+        XCTAssertNil(model.baseline)
+        await host.releaseDiscovery(try sources())
+        await job.value
+
+        model.begin()
+        XCTAssertFalse(model.hasChanges)
+        await host.setAction(.failure(URLError(.timedOut)))
+        await model.setEnabled(watch, false)
+        XCTAssertTrue(model.uncertain)
+        XCTAssertFalse(model.open(watch), "open must refuse while uncertain instead of reusing the unchanged draft")
+        XCTAssertNil(model.baseline)
+    }
+
+    func testAChangeThatWorkedIsNoAlertAndAProblemIs() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        let paused = watchObject(["revision": "2", "enabled": false])
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await host.setList(try list([paused]))
+        await model.setEnabled(watch, false)
+        XCTAssertNil(model.message); XCTAssertEqual(model.confirmation?.words, "Watch paused."); XCTAssertEqual(model.confirmation?.haptic, .soft)
+    }
+
     func testNativeEditorMountsWithAccessibleFieldsAndKeepsDraftAcrossReconnectState() async throws {
         let (model, _) = try await setup()
         model.begin(); model.draft?.name = "Preserved name"
-        let controller = UIHostingController(rootView: AidenBotWatchEditorView(model: model))
+        let controller = UIHostingController(rootView: AidenBotWatchEditorView(model: model, botName: "Scout"))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller; window.makeKeyAndVisible()
         controller.view.layoutIfNeeded()

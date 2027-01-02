@@ -31,17 +31,24 @@ final class AidenAgentSliderUITests: XCTestCase {
         shoot("composer-home")
 
         chip.tap()
-        let deep = app.buttons["aiden.agentSlider.stop.stop_deep"].firstMatch
-        XCTAssertTrue(deep.waitForExistence(timeout: 5), "The sheet has no Deep stop")
-        let research = app.buttons["aiden.agentSlider.stop.stop_research"].firstMatch
-        XCTAssertFalse(research.isEnabled, "A stop on a provider the Mac isn't signed in to can be chosen")
+        let track = track(in: app)
+        let usual = app.buttons["aiden.agentSlider.reset"].firstMatch
+        XCTAssertTrue(usual.waitForExistence(timeout: 5), "The sheet has no way back to the usual stop")
+        XCTAssertFalse(usual.isEnabled, "On the usual stop there is nothing to go back to")
         shoot("sheet-home")
 
-        deep.tap()
-        XCTAssertTrue(app.buttons["aiden.agentSlider.reset"].firstMatch.isEnabled, "Off home, Reset to home is off")
+        // A stop on a provider the Mac isn't signed in to says why and moves nothing.
+        place(of: .research, on: track).tap()
+        heading(in: app, reads: "Balanced", "Sign in to Other Provider on your computer")
+        XCTAssertTrue(value(of: track).contains("Balanced"), "The track read \(value(of: track))")
+        shoot("sheet-refused")
+
+        place(of: .deep, on: track).tap()
+        heading(in: app, reads: "Deep", "Demo Large")
+        XCTAssertTrue(usual.wait(for: \.isEnabled, toEqual: true, timeout: 5), "Off the usual stop, the way back is off")
         shoot("sheet-deep")
         app.buttons["aiden.agentSlider.done"].firstMatch.tap()
-        XCTAssertTrue(deep.waitForNonExistence(timeout: 5), "Done left the sheet up")
+        XCTAssertTrue(track.waitForNonExistence(timeout: 5), "Done left the sheet up")
         XCTAssertTrue(value(of: chip).contains("Deep"), "The chip read \(value(of: chip))")
 
         let composer = app.descendants(matching: .any).matching(NSPredicate(
@@ -71,6 +78,69 @@ final class AidenAgentSliderUITests: XCTestCase {
         app.terminate()
     }
 
+    /// One drag moves the thumb and lands once. Nothing else on the sheet
+    /// moves, whatever the words above the track say.
+    func testDraggingTheThumbMovesTheChatAndNothingElseOnTheSheet() {
+        let app = AidenStateMatrix.launch(
+            scenario: .busy,
+            extraArguments: ["-AidenDemoAgentSlider", "-aiden.model-preference.v1", "reset"]
+        )
+        openSlider(in: app)
+        let track = track(in: app)
+        let other = app.buttons["aiden.agentSlider.otherModels"].firstMatch
+        let places = [track.frame, other.frame]
+
+        drag(from: .balanced, to: .deep, on: track)
+        heading(in: app, reads: "Deep", "Demo Large")
+        XCTAssertTrue(value(of: track).contains("Deep"), "The track read \(value(of: track))")
+        XCTAssertEqual([track.frame, other.frame], places, "The sheet moved with the thumb")
+
+        // Research can't run, and nothing after it can, so the thumb comes back.
+        drag(from: .deep, to: .research, on: track)
+        heading(in: app, reads: "Deep", "Research: Sign in to Other Provider on your computer")
+        XCTAssertTrue(value(of: track).contains("Deep"), "The track read \(value(of: track))")
+        XCTAssertEqual([track.frame, other.frame], places, "The reason moved the sheet")
+        // Then the line is the chat's model again.
+        heading(in: app, reads: "Deep", "Demo Large")
+
+        drag(from: .deep, to: .quick, on: track)
+        heading(in: app, reads: "Quick", "Demo Small")
+
+        let usual = app.buttons["aiden.agentSlider.reset"].firstMatch
+        XCTAssertTrue(usual.label.contains("Balanced"), "The way back doesn't say where: \(usual.label)")
+        usual.tap()
+        heading(in: app, reads: "Balanced", "Demo Medium")
+        XCTAssertTrue(usual.wait(for: \.isEnabled, toEqual: false, timeout: 5), "Back on the usual stop, the way back stayed on")
+        XCTAssertTrue(track.exists, "Going back closed the sheet")
+        XCTAssertEqual([track.frame, other.frame], places)
+        app.terminate()
+    }
+
+    /// At the largest text the page scrolls, and nothing is wider than the phone.
+    func testTheSheetFitsInTheDarkAndAtTheLargestText() {
+        for (appearance, size) in [(.dark, .large), (.light, .accessibilityExtraExtraExtraLarge)] as [(AidenStateMatrix.Appearance, AidenStateMatrix.ContentSize)] {
+            let app = AidenStateMatrix.launch(
+                scenario: .busy,
+                appearance: appearance,
+                contentSize: size,
+                extraArguments: ["-AidenDemoAgentSlider", "-aiden.model-preference.v1", "reset"]
+            )
+            openSlider(in: app)
+            let window = app.windows.firstMatch.frame
+            let usual = app.buttons["aiden.agentSlider.reset"].firstMatch
+            XCTAssertTrue(track(in: app).isHittable)
+            shoot("sheet-\(appearance.rawValue)-\(size == .large ? "default" : "largest")")
+            for element in [track(in: app), app.buttons["aiden.agentSlider.otherModels"].firstMatch, usual] {
+                XCTAssertGreaterThanOrEqual(element.frame.minX, window.minX)
+                XCTAssertLessThanOrEqual(element.frame.maxX, window.maxX)
+            }
+            for _ in 0..<4 where !usual.isHittable { app.swipeUp() }
+            XCTAssertTrue(usual.isHittable, "The last row can't be reached")
+            shoot("sheet-\(appearance.rawValue)-\(size == .large ? "default" : "largest")-end")
+            app.terminate()
+        }
+    }
+
     /// A new chat's first send, with nothing picked: the Mac stores no level
     /// when it makes a chat, so the send asks it to keep the stop the chat
     /// started on, and a plain follow-up still runs there.
@@ -80,10 +150,9 @@ final class AidenAgentSliderUITests: XCTestCase {
             extraArguments: ["-AidenDemoAgentSlider", "-aiden.model-preference.v1", "reset"]
         )
         AidenStateMatrix.newChatButton(in: app, testCase: self).tap()
-        // The sheet names the stop a new chat starts on.
-        let agent = app.descendants(matching: .any)["newchat.agent"].firstMatch
-        XCTAssertTrue(agent.waitForExistence(timeout: 10), "New chat doesn't show the agent")
-        XCTAssertTrue(agent.label.contains("Balanced"), "The agent chip read \(agent.label)")
+        // The sheet names the model a new chat starts on.
+        let agent = app.buttons["home.composer.model"].firstMatch
+        XCTAssertTrue(agent.waitForExistence(timeout: 10), "New chat doesn't show its model")
         AidenStateMatrix.startNewChat(inWorkspace: "Aiden Agent", in: app)
         // At a wide size the list column is the sidebar, so hide it only
         // once the chat is open.
@@ -154,7 +223,9 @@ final class AidenAgentSliderUITests: XCTestCase {
         search.typeText("large")
         XCTAssertTrue(small.waitForNonExistence(timeout: 5), "The search kept a model it doesn't match")
 
-        large.tap()
+        let effort = app.buttons["aiden.modelPicker.effort.demo-large"].firstMatch
+        XCTAssertTrue(effort.waitForExistence(timeout: 5), "Demo Large has no levels")
+        effort.tap()
         let low = app.buttons["aiden.modelPicker.level.low"].firstMatch
         XCTAssertTrue(low.waitForExistence(timeout: 5), "Demo Large has no levels")
         shoot("other-models-levels")
@@ -176,7 +247,9 @@ final class AidenAgentSliderUITests: XCTestCase {
         let sonnet = app.buttons["aiden.modelPicker.model.claude-sonnet-4-5"].firstMatch
         XCTAssertTrue(sonnet.waitForExistence(timeout: 5), "The chip didn't open the models")
         shoot("composer-models")
-        sonnet.tap()
+        let effort = app.buttons["aiden.modelPicker.effort.claude-sonnet-4-5"].firstMatch
+        XCTAssertTrue(effort.waitForExistence(timeout: 5), "The model has no levels")
+        effort.tap()
         let high = app.buttons["aiden.modelPicker.level.high"].firstMatch
         XCTAssertTrue(high.waitForExistence(timeout: 5), "The model has no levels")
         high.tap()
@@ -188,9 +261,59 @@ final class AidenAgentSliderUITests: XCTestCase {
     private func openIdleChat(in app: XCUIApplication) {
         AidenStateMatrix.openArea("Inbox", in: app)
         let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Draft release notes")).firstMatch
-        XCTAssertTrue(chat.waitForExistence(timeout: 15), "No idle chat in the Inbox")
+        // At the largest text the chat can start below the screen.
+        for _ in 0..<5 where !chat.waitForExistence(timeout: 3) { app.swipeUp() }
+        XCTAssertTrue(chat.waitForExistence(timeout: 3), "No idle chat in the Inbox")
         hideOverlaySidebar(in: app)
         chat.tap()
+    }
+
+    private func openSlider(in app: XCUIApplication) {
+        openIdleChat(in: app)
+        let chip = app.buttons["aiden.composer.agentSlider"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10), "The composer has no Agent Slider")
+        let onUsual = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "Balanced"), object: chip)
+        XCTAssertEqual(XCTWaiter.wait(for: [onUsual], timeout: 10), .completed, "The chip read \(value(of: chip))")
+        chip.tap()
+        XCTAssertTrue(track(in: app).wait(for: \.isHittable, toEqual: true, timeout: 5), "The chip didn't open the slider")
+        // Let the sheet come to rest, so a drag starts on the thumb.
+        var last = CGRect.null
+        let deadline = Date().addingTimeInterval(5)
+        while track(in: app).frame != last, Date() < deadline {
+            last = track(in: app).frame
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+    }
+
+    /// The demo slider's stops, in order.
+    private enum Stop: Int { case quick, balanced, deep, research, spare }
+
+    private func track(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["aiden.agentSlider.track"].firstMatch
+    }
+
+    /// The middle of a stop: the first and last sit half a thumb from the ends.
+    private func place(of stop: Stop, on track: XCUIElement) -> XCUICoordinate {
+        let width = track.frame.width
+        let x = 22 + (width - 44) * CGFloat(stop.rawValue) / 4
+        return track.coordinate(withNormalizedOffset: CGVector(dx: x / width, dy: 0.5))
+    }
+
+    private func drag(from: Stop, to: Stop, on track: XCUIElement) {
+        place(of: from, on: track).press(
+            forDuration: 0.05, thenDragTo: place(of: to, on: track), withVelocity: .slow, thenHoldForDuration: 0.3
+        )
+    }
+
+    private func heading(in app: XCUIApplication, reads name: String, _ line: String, file: StaticString = #filePath, at sourceLine: UInt = #line) {
+        let heading = app.descendants(matching: .any)["aiden.agentSlider.heading"].firstMatch
+        let reads = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", name, line), object: heading
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [reads], timeout: 6), .completed,
+            "The sheet read \(heading.exists ? heading.label : "nothing")", file: file, line: sourceLine
+        )
     }
 
     private func value(of element: XCUIElement) -> String {

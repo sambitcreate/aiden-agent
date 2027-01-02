@@ -37,16 +37,20 @@ final class AidenTabSwitchUITests: XCTestCase {
         return rows.contains { $0.isHittable && $0.frame.maxY <= dock.minY }
     }
 
-    /// Chooses a tab from the dock. Chats and Inbox are the Chats tab's two
-    /// filters, chosen in its header.
+    /// Chooses a tab from the dock. The Inbox opens from Home's Needs you, and
+    /// Back leads to Home again.
     private func choose(_ title: String, in app: XCUIApplication) {
         guard AidenStateMatrix.chatsFilterIdentifier(title) != nil else {
             return AidenStateMatrix.dockTab(title, in: app).tap()
         }
         let chats = AidenStateMatrix.dockTab("Chats", in: app)
         if !chats.isSelected { chats.tap() }
-        let filter = AidenStateMatrix.chatsFilter(title, in: app)
-        if filter.waitForExistence(timeout: 2), !filter.isSelected { filter.tap() }
+        let back = AidenStateMatrix.inboxBack(in: app)
+        if title == "Inbox" {
+            if !back.exists { app.buttons["home.needsYou"].firstMatch.tap() }
+        } else if back.exists {
+            back.tap()
+        }
     }
 
     /// Each tab shows its own screen and rows as soon as it's chosen, the
@@ -58,7 +62,8 @@ final class AidenTabSwitchUITests: XCTestCase {
             for title in Self.order {
                 choose(title, in: app)
                 XCTAssertTrue(AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 2), "\(title) didn't open")
-                let dockButtons = AidenStateMatrix.dock(in: app).descendants(matching: .button).allElementsBoundByIndex
+                // iOS 27 lists a button's own glyph inside it, which isn't a stray.
+                let dockButtons = AidenStateMatrix.dock(in: app).children(matching: .button).allElementsBoundByIndex
                 XCTAssertEqual(
                     dockButtons.count,
                     3,

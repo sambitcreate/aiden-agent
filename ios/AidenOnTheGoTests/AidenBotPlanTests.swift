@@ -241,6 +241,59 @@ extension AidenBotPlanTests {
             XCTAssertEqual(transport.calls.count, 1)
         }
     }
+    func testTwoPlansAnsweredAtOnceEachEndOnTheirOwn() async throws {
+        let (model, transport) = try await loaded()
+        let firstEntered = expectation(description: "first answer entered")
+        let first = PlanTestBarrier(entered: firstEntered)
+        transport.barrier = first
+        let firstAnswer = Task { await model.respondToPlan(.approve) }
+        await fulfillment(of: [firstEntered], timeout: 3)
+
+        var next = try XCTUnwrap(section()["pending"] as? [String: Any]); next["planId"] = "plan-second"
+        _ = await model.apply(try frame(next))
+        let secondEntered = expectation(description: "second answer entered")
+        let second = PlanTestBarrier(entered: secondEntered)
+        transport.barrier = second
+        let secondAnswer = Task { await model.respondToPlan(.notNow) }
+        await fulfillment(of: [secondEntered], timeout: 3)
+        XCTAssertEqual(model.respondingPlanIds, ["plan-fixture-56", "plan-second"])
+
+        transport.failure = URLError(.networkConnectionLost)
+        await first.release()
+        let firstSent = await firstAnswer.value
+        XCTAssertFalse(firstSent)
+        XCTAssertEqual(model.respondingPlanIds, ["plan-second"])
+        XCTAssertNil(model.planError, "the plan it was about is gone")
+        XCTAssertFalse(model.canRespondToPlan(try XCTUnwrap(model.plan)))
+
+        transport.failure = URLError(.networkConnectionLost)
+        await second.release()
+        let secondSent = await secondAnswer.value
+        XCTAssertFalse(secondSent)
+        XCTAssertTrue(model.respondingPlanIds.isEmpty)
+        XCTAssertNotNil(model.planError)
+        transport.barrier = nil
+        transport.receipt = "{\"planId\":\"plan-second\",\"status\":\"stopped\"}"
+        let retried = await model.respondToPlan(.notNow)
+        XCTAssertTrue(retried)
+        XCTAssertEqual(transport.calls[1].key, transport.calls[2].key, "the second answer may have arrived")
+    }
+    func testOnlyAnAnswerThatMayHaveArrivedKeepsItsPlanKey() async throws {
+        for (failure, keeps) in [(CancellationError() as Error, true), (AidenRemoteClientError.invalidResponse, true), (try serverError(409, code: "idempotency_in_flight"), false), (try serverError(400, code: "plan_expired"), false)] {
+            let (model, transport) = try await loaded()
+            transport.failure = failure
+            _ = await model.respondToPlan(.approve)
+            XCTAssertNotNil(model.planError, "\(failure)")
+            XCTAssertEqual(model.plan, try plan(), "\(failure)")
+            _ = await model.respondToPlan(.approve)
+            XCTAssertEqual(transport.calls[0].key == transport.calls[1].key, keeps, "\(failure)")
+        }
+        let (model, transport) = try await loaded()
+        transport.receipt = "{\"planId\":\"plan-other\",\"status\":\"active\"}"
+        let mismatched = await model.respondToPlan(.approve)
+        XCTAssertFalse(mismatched, "a receipt for another plan settles nothing")
+        XCTAssertNotNil(model.planError)
+    }
     func testHostWithoutCapabilityDoesNotHoldComposerOrAnswerAndActiveOnlyOffersStop() async throws {
         let (old, transport) = try await loaded(supported: false)
         XCTAssertNil(old.plan)

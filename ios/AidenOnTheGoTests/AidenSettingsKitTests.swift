@@ -101,6 +101,10 @@ final class AidenSettingsKitTests: XCTestCase {
             XCTAssertGreaterThan(sizes[.statHero]!, sizes[.rowTitle]!)
             XCTAssertLessThan(sizes[.sectionCaption]!, sizes[.rowTitle]!)
             XCTAssertLessThan(sizes[.chipLabel]!, sizes[.rowTitle]!)
+            XCTAssertLessThan(sizes[.pageTitle]!, sizes[.statHero]!)
+            XCTAssertGreaterThan(sizes[.pageTitle]!, sizes[.rowTitle]!)
+            XCTAssertLessThan(sizes[.control]!, sizes[.rowTitle]!)
+            XCTAssertLessThan(sizes[.footnote]!, sizes[.control]!)
             XCTAssertLessThanOrEqual(sizes[.footnote]!, sizes[.rowValue]!)
             if size > 12 {
                 for step in AidenTypeScale.allCases {
@@ -108,6 +112,14 @@ final class AidenSettingsKitTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// At the default Text size a row is as large as the system's own body
+    /// text, so screens on system styles and screens on the kit match.
+    func testTheDefaultRowIsTheSystemBodySize() {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
+        XCTAssertEqual(AidenTypeScale.rowTitle.pointSize(), body)
     }
 
     /// A row title set with `.aidenType` grows with the phone's text size and
@@ -121,8 +133,8 @@ final class AidenSettingsKitTests: XCTestCase {
                     .environment(\.aidenUIFontSize, uiFontSize)
             ).height
         }
-        let base = try height(.large, uiFontSize: 14)
-        let largerType = try height(.accessibility3, uiFontSize: 14)
+        let base = try height(.large, uiFontSize: AidenSettingsTokens.defaultUIFontSize)
+        let largerType = try height(.accessibility3, uiFontSize: AidenSettingsTokens.defaultUIFontSize)
         let largerSetting = try height(.large, uiFontSize: 18)
         XCTAssertGreaterThan(largerType, base, "Dynamic Type")
         XCTAssertGreaterThan(largerSetting, base, "in-app Text size")
@@ -237,7 +249,8 @@ final class AidenSettingsKitTests: XCTestCase {
     }
 
     /// The separator under an icon row starts at its title, past the icon
-    /// column; under a text-only row it starts at the row padding.
+    /// column; under a text-only row it starts at the row padding. Both end at
+    /// the row padding, where a value ends.
     func testEachSeparatorStartsAtItsOwnRowsTitle() throws {
         let bitmap = try draw(
             AidenGroupedCard {
@@ -262,6 +275,10 @@ final class AidenSettingsKitTests: XCTestCase {
         }
         XCTAssertEqual(starts[0], Int(AidenSettingsTokens.separatorLeadingInset), accuracy: 1, "under the icon row")
         XCTAssertEqual(starts[1], Int(AidenSettingsTokens.textRowSeparatorInset), accuracy: 1, "under the text row")
+        for y in separatorRows {
+            let end = (0..<bitmap.width).last { !bitmap.matches($0, y, palette.raisedHex, tolerance: 2) } ?? -1
+            XCTAssertEqual(end, bitmap.width - 1 - Int(AidenSettingsTokens.rowHPadding), accuracy: 1, "the trailing end")
+        }
     }
 
     // MARK: Rows
@@ -295,50 +312,160 @@ final class AidenSettingsKitTests: XCTestCase {
         XCTAssertGreaterThan(accessibility.value.minY, accessibility.title.maxY, "the value sits under the title")
     }
 
-    // MARK: Status chip
+    /// At an accessibility size a row with a symbol gives its title the whole
+    /// width, so the two kinds of row are the same height and no word breaks.
+    func testASymbolTakesNoWidthFromTheTitleAtAccessibilitySizes() throws {
+        func size(icon: String?, _ dynamicType: DynamicTypeSize) throws -> (ink: Box, height: Int) {
+            let bitmap = try draw(
+                AidenSettingsRow(icon: icon, title: "Appearance", accessory: .chevron)
+                    .frame(width: 370)
+                    .background(palette.raised)
+                    .environment(\.dynamicTypeSize, dynamicType)
+            )
+            let ink = try XCTUnwrap(bitmap.bounds { !bitmap.matches($0, $1, palette.raisedHex, tolerance: 8) })
+            return (ink, bitmap.height)
+        }
+        let plain = try size(icon: nil, .accessibility5)
+        let symbol = try size(icon: "circle.lefthalf.filled", .accessibility5)
+        XCTAssertEqual(symbol.height, plain.height)
+        XCTAssertEqual(symbol.ink.minX, plain.ink.minX)
+    }
 
-    /// A chip's capsule is its tone at the chip opacity right out to its
-    /// edge, in light and dark and dimmed: a soft fill, with no 1pt border.
-    func testAStatusChipIsASoftFillWithNoBorder() throws {
+    /// A menu's up and down chevron is at the row's end, level with its middle,
+    /// when the value has moved under the title.
+    func testAMenuRowsChevronStaysAtTheEndCentredWhenTheValueMovesDown() throws {
+        let bitmap = try draw(
+            AidenSettingsRow(title: "Voice input", accessory: .valueMenu("On device"))
+                .frame(width: 370)
+                .background(palette.raised)
+                .environment(\.dynamicTypeSize, .accessibility5)
+        )
+        let chevronColumn = 370 - Int(AidenSettingsTokens.rowHPadding) - 12
+        let chevron = try XCTUnwrap(bitmap.bounds { x, y in
+            x >= chevronColumn && !bitmap.matches(x, y, palette.raisedHex, tolerance: 8)
+        })
+        XCTAssertEqual((chevron.minY + chevron.maxY) / 2, bitmap.height / 2, accuracy: 2)
+    }
+
+    // MARK: Code font
+
+    /// Every code font draws a narrow and a wide letter equally wide, and grows
+    /// with the reader's text size.
+    func testEveryCodeFontIsFixedWidthAndGrowsWithTheTextSize() throws {
+        struct Sample: View {
+            let text: String
+            @Environment(\.aidenCodeTypography) private var typography
+            var body: some View { Text(verbatim: text).font(typography.swiftUIFont()).fixedSize() }
+        }
+        for font in AidenCodeFontID.allCases {
+            func width(_ text: String, _ size: DynamicTypeSize = .large) throws -> Int {
+                try draw(
+                    Sample(text: text)
+                        .environment(\.aidenCodeTypography, AidenCodeTypography(font: font, size: 14))
+                        .environment(\.dynamicTypeSize, size)
+                ).width
+            }
+            XCTAssertEqual(try width("iiiiiiiiii"), try width("WWWWWWWWWW"), "\(font)")
+            XCTAssertGreaterThan(Double(try width("code", .accessibility3)), Double(try width("code")) * 1.5, "\(font)")
+        }
+    }
+
+    // MARK: Theme grid
+
+    /// A theme's name is never shrunk or cut: there are as many columns as
+    /// leave the longest whole, up to five.
+    func testTheThemeGridFitsItsLongestNameInEveryColumn() {
+        for (width, name) in [(346.0, 76.0), (295, 76), (346, 110), (346, 250), (640, 76), (200, 300)] as [(CGFloat, CGFloat)] {
+            let count = AidenThemeGridColumns.count(width: width, nameWidth: name)
+            XCTAssertTrue((1...AidenThemeGridColumns.most).contains(count))
+            let column = (width - CGFloat(count - 1) * AidenSpacing.xs) / CGFloat(count)
+            if count > 1 { XCTAssertGreaterThanOrEqual(column, name, "\(count) columns in \(width)") }
+        }
+        XCTAssertEqual(AidenThemeGridColumns.count(width: 640, nameWidth: 76), 5)
+        XCTAssertEqual(AidenThemeGridColumns.count(width: 346, nameWidth: 76), 4)
+    }
+
+    /// Below the accessibility sizes a value stays on its title's line while it
+    /// fits, and is given its own lines rather than being cut short.
+    func testAValueThatDoesNotFitMovesUnderItsTitle() throws {
+        func height(_ value: LocalizedStringKey, _ size: DynamicTypeSize) throws -> Int {
+            try draw(
+                AidenSettingsRow(icon: "star", title: "Default computer", accessory: .value(value))
+                    .frame(width: 370)
+                    .environment(\.dynamicTypeSize, size)
+            ).height
+        }
+        let oneLine = Int(AidenSettingsTokens.rowMinHeight)
+        XCTAssertEqual(try height("Studio Mac", .large), oneLine)
+        XCTAssertGreaterThan(try height("Upstairs Office MacBook Pro", .large), oneLine)
+        XCTAssertGreaterThan(try height("Studio Mac", .xxxLarge), oneLine)
+    }
+
+    // MARK: Status
+
+    /// A status is a word on its row's own ground, with no fill or border
+    /// round it: every pixel lies between the ground and the word's colour.
+    /// The word is drawn in its tone, or in the secondary ink when dimmed.
+    func testAStatusIsAWordWithNothingBehindIt() throws {
         for scheme in [ColorScheme.light, .dark] {
             let p = AidenThemeCatalog.palette(preset: .slate, scheme: scheme)
             for tone in AidenStatusTone.allCases {
                 for isDimmed in [false, true] {
-                    // 10pt of ground on each side, drawn at 2x: the capsule
-                    // starts at pixel 20 on the top and the left.
-                    let bitmap = try draw(
-                        AidenStatusChip("Paused", tone: tone, isDimmed: isDimmed)
-                            .padding(10)
-                            .background(p.canvas),
-                        palette: p,
-                        scale: 2
-                    )
-                    let tint = isDimmed ? p.secondaryHex : tone.fillHex(p)
-                    let fill = Color.mixHex(p.canvasHex, tint, fraction: AidenPalette.statusChipFillOpacity)
-                    let name = "\(scheme) \(tone)\(isDimmed ? " dimmed" : "")"
-                    let midX = bitmap.width / 2
-                    let midY = bitmap.height / 2
-                    for y in [20, 21] {
-                        XCTAssertTrue(bitmap.matches(midX, y, fill, tolerance: 4), "\(name): top edge row \(y) \(bitmap.rgb(midX, y)) vs \(fill)")
-                    }
-                    XCTAssertTrue(bitmap.matches(midX, 19, p.canvasHex, tolerance: 4), "\(name): just above the top edge")
-                    XCTAssertTrue(bitmap.matches(21, midY, fill, tolerance: 4), "\(name): left end \(bitmap.rgb(21, midY)) vs \(fill)")
-                    XCTAssertTrue(bitmap.matches(19, midY, p.canvasHex, tolerance: 4), "\(name): just left of the end")
+                    let view = AidenStatusText("Paused", tone: tone, isDimmed: isDimmed)
+                    let bitmap = try draw(view.padding(10).background(p.canvas), palette: p, scale: 2)
+                    let label = "\(scheme) \(tone)\(isDimmed ? " dimmed" : "")"
+                    let ink = isDimmed ? p.secondaryHex : tone.textHex(p)
+                    XCTAssertNotNil(bitmap.bounds { bitmap.matches($0, $1, ink, tolerance: 12) }, "\(label): no word in \(ink)")
+                    // A capsule would tint the gaps inside the word's box.
+                    let word = try XCTUnwrap(bitmap.bounds { !bitmap.matches($0, $1, p.canvasHex, tolerance: 3) }, label)
+                    XCTAssertGreaterThanOrEqual(word.minX, 18, "\(label): something is drawn before the word")
+                    let pixels = (word.minX...word.maxX).flatMap { x in (word.minY...word.maxY).map { (x, $0) } }
+                    let bare = pixels.filter { bitmap.matches($0.0, $0.1, p.canvasHex, tolerance: 1) }
+                    XCTAssertGreaterThan(Double(bare.count) / Double(pixels.count), 0.3, "\(label): a fill behind the word")
                 }
             }
         }
     }
 
-    /// A neutral chip's words read at 4.5:1 on their own capsule, on the page
-    /// and on a card, in every theme. (The coloured tones are covered by the
-    /// palette's own text-tint tests.)
-    func testANeutralChipLabelReadsOnItsFillInEveryTheme() {
+    /// Every tone's word reads at 4.5:1 wherever a status sits, in every theme.
+    func testAStatusWordReadsOnItsGroundInEveryTheme() {
         for (name, p) in everyPalette {
-            for ground in [AidenSettingsTokens.pageBackgroundHex(p), AidenSettingsTokens.cardFillHex(p)] {
-                let fill = Color.mixHex(ground, AidenStatusTone.neutral.fillHex(p), fraction: AidenPalette.statusChipFillOpacity)
-                XCTAssertGreaterThanOrEqual(Color.contrastRatio(AidenStatusTone.neutral.textHex(p), fill), 4.5, "\(name) on \(ground)")
+            for tone in AidenStatusTone.allCases {
+                for ground in [p.canvasHex, p.raisedHex, AidenSettingsTokens.pageBackgroundHex(p)] {
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(tone.textHex(p), ground), 4.5, "\(name) \(tone) on \(ground)")
+                }
             }
         }
+    }
+
+    /// The default accent is ink, so Working has a colour of its own, and it
+    /// can't be taken for done, waiting or failed.
+    func testWorkingHasItsOwnColourInTheDefaultTheme() {
+        for scheme in [ColorScheme.light, .dark] {
+            let p = AidenThemeCatalog.palette(preset: .aiden, scheme: scheme)
+            let others = AidenStatusTone.allCases.filter { $0 != .working }.map { $0.textHex(p) }
+            XCTAssertFalse(others.contains(AidenStatusTone.working.textHex(p)), "\(scheme)")
+        }
+    }
+
+    func testWarningAndDangerDifferWithoutColour() throws {
+        let warning = try XCTUnwrap(AidenStatusTone.warning.symbolWithoutColor)
+        let danger = try XCTUnwrap(AidenStatusTone.danger.symbolWithoutColor)
+        XCTAssertNotEqual(warning, danger)
+    }
+
+    /// The detail follows the word on its line, in the secondary ink.
+    func testAStatusDetailFollowsTheWordInTheQuieterInk() throws {
+        func drawn(_ detail: String?) throws -> Bitmap {
+            try draw(AidenStatusText("Failed", tone: .danger, detail: detail).background(palette.canvas), scale: 2)
+        }
+        let word = try drawn(nil)
+        let both = try drawn("Aiden Agent")
+        XCTAssertGreaterThan(both.width, word.width)
+        XCTAssertEqual(both.height, word.height, "the detail took a second line")
+        let danger = try XCTUnwrap(both.bounds { both.matches($0, $1, palette.dangerTextHex, tolerance: 12) })
+        let quiet = try XCTUnwrap(both.bounds { both.matches($0, $1, palette.secondaryHex, tolerance: 12) })
+        XCTAssertGreaterThan(quiet.minX, danger.maxX)
     }
 
     // MARK: Pill segmented control
@@ -375,6 +502,18 @@ final class AidenSettingsKitTests: XCTestCase {
         XCTAssertEqual(stored, "Weekly")
     }
 
+    /// A choice that only asks a question first (Access, which confirms) has
+    /// chosen nothing yet, so it must not feel like a choice made.
+    func testAPillChoiceThatIsRefusedDoesNotCountAsTaken() {
+        typealias Pill = AidenPillSegmentedControl<String>
+        var stored = "Ask"
+        let plain = Binding(get: { stored }, set: { stored = $0 })
+        XCTAssertTrue(Pill.took({ plain.wrappedValue = "Full" }, in: plain))
+        XCTAssertFalse(Pill.took({ plain.wrappedValue = "Full" }, in: plain), "already chosen")
+        let refusing = Binding(get: { "Ask" }, set: { _ in })
+        XCTAssertFalse(Pill.took({ refusing.wrappedValue = "Full" }, in: refusing))
+    }
+
     /// Every option is a 44pt target, and at accessibility sizes the options
     /// stack instead of squeezing their labels.
     func testThePillKeepsFullTargetsAndStacksAtAccessibilitySizes() throws {
@@ -395,65 +534,92 @@ final class AidenSettingsKitTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(accessibility, 3 * 44, "three options, one under another")
     }
 
-    /// The chosen option's thumb stands out from the track in every theme.
-    func testThePillThumbStandsOffItsTrackInEveryTheme() {
+    /// Every label reads at 4.5:1 on what's behind it, chosen or not, in every
+    /// theme, with and without Increase Contrast. The thumb is a visible step
+    /// off its track, and a full 3:1 when more contrast is asked for.
+    func testThePillReadsAndShowsItsThumbInEveryTheme() {
         for (name, p) in everyPalette {
-            XCTAssertGreaterThanOrEqual(Color.contrastRatio(p.accentSolidFill.fillHex, p.sidebarHex), 3, name)
+            for increased in [false, true] {
+                let colors = AidenSegmentColors(p, increasedContrast: increased)
+                let label = "\(name)\(increased ? ", increased" : "")"
+                XCTAssertGreaterThanOrEqual(Color.contrastRatio(colors.selectedLabelHex, colors.thumbHex), 4.5, label)
+                XCTAssertGreaterThanOrEqual(Color.contrastRatio(colors.labelHex, colors.trackHex), 4.5, label)
+                XCTAssertGreaterThanOrEqual(Color.contrastRatio(colors.thumbHex, colors.trackHex), increased ? 3 : 1.15, label)
+            }
         }
     }
 
-    // MARK: Heatmap
-
-    /// An empty day stays untinted; any activity shows; the busiest day is full strength.
-    func testHeatmapIntensityShowsEveryActiveDayAndPeaksAtTheBusiest() throws {
-        typealias Map = AidenHeatmap<AidenUsageHeatmapDay>
-        XCTAssertNil(Map.intensity(0, maximum: 100))
-        XCTAssertNil(Map.intensity(5, maximum: 0))
-        XCTAssertEqual(try XCTUnwrap(Map.intensity(100, maximum: 100)), 1, accuracy: 0.0001)
-        let quiet = try XCTUnwrap(Map.intensity(1, maximum: 10_000))
-        XCTAssertGreaterThanOrEqual(quiet, 0.2, "a quiet day next to a busy one still shows")
-        let values = [1.0, 10, 100, 1000, 10_000].compactMap { Map.intensity($0, maximum: 10_000) }
-        XCTAssertEqual(values, values.sorted())
-        XCTAssertEqual(Set(values).count, values.count)
-    }
-
-    /// An empty day draws a dot of the secondary ink, where a faint square
-    /// would vanish into the card.
-    func testAnEmptyHeatmapDayDrawsAVisibleDot() throws {
-        let days = (1...10).map { AidenUsageHeatmapDay(date: "2026-11-\($0)", tokens: 0) }
-        let bitmap = try draw(
-            AidenHeatmap(days: days, value: { Double($0.tokens) }, accessibilitySummary: "No activity")
-                .frame(width: 300)
-                .background(palette.raised),
-            scale: 2
-        )
-        // The first square spans (300 - 9 * 4) / 10 = 26.4pt; its centre is 13.2pt in.
-        let centre = Int(13.2 * 2)
-        XCTAssertTrue(bitmap.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(bitmap.rgb(centre, centre))")
-    }
-
-    /// While loading, a square is a whole skeleton square, never the empty
-    /// day's dot, so loading doesn't read as a month with nothing in it.
-    func testALoadingHeatmapDrawsSkeletonSquaresNotEmptyDays() throws {
-        let days = (1...10).map { AidenUsageHeatmapDay(date: "2026-11-\($0)", tokens: 0) }
-        func drawn(isPlaceholder: Bool) throws -> Bitmap {
-            try draw(
-                AidenHeatmap(days: days, isPlaceholder: isPlaceholder, value: { Double($0.tokens) }, accessibilitySummary: "Loading")
-                    .frame(width: 300)
-                    .background(palette.raised),
-                scale: 2
+    /// The quiet thumb is too faint to say which option is chosen by itself,
+    /// so the chosen label is also heavier: it lays down more ink.
+    func testThePillsChosenLabelIsHeavier() throws {
+        let colors = AidenSegmentColors(palette, increasedContrast: false)
+        func ink(chosen: String, groundHex: String) throws -> Int {
+            let bitmap = try draw(
+                AidenPillSegmentedControl(
+                    selection: .constant(chosen), options: ["Week", "None"], accessibilityLabel: "Period"
+                ) { "\($0)" }
+                .frame(width: 240),
+                scale: 3
             )
+            // Inside the first segment, clear of the thumb's edges.
+            var count = 0
+            for y in 45..<(bitmap.height - 45) {
+                for x in 60..<(bitmap.width / 2 - 60) where !bitmap.matches(x, y, groundHex, tolerance: 90) { count += 1 }
+            }
+            return count
         }
-        let centre = Int(13.2 * 2)
-        // Outside the empty day's dot (7.9pt wide), still inside the 26.4pt square.
-        let edge = Int(5 * 2)
+        let heavy = try ink(chosen: "Week", groundHex: colors.thumbHex)
+        let regular = try ink(chosen: "None", groundHex: colors.trackHex)
+        XCTAssertGreaterThan(regular, 0)
+        XCTAssertGreaterThan(Double(heavy), Double(regular) * 1.1)
+    }
 
-        let empty = try drawn(isPlaceholder: false)
-        XCTAssertNotEqual(empty.rgb(edge, centre), empty.rgb(centre, centre), "An empty day is a dot")
+    // MARK: Day bars
 
-        let loading = try drawn(isPlaceholder: true)
-        XCTAssertFalse(loading.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(loading.rgb(centre, centre))")
-        XCTAssertEqual(loading.rgb(edge, centre), loading.rgb(centre, centre), "A loading day is a filled square")
-        XCTAssertFalse(loading.matches(centre, centre, palette.raisedHex, tolerance: 2), "The square shows on the card")
+    /// The busiest day is the tallest, and any activity stands clear of none.
+    func testDayBarsGrowWithTheDayAndAQuietDayStandsClearOfAnEmptyOne() {
+        typealias Bars = AidenDayBars<AidenUsageDayTotal>
+        XCTAssertEqual(Bars.barHeight(0, maximum: 100), Bars.emptyHeight)
+        XCTAssertEqual(Bars.barHeight(0, maximum: 0), Bars.emptyHeight)
+        XCTAssertEqual(Bars.barHeight(100, maximum: 100), Bars.height)
+        XCTAssertEqual(Bars.barHeight(50, maximum: 100), Bars.height / 2)
+        XCTAssertGreaterThanOrEqual(Bars.barHeight(1, maximum: 10_000), Bars.emptyHeight * 2)
+    }
+
+    private func drawnBars(_ tokens: [Int], isPlaceholder: Bool = false) throws -> Bitmap {
+        let days = tokens.enumerated().map { AidenUsageDayTotal(date: "2026-11-\($0.offset + 10)", tokens: $0.element) }
+        return try drawInWindow(
+            AidenDayBars(days: days, isPlaceholder: isPlaceholder, value: { Double($0.tokens) }, accessibilitySummary: "Days")
+                .frame(width: 140)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(palette.canvas)
+                .ignoresSafeArea()
+                .environment(\.aidenPalette, palette)
+                .environment(\.aidenReduceMotion, true),
+            size: CGSize(width: 140, height: 120)
+        )
+    }
+
+    /// With Reduce Motion nothing grows: the first frame is the whole chart,
+    /// the newest day in full ink.
+    func testUnderReduceMotionTheBarsStandAtFullHeightFromTheFirstFrame() throws {
+        let bitmap = try drawnBars([0, 50, 100])
+        // Three bars 14pt wide, 3pt apart, on a floor 96pt down.
+        let middle = [7, 24, 41]
+        XCTAssertTrue(bitmap.matches(middle[2], 4, palette.foregroundHex, tolerance: 8), "\(bitmap.rgb(middle[2], 4))")
+        XCTAssertTrue(bitmap.matches(middle[1], 30, palette.canvasHex, tolerance: 4), "Half the tokens, half the height")
+        XCTAssertFalse(bitmap.matches(middle[1], 70, palette.canvasHex, tolerance: 20))
+        XCTAssertFalse(bitmap.matches(middle[1], 70, palette.foregroundHex, tolerance: 20), "Only the newest day takes the full ink")
+        XCTAssertTrue(bitmap.matches(middle[0], 80, palette.canvasHex, tolerance: 4), "An empty day is a line on the floor")
+        XCTAssertFalse(bitmap.matches(middle[0], 94, palette.canvasHex, tolerance: 8))
+    }
+
+    /// While loading every bar stands alike, so it doesn't read as a month
+    /// with nothing in it.
+    func testLoadingBarsStandClearOfEmptyOnes() throws {
+        let bitmap = try drawnBars([0, 0, 0], isPlaceholder: true)
+        for x in [7, 24, 41] {
+            XCTAssertFalse(bitmap.matches(x, 80, palette.canvasHex, tolerance: 2), "\(bitmap.rgb(x, 80))")
+        }
     }
 }

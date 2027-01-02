@@ -180,29 +180,29 @@ final class AidenFoundationComponentsTests: XCTestCase {
 
     // MARK: Scheduled task row
 
-    func testScheduledRowShowsRunningElseItsSwitchWithAnyFailureBesideIt() {
+    func testScheduledRowAlwaysHasItsSwitchAndSaysWhatItsRunIsDoing() {
         typealias Status = AidenScheduledTaskRow.Status
-        XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: .error)), .running)
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: .error)), Status(isOn: true, word: .running))
         // A failed last run never takes the switch away, on or off, so the
         // task can still be paused or resumed from the list.
-        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .error)), .toggle(isOn: true, lastRunFailed: true))
-        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error)), .toggle(isOn: false, lastRunFailed: true))
-        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .success)), .toggle(isOn: true))
-        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil)), .toggle(isOn: true))
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .error)), Status(isOn: true, word: .failed))
+        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error)), Status(isOn: false, word: .failed))
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .success)), Status(isOn: true))
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil)), Status(isOn: true))
     }
 
     func testAFlippedSwitchShowsTheChosenValueUntilTheHostAgrees() {
         typealias Status = AidenScheduledTaskRow.Status
         // Turning a task off: the switch reads off straight away, not the old value.
-        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil), enabled: false), .toggle(isOn: false))
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil), enabled: false), Status(isOn: false))
         // Turning a failed task back on keeps it a switch while the save is out,
         // so the person can flip it again.
         XCTAssertEqual(
             Status.resolve(task(enabled: false, running: false, last: .error), enabled: true),
-            .toggle(isOn: true, lastRunFailed: true)
+            Status(isOn: true, word: .failed)
         )
-        // A run that starts meanwhile still says so.
-        XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: nil), enabled: false), .running)
+        // A run that starts meanwhile says so, and the switch keeps what was chosen.
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: nil), enabled: false), Status(isOn: false, word: .running))
     }
 
     private func task(enabled: Bool, running: Bool, last: AidenScheduledTaskResult?) -> AidenScheduledTask {
@@ -287,31 +287,59 @@ final class AidenFoundationComponentsTests: XCTestCase {
 
     // MARK: Bot tint
 
-    func testBotWashKeepsPageTextReadableInEveryThemeAndColour() {
+    func testBotWashKeepsPageTextReadableInEveryThemeColourAndHighContrast() {
         for preset in AidenThemePresetID.allCases {
             for scheme in [ColorScheme.light, .dark] {
-                let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
-                for color in AidenBotAvatarColor.allCases {
-                    let wash = AidenBotTint.washHex(color, palette: palette, isDark: scheme == .dark)
-                    let label = "\(preset)/\(scheme)/\(color)"
-                    XCTAssertGreaterThanOrEqual(
-                        Color.contrastRatio(palette.foregroundHex, wash), AidenBotTint.minimumTextContrast, label
-                    )
-                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(palette.secondaryHex, wash), 3, label)
+                let isDark = scheme == .dark
+                let base = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                let baseline = isDark ? 60 : 45
+                let variants: [(String, AidenPalette)] = [
+                    ("default", base),
+                    ("highContrast", base.applyingContrast(min(baseline + 20, 100), baseline: baseline)),
+                ]
+                for (variant, palette) in variants {
+                    let page = AidenSettingsTokens.pageBackgroundHex(palette)
+                    for color in AidenBotAvatarColor.allCases {
+                        let wash = AidenBotTint.washHex(color, palette: palette, isDark: isDark)
+                        let secondary = AidenBotTint.secondaryTextHex(on: wash, palette: palette)
+                        let mid = Color.mixHex(wash, page, fraction: 0.5)
+                        let softPill = palette.softFillHex(over: wash)
+                        let label = "\(preset)/\(scheme)/\(variant)/\(color)"
+                        for ground in [wash, mid, page] {
+                            XCTAssertGreaterThanOrEqual(
+                                Color.contrastRatio(palette.foregroundHex, ground),
+                                AidenBotTint.minimumTextContrast,
+                                "\(label) primary"
+                            )
+                            XCTAssertGreaterThanOrEqual(
+                                Color.contrastRatio(secondary, ground),
+                                AidenBotTint.minimumTextContrast,
+                                "\(label) secondary"
+                            )
+                        }
+                        XCTAssertGreaterThanOrEqual(
+                            Color.contrastRatio(palette.foregroundHex, softPill),
+                            AidenBotTint.minimumTextContrast,
+                            "\(label) soft pill"
+                        )
+                    }
                 }
             }
         }
     }
 
-    func testBotWashActuallyTintsTheDefaultTheme() throws {
-        let preset = try XCTUnwrap(AidenThemePresetID.allCases.first)
-        for scheme in [ColorScheme.light, .dark] {
-            let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
-            let washes = Set(AidenBotAvatarColor.allCases.map {
-                AidenBotTint.washHex($0, palette: palette, isDark: scheme == .dark).uppercased()
-            })
-            XCTAssertFalse(washes.contains(palette.canvasHex.uppercased()), "\(scheme): a colour fell back to the plain page")
-            XCTAssertEqual(washes.count, AidenBotAvatarColor.allCases.count, "\(scheme): two colours wash the same")
+    func testBotWashActuallyTintsEveryThemeAndDistinguishesEveryColour() {
+        for preset in AidenThemePresetID.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                let page = AidenSettingsTokens.pageBackgroundHex(palette).uppercased()
+                let washes = Set(AidenBotAvatarColor.allCases.map {
+                    AidenBotTint.washHex($0, palette: palette, isDark: scheme == .dark).uppercased()
+                })
+                let label = "\(preset)/\(scheme)"
+                XCTAssertFalse(washes.contains(page), "\(label): a colour fell back to the plain page")
+                XCTAssertEqual(washes.count, AidenBotAvatarColor.allCases.count, "\(label): two colours wash the same")
+            }
         }
     }
 

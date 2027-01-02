@@ -152,6 +152,32 @@ final class AidenSearchScopeModelTests: XCTestCase {
         XCTAssertEqual(model.botResults.map(\.id.objectId), ["bot_scout"])
     }
 
+    /// Leaving for Chats stops the search: a reply still on its way is dropped,
+    /// and coming back asks again behind the skeleton.
+    func testLeavingForChatsWhileAMachineAnswersDropsItsReply() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.hold("studio", "scout", ignoringCancellation: true)
+        let model = makeModel()
+        model.query = "scout"
+        let first = Task { await model.run() }
+        await settle("debounce") { clock.sleeperCount == 1 }
+        clock.advance(by: .milliseconds(300))
+        await settle("asked") { desk.asks.count == 1 }
+
+        model.scope = .chats
+        await model.run()
+        desk.release("studio", "scout", [conversation("chat_1", bot: "bot_scout", title: "Scout digest", minutesAgo: 5)])
+        await first.value
+
+        model.scope = .all
+        XCTAssertEqual(model.botResults, [], "A reply to the search that was left showed")
+        XCTAssertTrue(model.isSearchingBots)
+        desk.reply("studio", "scout", [conversation("chat_1", bot: "bot_scout", title: "Scout digest", minutesAgo: 5)])
+        await run(model)
+        XCTAssertEqual(desk.asks, ["studio: scout", "studio: scout"])
+        XCTAssertEqual(model.botResults.map(\.id.objectId), ["bot_scout"])
+    }
+
     // MARK: Bots by name
 
     /// A loaded Bot whose name matches shows as soon as it's typed, before any

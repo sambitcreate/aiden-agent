@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// A small centred card that asks before something that can't be undone
-/// ("Delete Relay?", "Forget Studio Mac?"), with Cancel and the action side
-/// by side. A destructive action takes the soft danger fill; any other the
-/// solid primary. At accessibility text sizes the two buttons stack.
+/// A small card that asks before something that can't be undone ("Delete
+/// Relay?", "Forget Studio Mac?"): the question, what happens, then the action
+/// with Cancel under it. A destructive action is red words on the soft fill;
+/// any other takes the solid primary.
 struct AidenConfirmCard: View {
     let title: LocalizedStringKey
     var message: LocalizedStringKey?
@@ -34,44 +34,60 @@ struct AidenConfirmCard: View {
     }
 
     var body: some View {
-        VStack(spacing: AidenSpacing.l) {
-            VStack(spacing: AidenSpacing.xs) {
-                Text(title)
-                    .aidenType(.rowTitle)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(palette.foreground)
-                    .accessibilityAddTraits(.isHeader)
-                if let message {
-                    Text(message)
-                        .aidenType(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
+        VStack(spacing: 0) {
+            // At the largest text sizes the words are taller than a phone. They
+            // scroll, and the buttons stay in sight under them.
+            ViewThatFits(in: .vertical) {
+                words
+                ScrollView { words }
+                    .scrollBounceBehavior(.basedOnSize)
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: AidenSpacing.s) { buttons }
-                VStack(spacing: AidenSpacing.s) { buttons }
-            }
+            buttons
+                .layoutPriority(1)
         }
-        .padding(AidenSpacing.xl)
         .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .frame(maxWidth: 340)
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private var buttons: some View {
-        Button(action: onCancel) { Text(cancelTitle) }
-            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
-        Button(action: onConfirm) { Text(confirmTitle) }
-            .buttonStyle(AidenCapsuleButtonStyle(kind: isDestructive ? .softDanger : .primary, fullWidth: true))
+    private var words: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            Text(title)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.foreground)
+                .accessibilityAddTraits(.isHeader)
+            if let message {
+                Text(message)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, AidenSpacing.xl)
+        .padding(.top, AidenSpacing.xxl)
+        .padding(.bottom, AidenSpacing.s)
+    }
+
+    private var buttons: some View {
+        VStack(spacing: AidenSpacing.s) {
+            Button(action: onConfirm) { Text(confirmTitle) }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: isDestructive ? .softDanger : .primary, fullWidth: true))
+            Button(action: onCancel) { Text(cancelTitle) }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+        }
+        .padding(.horizontal, AidenSpacing.xl)
+        .padding(.top, AidenSpacing.m)
+        .padding(.bottom, AidenSpacing.xl)
     }
 }
 
 extension View {
     /// Shows `card` over this view on a scrim while `isPresented` is true.
-    /// Tapping the scrim or the escape gesture cancels. The card arrives with
-    /// a short spring, or a fade under Reduce Motion.
+    /// Tapping the scrim or the escape gesture cancels. The card rises a little
+    /// as it fades in, or only fades under Reduce Motion.
     func aidenConfirmOverlay<Card: View>(isPresented: Bool, onDismiss: @escaping () -> Void, @ViewBuilder card: () -> Card) -> some View {
         modifier(AidenConfirmOverlayModifier(isPresented: isPresented, onDismiss: onDismiss, card: card()))
     }
@@ -93,18 +109,30 @@ private struct AidenConfirmOverlayModifier<Card: View>: ViewModifier {
                         palette.scrim
                             .ignoresSafeArea()
                             .onTapGesture(perform: onDismiss)
+                            .allowsHitTesting(isPresented)
                             .accessibilityHidden(true)
                             .transition(.opacity)
                         card
                             .padding(AidenSpacing.xxl)
+                            .allowsHitTesting(isPresented)
                             .accessibilityAddTraits(.isModal)
                             .accessibilityAction(.escape, onDismiss)
-                            .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
+                            .transition(.aidenArrive(reduceMotion: reduceMotion))
+                            // A leaving view loses its place in the stack, and the
+                            // scrim would darken the card as both fade.
+                            .zIndex(1)
                     }
                 }
-                .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.22), value: isPresented)
+                .aidenAnimation(.change, value: isPresented)
             }
+            .preference(key: AidenPageScrimPreference.self, value: isPresented)
     }
+}
+
+/// True while a page is under a scrim, for chrome drawn over the page.
+struct AidenPageScrimPreference: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 #Preview("Confirm card") {

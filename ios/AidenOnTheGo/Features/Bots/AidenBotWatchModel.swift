@@ -91,6 +91,8 @@ private struct AidenBotWatchAttempt: AidenDurablePendingAttempt {
     var pendingAttemptCreatedAt: Date { createdAt }
 }
 
+extension AidenBotWatch: AidenBotDraftedItem {}
+
 @MainActor
 @Observable
 final class AidenBotWatchModel {
@@ -102,19 +104,24 @@ final class AidenBotWatchModel {
     private(set) var list: AidenBotWatchList?
     private(set) var sources: AidenBotWatchSources?
     private(set) var isLoading = false
+    /// Finding sources, a test, or a change through the read that follows it.
+    /// One at a time, and no draft begins or ends until it is over.
     private var auxiliaryBusy = false
     private(set) var loadError: String?
+    /// Something the person has to know before they go on.
     var message: String?
-    var draft: AidenBotWatchDraft? { didSet { persistDraft() } }
+    /// The last change the computer confirmed.
+    private(set) var confirmation: AidenBotConfirmation?
+    var draft: AidenBotWatchDraft? { get { shownDraft } set { shownDraft = newValue; persistDraft() } }
+    private var shownDraft: AidenBotWatchDraft?
     private(set) var baseline: AidenBotWatch?
     private(set) var conflict: AidenBotWatch?
     private(set) var wasRemoved = false
     private(set) var testResult: AidenBotWatchTestResult?
-    @ObservationIgnored private var isRestoring = true
+    @ObservationIgnored private var review: AidenBotItemDraftMachine<AidenBotWatch>
     private let draftStore: AidenBotWatchDraftStore?
     private let draftScope: AidenBotWatchDraftStore.Scope?
-    private var loadGeneration = 0
-    private var editorGeneration = 0
+    @ObservationIgnored private var listRead = AidenReadPhase<AidenBotWatchList>()
 
     var isBusy: Bool { auxiliaryBusy || mutation.isInFlight }
     var uncertain: Bool { mutation.isUncertain }
@@ -138,12 +145,10 @@ final class AidenBotWatchModel {
             readErrorMessage: "The saved watch draft couldn’t be read. Inspect watches on your computer before making changes."
         )
         self.mutation = restored.mutation
-        if let retained = restored.state {
-            draft = retained.draft
-            baseline = retained.baseline
-        }
+        self.review = AidenBotItemDraftMachine(restoring: restored.state?.baseline, listRevision: nil, hasDraft: restored.state?.draft != nil)
+        shownDraft = restored.state?.draft
+        baseline = review.base
         if let readErrorMessage = restored.message { message = readErrorMessage }
-        isRestoring = false
     }
 
     var canWrite: Bool { mutation.canWrite && isCurrent() && mayWrite() && list?.supported == true }
@@ -164,54 +169,102 @@ final class AidenBotWatchModel {
 
     func load() async {
         guard isCurrent() else { return }
-        loadGeneration += 1
-        let generation = loadGeneration
-        isLoading = true
-        defer { if generation == loadGeneration { isLoading = false } }
+        let read = listRead.begin()
+        publishListRead()
+        defer { listRead.cancel(read); publishListRead() }
         do {
             let loaded = try await transport.botWatches(botId: botID)
-            guard generation == loadGeneration, isCurrent(), loaded.watches.allSatisfy({ $0.botId == botID }) else { return }
-            list = loaded
-            loadError = nil
-            if let baseline {
-                let current = loaded.watches.first { $0.id == baseline.id }
-                wasRemoved = current == nil
-                if let current, current.revision == baseline.revision {
-                    self.baseline = current
-                    conflict = nil
-                } else {
-                    conflict = current
-                }
-            }
+            guard isCurrent(), loaded.watches.allSatisfy({ $0.botId == botID }), listRead.finish(read, loaded) else { return }
+            publishListRead()
+            send(.listed(loaded.watches, revision: nil))
             reconcile(loaded)
         } catch {
-            guard generation == loadGeneration, isCurrent() else { return }
-            loadError = "Watches couldn’t be loaded. Connect to your paired computer and try again."
+            guard isCurrent() else { return }
+            listRead.fail(read, "Watches couldn’t be loaded. Connect to your paired computer and try again.")
         }
+    }
+
+    private func send(_ event: AidenBotItemDraftMachine<AidenBotWatch>.Event) {
+        let effects = review.handle(event)
+        if baseline != review.base { baseline = review.base }
+        if conflict != review.conflict { conflict = review.conflict }
+        if wasRemoved != review.wasRemoved { wasRemoved = review.wasRemoved }
+        for effect in effects {
+            switch effect {
+            case .persist: persistDraft()
+            }
+        }
+    }
+
+    /// For a settled change, which saves the draft's absence with its own.
+    private func endDraft() {
+        send(.ended)
+        shownDraft = nil
+        newDraftBaseline = nil
+    }
+
+    @ObservationIgnored private var newDraftBaseline: AidenBotWatchDraft?
+
+    private func defaultNewDraft() -> AidenBotWatchDraft {
+        var started = AidenBotWatchDraft()
+        if let first = list?.templates.first(where: \.available) {
+            started.templateID = first.id
+            started.everyMinutes = first.intervals.first ?? 30
+        }
+        return started
+    }
+
+    private func publishListRead() {
+        if list != listRead.value { list = listRead.value }
+        if isLoading != listRead.isLoading { isLoading = listRead.isLoading }
+        if loadError != listRead.failure { loadError = listRead.failure }
     }
 
     func begin(watch: AidenBotWatch? = nil) {
         guard !isBusy, !uncertain else { return }
-        editorGeneration += 1
-        baseline = watch
-        conflict = nil
-        wasRemoved = false
+        send(.began(watch, listRevision: nil))
         testResult = nil
-        draft = watch.map(AidenBotWatchDraft.init) ?? AidenBotWatchDraft()
-        if watch == nil, let first = list?.templates.first(where: \.available) {
-            draft?.templateID = first.id
-            draft?.everyMinutes = first.intervals.first ?? 30
+        if let watch {
+            newDraftBaseline = nil
+            draft = AidenBotWatchDraft(watch: watch)
+        } else {
+            let started = defaultNewDraft()
+            newDraftBaseline = started
+            draft = started
         }
     }
 
-    /// The draft remains in this model when the sheet closes or connectivity changes.
+    /// Opens a watch to look at or change. False when it can't be opened now.
+    /// A draft kept from before is carried on with, never replaced.
+    func open(_ watch: AidenBotWatch) -> Bool {
+        if hasChanges {
+            guard baseline?.id != watch.id else { return true }
+            message = "Continue or discard your saved draft before opening another watch."
+            return false
+        }
+        guard !isBusy, !uncertain else { return false }
+        begin(watch: watch)
+        return draft != nil
+    }
+
+    /// Whether the draft holds anything Back should keep.
+    var hasChanges: Bool {
+        guard let draft else { return false }
+        if let baseline { return draft != AidenBotWatchDraft(watch: baseline) }
+        return draft != (newDraftBaseline ?? defaultNewDraft())
+    }
+
+    /// The editor closed. A draft nobody changed is not worth keeping.
+    func leave() {
+        if !hasChanges, conflict == nil { discardDraft() }
+    }
+
+    /// The draft remains in this model when the page closes or connectivity changes.
     func discardDraft() {
         guard !isBusy, !uncertain else { return }
-        editorGeneration += 1
+        send(.ended)
         draft = nil
-        baseline = nil
-        conflict = nil
-        wasRemoved = false
+        newDraftBaseline = nil
         testResult = nil
     }
 
@@ -225,28 +278,24 @@ final class AidenBotWatchModel {
     }
 
     func useLatestRevision() {
-        guard canEditDraft, let conflict else { return }
-        baseline = conflict
-        self.conflict = nil
-        wasRemoved = false
+        guard canEditDraft, conflict != nil else { return }
         testResult = nil
-        persistDraft()
+        send(.keptWithLatest(listRevision: nil))
     }
 
     func discover() async {
         guard canEditDraft, selectedTemplate?.available == true else { return }
         auxiliaryBusy = true
-        let generation = editorGeneration
         defer { auxiliaryBusy = false }
         do {
             let loaded = try await transport.discoverBotWatchSources(botId: botID)
-            guard isCurrent(), generation == editorGeneration else { return }
+            guard isCurrent() else { return }
             sources = loaded
             if let selected = draft?.sourceChoiceID, !loaded.choices.contains(where: { $0.id == selected && $0.available }) {
                 draft?.sourceChoiceID = nil
             }
         } catch {
-            if isCurrent(), generation == editorGeneration {
+            if isCurrent() {
                 message = "Sources couldn’t be found. Connect the provider or grant access on your computer, then try again."
             }
         }
@@ -290,14 +339,14 @@ final class AidenBotWatchModel {
 
     private func test(_ request: AidenBotWatchTestRequest) async {
         auxiliaryBusy = true
-        let generation = editorGeneration
         defer { auxiliaryBusy = false }
         do {
             let result = try await transport.testBotWatch(botId: botID, request: request)
-            guard isCurrent(), generation == editorGeneration else { return }
+            guard isCurrent() else { return }
             testResult = result
+            confirm("The test check finished.", .success)
         } catch {
-            guard isCurrent(), generation == editorGeneration else { return }
+            guard isCurrent() else { return }
             message = "The test check couldn’t finish. It didn’t run the Bot or change the saved baseline."
             await load()
         }
@@ -322,6 +371,7 @@ final class AidenBotWatchModel {
         let attempt = AidenBotWatchAttempt(mutation: command, createdAt: Date())
         switch mutation.begin(attempt, persist: { persistStore(pending: $0) }) {
         case .started:
+            confirmation = nil
             await dispatch(attempt)
         case .storageBlocked:
             message = "The request couldn’t be saved safely on this phone. No new request was sent."
@@ -335,7 +385,8 @@ final class AidenBotWatchModel {
         let nonce = command.mutationID
         auxiliaryBusy = true
         // Reject loads begun before the write. A fresh GET follows every outcome.
-        loadGeneration += 1
+        listRead.void()
+        publishListRead()
         defer {
             mutation.abandonInFlightIfUnsettled(matching: nonce)
             auxiliaryBusy = false
@@ -345,38 +396,35 @@ final class AidenBotWatchModel {
             case let .save(id, request):
                 let updated = try await transport.saveBotWatch(botId: botID, id: id, request: request)
                 guard isCurrent(), updated.botId == botID else { return }
-                isRestoring = true
-                draft = nil
-                baseline = nil
-                isRestoring = false
-                let settled = settlePending(matching: nonce)
-                conflict = nil
-                wasRemoved = false
-                if settled { message = "Watch saved." }
+                endDraft()
+                if settlePending(matching: nonce) { confirm("Watch saved.", .success) }
             case let .enabled(id, request):
                 let updated = try await transport.setBotWatchEnabled(botId: botID, id: id, request: request)
                 guard isCurrent(), updated.botId == botID, updated.id == id else { return }
-                if baseline?.id == id { baseline = updated }
+                send(.itemSaved(updated, over: request.expectedRevision))
                 if settlePending(matching: nonce) {
-                    message = updated.enabled ? "Watch resumed." : "Watch paused."
+                    confirm(updated.enabled ? "Watch resumed." : "Watch paused.", .soft)
                 }
             case let .remove(id, request):
                 let result = try await transport.removeBotWatch(botId: botID, id: id, request: request)
                 guard isCurrent(), result.id == id else { return }
-                if result.removed, baseline?.id == id {
-                    isRestoring = true
-                    draft = nil
-                    baseline = nil
-                    isRestoring = false
-                }
+                if result.removed, baseline?.id == id { endDraft() }
                 if settlePending(matching: nonce) {
-                    message = result.removed ? "Watch deleted." : "The watch wasn’t deleted. Refresh and try again."
+                    if result.removed {
+                        confirm("Watch deleted.", .firm)
+                    } else {
+                        message = "The watch wasn’t deleted. Refresh and try again."
+                    }
                 }
             case let .run(id, request):
                 let result = try await transport.runBotWatch(botId: botID, id: id, request: request)
                 guard isCurrent(), result.id == id else { return }
                 if settlePending(matching: nonce) {
-                    message = result.admitted ? "Run requested on your computer." : "Run was not started. Check the Bot’s current policy and limits on your computer."
+                    if result.admitted {
+                        confirm("Run requested on your computer.", .actionStarted, showsWords: true)
+                    } else {
+                        message = "Run was not started. Check the Bot’s current policy and limits on your computer."
+                    }
                 }
             }
         } catch {
@@ -404,6 +452,10 @@ final class AidenBotWatchModel {
         await load()
     }
 
+    private func confirm(_ words: String, _ haptic: AidenHapticEvent?, showsWords: Bool = false) {
+        confirmation = AidenBotConfirmation(words: words, haptic: haptic, showsWords: showsWords)
+    }
+
     @discardableResult
     private func settlePending(matching id: UUID) -> Bool {
         mutation.settle(matching: id) { settlingID in
@@ -419,7 +471,6 @@ final class AidenBotWatchModel {
     }
 
     private func persistStore(pending: AidenBotWatchAttempt?, settling mutationID: UUID? = nil) -> AidenDurablePendingMutation<AidenBotWatchAttempt>.PersistOutcome {
-        guard !isRestoring else { return .saved }
         guard isCurrent() else { return .rejectedBeforeWrite }
         guard let draftStore, let draftScope else { return .saved }
         do {
@@ -437,22 +488,16 @@ final class AidenBotWatchModel {
         case let .save(nil, request):
             // Creation uses its mutation UUID as the resource ID. Never match by labels or text.
             if loaded.watches.contains(where: { UUID(uuidString: $0.id) == request.mutationId }) {
-                isRestoring = true
-                draft = nil; baseline = nil; conflict = nil
-                isRestoring = false
+                endDraft()
                 if settlePending(matching: request.mutationId) {
-                    message = "Watch saved on your computer."
+                    confirm("Watch saved on your computer.", nil)
                 }
             }
         case let .remove(id, request):
             if !loaded.watches.contains(where: { $0.id == id }) {
-                if baseline?.id == id {
-                    isRestoring = true
-                    draft = nil; baseline = nil
-                    isRestoring = false
-                }
+                if baseline?.id == id { endDraft() }
                 if settlePending(matching: request.mutationId) {
-                    message = "Watch deleted on your computer."
+                    confirm("Watch deleted on your computer.", nil)
                 }
             }
         case .save, .enabled, .run:

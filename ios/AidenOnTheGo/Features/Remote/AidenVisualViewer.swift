@@ -22,18 +22,10 @@ struct AidenVisualViewer: View {
     /// Closes the viewer and opens the snapshot in the image viewer.
     var onViewImage: (() -> Void)? = nil
 
-    @State private var phase: Phase = .loading
-    @State private var documentID = 0
-    @State private var isPageReady = false
+    @State private var page = AidenVisualPageMachine()
     @State private var pendingPrompt: String?
     @State private var pendingLink: URL?
     @State private var attempt = 0
-
-    private enum Phase {
-        case loading
-        case document(html: String, outdated: Bool)
-        case failed(String)
-    }
 
     private struct LoadKey: Hashable {
         let appearance: AidenVisualViewerAppearance
@@ -78,19 +70,20 @@ struct AidenVisualViewer: View {
 
     @ViewBuilder
     private var content: some View {
-        switch phase {
+        switch page.state {
         case .loading:
             ProgressView()
                 .tint(palette.secondary)
                 .accessibilityLabel("Loading \(title)")
         case .failed(let message):
             failure(message)
-        case .document(let html, let outdated):
+        case .document(let documentID, let html, let outdated, let isPageReady):
+            // One case for a page drawing and a page shown, so it keeps its web view.
             AidenVisualWebView(
                 html: html,
                 documentID: documentID,
-                onMessage: handle,
-                onProcessFailure: { phase = .failed(String(localized: "This visual stopped responding.")) }
+                onMessage: { handle($0, from: documentID) },
+                onProcessFailure: { page.handle(.stopped(documentID, String(localized: "This visual stopped responding."))) }
             )
                 .opacity(isPageReady ? 1 : 0)
                 .overlay {
@@ -106,57 +99,43 @@ struct AidenVisualViewer: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let pendingPrompt { promptBar(pendingPrompt) }
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isPageReady)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: pendingPrompt)
+                .aidenAnimation(.fade, value: isPageReady)
+                .aidenAnimation(.settle, value: pendingPrompt)
                 .task(id: documentID) {
                     // A page that never reports ready still shows itself.
                     try? await Task.sleep(for: .seconds(4))
                     guard !Task.isCancelled else { return }
-                    isPageReady = true
+                    page.handle(.drawn(documentID))
                 }
         }
     }
 
     private var outdatedNote: some View {
-        Label("May be out of date. Your computer couldn't be reached.", systemImage: "clock.arrow.circlepath")
-            .font(.caption)
+        Text("May be out of date. Your computer couldn't be reached.")
+            .aidenType(.footnote)
             .foregroundStyle(palette.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(palette.raised)
+            .padding(.horizontal, AidenSpacing.xl)
+            .padding(.vertical, AidenSpacing.s)
+            .background(palette.canvas)
             .accessibilityElement(children: .combine)
     }
 
     private func failure(_ message: String) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.title2)
-                .foregroundStyle(palette.warning)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.center)
-            Button {
-                attempt += 1
-            } label: {
-                Text("Retry")
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
-            }
-            .buttonStyle(AidenSolidFillButtonStyle(shape: Capsule()))
-            if let onViewImage {
-                Button("View image") {
-                    onViewImage()
-                    dismiss()
+        AidenPlainNotice("\(message)") {
+            VStack(spacing: AidenSpacing.s) {
+                Button("Retry") { attempt += 1 }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+                if let onViewImage {
+                    Button("View image") {
+                        onViewImage()
+                        dismiss()
+                    }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                 }
-                .font(.callout)
-                .foregroundStyle(palette.accent)
             }
         }
-        .padding(24)
+        .padding(AidenSpacing.xxl)
     }
 
     private func promptBar(_ prompt: String) -> some View {
@@ -176,10 +155,10 @@ struct AidenVisualViewer: View {
         dismiss()
     }
 
-    private func handle(_ message: AidenVisualViewerMessage) {
+    private func handle(_ message: AidenVisualViewerMessage, from documentID: Int) {
         switch message {
         case .ready:
-            isPageReady = true
+            page.handle(.drawn(documentID))
         case .prompt(let text):
             // A newer suggestion replaces one still waiting.
             guard onAddToMessage != nil else { return }
@@ -193,21 +172,11 @@ struct AidenVisualViewer: View {
     }
 
     private func load(_ appearance: AidenVisualViewerAppearance) async {
-        isPageReady = false
         pendingPrompt = nil
-        phase = .loading
+        let request = page.handle(.load)
         let result = await loadDocument(appearance)
         guard !Task.isCancelled else { return }
-        switch result {
-        case .live(let html):
-            documentID += 1
-            phase = .document(html: html, outdated: false)
-        case .cached(let html):
-            documentID += 1
-            phase = .document(html: html, outdated: true)
-        case .failed(let message):
-            phase = .failed(message)
-        }
+        page.handle(.loaded(request, result))
     }
 }
 

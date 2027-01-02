@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import UIKit
 import XCTest
@@ -1036,6 +1037,242 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         XCTAssertNil(model.currentImage)
         XCTAssertNil(model.authoritativeBot)
     }
+    /// A paired Mac with one Bot whose photo the test can hold, lose or refuse.
+    @MainActor
+    private final class PhotoMac {
+        static let botPath = "/api/aiden/v1/bots/bot_fixture_01"
+        static let avatarPath = botPath + "/avatar"
+        enum Reply { case accept, loseAfterSaving, loseBeforeSaving, refuse }
+        nonisolated(unsafe) var detail: [String: Any]
+        nonisolated(unsafe) var photos: [String: Data] = [:]
+        nonisolated(unsafe) var reply = Reply.accept
+        nonisolated(unsafe) var readFails = false
+        nonisolated(unsafe) var putKeys: [String] = []
+        nonisolated(unsafe) var deletes = 0
+        nonisolated(unsafe) var sent: (bytes: Data, asset: [String: Any])
+        nonisolated(unsafe) var changes: [String?] = []
+        let coordinator: AidenRemoteCoordinator
+        let store: AidenInstallationStore
+        let candidate: Data
+        private let cacheRoot = FileManager.default.temporaryDirectory.appending(path: "aiden-avatar-machine-\(UUID().uuidString)", directoryHint: .isDirectory)
+        private(set) var model: AidenBotGeneratedAvatarModel!
+
+        init(current: UIColor? = nil) async throws {
+            let fixture = try AidenBotGeneratedAvatarTests.fixtureObject()
+            let typed = try AidenBotGeneratedAvatarTests.typedFixture()
+            candidate = try Self.photo(.systemTeal)
+            sent = (candidate, AidenBotGeneratedAvatarTests.assetObject(revision: Self.revision("b"), byteSize: candidate.count))
+            detail = try AidenBotGeneratedAvatarTests.detailObject(base: XCTUnwrap(fixture["botDetail"] as? [String: Any]), asset: nil)
+            store = AidenInstallationStore(keychain: AidenAvatarMemoryKeychain())
+            _ = try store.savePairing(typed.pairingExchange, trust: .init(mode: .system), name: "Avatar Mac", validatedServer: typed.server)
+            coordinator = AidenRemoteCoordinator(installationStore: store, clientFactory: { _, credential in
+                AidenRemoteClient(endpoint: typed.pairingExchange.endpoint, credential: credential, session: AidenBotGeneratedAvatarTests.mockSession())
+            })
+            photos[Self.revision("b")] = candidate
+            if let current { try show(current, revision: "a") }
+            AidenAvatarURLProtocol.handler = { [unowned self] request in
+                let path = request.url?.path ?? ""
+                func json(_ status: Int, _ object: Any) throws -> (HTTPURLResponse, Data) { try AidenBotGeneratedAvatarTests.jsonResponse(request, status: status, object: object) }
+                switch (request.httpMethod, path) {
+                case ("GET", "/api/aiden/v1/server"): return try json(200, XCTUnwrap(fixture["server"]))
+                case ("GET", "/api/aiden/v1/workspaces"): return try json(200, ["workspaces": []])
+                case ("GET", Self.botPath):
+                    if readFails { throw URLError(.timedOut) }
+                    return try json(200, detail)
+                case ("PUT", Self.avatarPath), ("DELETE", Self.avatarPath):
+                    let isUpload = request.httpMethod == "PUT"
+                    if isUpload { putKeys.append(request.value(forHTTPHeaderField: "Idempotency-Key") ?? "") } else { deletes += 1 }
+                    if reply == .accept || reply == .loseAfterSaving {
+                        detail = try AidenBotGeneratedAvatarTests.detailObject(base: detail, asset: isUpload ? sent.asset : nil)
+                    }
+                    switch reply {
+                    case .accept: return try json(200, isUpload ? sent.asset : detail)
+                    case .loseAfterSaving, .loseBeforeSaving: throw URLError(.networkConnectionLost)
+                    case .refuse: return try json(403, ["error": ["code": "capability_denied", "message": "Refused.", "requestId": "r1", "retryable": false]])
+                    }
+                default:
+                    if let data = photos[String(path.dropFirst(Self.avatarPath.count + 1))] { return try AidenBotGeneratedAvatarTests.imageResponse(request, data: data) }
+                    return try json(404, ["error": XCTUnwrap(fixture["error"])])
+                }
+            }
+            await coordinator.start()
+            model = AidenBotGeneratedAvatarModel(coordinator: coordinator, machine: nil, botID: "bot_fixture_01", cache: AidenBotCache(root: cacheRoot)) { [unowned self] in
+                changes.append($0.avatar.asset?.assetRevision)
+            }
+        }
+
+        deinit { try? FileManager.default.removeItem(at: cacheRoot) }
+
+        static func revision(_ letter: String) -> String { "avatar_revision_\(String(repeating: letter, count: 32))" }
+        static func photo(_ color: UIColor) throws -> Data {
+            try AidenBotGeneratedAvatarNormalizer.normalize(AidenBotGeneratedAvatarTests.solidImageData(width: 600, height: 600, color: color))
+        }
+        func show(_ color: UIColor, revision letter: String) throws {
+            let data = try Self.photo(color); photos[Self.revision(letter)] = data
+            detail = try AidenBotGeneratedAvatarTests.detailObject(base: detail, asset: AidenBotGeneratedAvatarTests.assetObject(revision: Self.revision(letter), byteSize: data.count))
+        }
+        var shown: String? { model.authoritativeBot?.avatar.asset?.assetRevision }
+    }
+
+    /// Runs `work` up to the response for `path`, then `meanwhile`, then the rest.
+    @MainActor
+    private func holding(_ path: String, _ work: @escaping @MainActor () async -> Void, meanwhile: @MainActor () async throws -> Void) async rethrows {
+        let held = expectation(description: "held \(path)")
+        AidenAvatarURLProtocol.deferNextResponse(path: path) { held.fulfill() }
+        let task = Task { await work() }
+        await fulfillment(of: [held], timeout: 5)
+        try await meanwhile()
+        AidenAvatarURLProtocol.completeDeferredResponse()
+        await task.value
+    }
+
+    @MainActor
+    func testACandidateSurvivesAReloadWhetherOrNotItLoads() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); XCTAssertEqual(model.phase, .idle)
+        await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertEqual(model.phase, .ready); XCTAssertTrue(model.canUseCandidate)
+        await holding(PhotoMac.botPath, { await model.sessionDidChangeAndRefresh() }) {
+            XCTAssertTrue(model.isBusy); XCTAssertTrue(model.hasCandidate); XCTAssertFalse(model.canUseCandidate)
+        }
+        XCTAssertFalse(model.isBusy); XCTAssertNotNil(model.candidateImage); XCTAssertTrue(model.canUseCandidate)
+        mac.readFails = true; await model.sessionDidChangeAndRefresh()
+        XCTAssertFalse(model.isBusy); XCTAssertEqual(model.phase, .failed); XCTAssertNotNil(model.errorMessage)
+        XCTAssertTrue(model.hasCandidate); XCTAssertFalse(model.canUseCandidate, "There is no Bot to save it to until it loads")
+        mac.readFails = false; await model.sessionDidChangeAndRefresh(); XCTAssertTrue(model.canUseCandidate); XCTAssertNotEqual(model.phase, .failed)
+    }
+
+    @MainActor
+    func testARefusedUploadKeepsTheCandidateAndTheNextTryIsANewRequest() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        mac.reply = .refuse; await model.useCandidate()
+        XCTAssertTrue(model.hasCandidate); XCTAssertFalse(model.isBusy); XCTAssertNotNil(model.errorMessage); XCTAssertEqual(mac.changes.count, 0)
+        mac.reply = .loseBeforeSaving; await model.useCandidate(); await model.useCandidate()
+        mac.reply = .accept; await model.useCandidate()
+        XCTAssertEqual(mac.putKeys.count, 4); XCTAssertNotEqual(mac.putKeys[0], mac.putKeys[1]); XCTAssertEqual(Set(mac.putKeys[1...]).count, 1, "An unanswered request is only ever sent again as itself")
+        XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.changes, [PhotoMac.revision("b")])
+    }
+
+    @MainActor
+    func testAnUnansweredUploadIsSettledByTheNextRefreshWithoutSendingAgain() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        mac.reply = .loseAfterSaving; let before = mac.detail
+        await holding(PhotoMac.botPath, { await model.useCandidate() }) { mac.readFails = true }
+        XCTAssertNotEqual(before["avatar"] as? NSDictionary, mac.detail["avatar"] as? NSDictionary)
+        XCTAssertTrue(model.hasCandidate); XCTAssertFalse(model.isBusy); XCTAssertNotNil(model.errorMessage); XCTAssertEqual(mac.changes.count, 0)
+        mac.readFails = false; await model.sessionDidChangeAndRefresh()
+        XCTAssertEqual(mac.putKeys.count, 1); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(mac.changes, [PhotoMac.revision("b")]); XCTAssertEqual(mac.shown, PhotoMac.revision("b"))
+    }
+
+    @MainActor
+    func testOnlyTheNewestPickIsPreparedAndCancelDropsIt() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        let bad = Task { await model.ingestCopiedCandidate(data: Data("not a photo".utf8)) }
+        while !model.isBusy { await Task.yield() }; XCTAssertEqual(model.phase, .normalizing)
+        await model.ingestCopiedCandidate(data: mac.candidate); await bad.value
+        XCTAssertTrue(model.hasCandidate); XCTAssertNil(model.errorMessage); XCTAssertEqual(model.phase, .ready)
+        let late = Task { await model.ingestCopiedCandidate(data: mac.candidate) }
+        while !model.isBusy { await Task.yield() }; XCTAssertFalse(model.hasCandidate)
+        model.cancelCandidate(); XCTAssertFalse(model.isBusy); await late.value
+        XCTAssertFalse(model.hasCandidate); XCTAssertEqual(model.phase, .idle); XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testCancelDuringAnUploadStaysBusyUntilTheRequestEnds() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        mac.reply = .loseBeforeSaving
+        // Lost requests can't be held, so this one is held where it reads the Bot again.
+        await holding(PhotoMac.botPath, { await model.useCandidate() }) {
+            XCTAssertTrue(model.isBusy); XCTAssertEqual(model.phase, .uploading)
+            model.cancelCandidate()
+            XCTAssertTrue(model.isBusy, "Another photo waits for this request"); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.candidateImage)
+        }
+        XCTAssertFalse(model.isBusy); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.putKeys.count, 0, "Cancelled before it was sent"); XCTAssertEqual(mac.changes.count, 0)
+        mac.reply = .accept; await model.ingestCopiedCandidate(data: mac.candidate); await model.useCandidate(); XCTAssertEqual(mac.changes.count, 1)
+    }
+
+    @MainActor
+    func testRemovingAPhotoClearsACandidateAndAnUnansweredRemovalIsSentAgain() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertTrue(model.canRevert)
+        mac.reply = .loseBeforeSaving; await model.revertToSemanticAvatar()
+        XCTAssertFalse(model.isBusy); XCTAssertTrue(model.hasCandidate); XCTAssertNotNil(model.errorMessage); XCTAssertEqual(mac.deletes, 1); XCTAssertEqual(mac.shown, PhotoMac.revision("a"))
+        mac.reply = .accept; await model.revertToSemanticAvatar()
+        XCTAssertEqual(mac.deletes, 2); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.errorMessage); XCTAssertNil(mac.shown); XCTAssertNil(model.currentImage); XCTAssertEqual(mac.changes, [nil])
+    }
+
+    @MainActor
+    func testClosingThePageDuringAnUploadDropsEverything() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        await holding(PhotoMac.avatarPath, { await model.useCandidate() }) { model.clearForDismissal(); XCTAssertFalse(model.isBusy) }
+        XCTAssertFalse(model.isBusy); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.authoritativeBot); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.changes.count, 0)
+    }
+    @MainActor
+    func testAnUploadSettledByReadingTheBotForgetsAnEarlierRemoval() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        mac.reply = .loseBeforeSaving; await model.revertToSemanticAvatar(); XCTAssertEqual(mac.deletes, 1)
+        await model.ingestCopiedCandidate(data: mac.candidate); mac.reply = .loseAfterSaving; await model.useCandidate(); XCTAssertEqual(mac.shown, PhotoMac.revision("b"))
+        mac.reply = .accept; await model.revertToSemanticAvatar()
+        XCTAssertNil(model.errorMessage, "This phone's own photo was called a change made on the computer"); XCTAssertEqual(mac.deletes, 2); XCTAssertNil(mac.shown)
+    }
+    @MainActor
+    func testCancellingACandidateDuringAReloadLetsTheReloadFinish() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        try mac.show(.systemGreen, revision: "c")
+        await holding(PhotoMac.avatarPath + "/" + PhotoMac.revision("c"), { await model.sessionDidChangeAndRefresh() }) { model.cancelCandidate() }
+        XCTAssertNil(model.errorMessage, "Nothing failed"); XCTAssertEqual(mac.shown, PhotoMac.revision("c")); XCTAssertFalse(model.isBusy)
+        await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertTrue(model.canUseCandidate, "The next photo can't be used")
+    }
+    @MainActor
+    func testCancelDuringAnUploadThatLandsStillShowsTheMacsPhoto() async throws {
+        for reply in [PhotoMac.Reply.accept, .loseAfterSaving] {
+            let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+            await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate); mac.reply = reply
+            if reply == .accept {
+                await holding(PhotoMac.avatarPath, { await model.useCandidate() }) { model.cancelCandidate(); XCTAssertFalse(model.hasCandidate); XCTAssertTrue(model.isBusy) }
+            } else {
+                await holding(PhotoMac.avatarPath + "/" + PhotoMac.revision("b"), { await model.useCandidate() }) { model.cancelCandidate() }
+            }
+            XCTAssertEqual(mac.shown, PhotoMac.revision("b"), "The Mac has the new photo and the phone still shows the old one")
+            XCTAssertEqual(mac.changes, [PhotoMac.revision("b")]); XCTAssertFalse(model.hasCandidate); XCTAssertFalse(model.isBusy); XCTAssertNil(model.errorMessage)
+        }
+    }
+    @MainActor
+    func testCancellingACandidateDuringARemovalStillRemovesThePhoto() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        await holding(PhotoMac.avatarPath, { await model.revertToSemanticAvatar() }) { model.cancelCandidate() }
+        XCTAssertEqual(mac.deletes, 1); XCTAssertNil(mac.shown, "The photo is gone from the Mac and still shown here"); XCTAssertEqual(mac.changes, [nil]); XCTAssertFalse(model.isBusy)
+    }
+    @MainActor
+    func testALoadThatCannotStartDoesNotStayBusy() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        try mac.store.remove(XCTUnwrap(mac.store.activeInstallation).id)
+        XCTAssertEqual(model.sessionIdentity.connection, "connected", "The connection hasn't caught up with the pairing that is gone")
+        await model.sessionDidChangeAndRefresh()
+        XCTAssertFalse(model.isBusy, "The photo menu is off and the page can't be swiped away"); XCTAssertEqual(model.phase, .failed); XCTAssertNotNil(model.errorMessage)
+    }
+    @MainActor
+    func testALoadThatWorksTakesTheLastLoadsFailureAway() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+        mac.readFails = true; await model.sessionDidChangeAndRefresh(); XCTAssertNotNil(model.errorMessage)
+        mac.readFails = false; await model.sessionDidChangeAndRefresh()
+        XCTAssertEqual(mac.shown, PhotoMac.revision("a")); XCTAssertNil(model.errorMessage, "The photo loaded and the page still says it couldn't")
+    }
+    @MainActor
+    func testAnUploadIsNotUndoneByAReadSentBeforeIt() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        await holding(PhotoMac.botPath, { await model.sessionDidChangeAndRefresh() }) {
+            await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertTrue(model.canUseCandidate); await model.useCandidate()
+            XCTAssertEqual(mac.shown, PhotoMac.revision("b"))
+        }
+        XCTAssertEqual(mac.shown, PhotoMac.revision("b"), "The older answer brought the old photo back"); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.changes, [PhotoMac.revision("b")])
+    }
 
     private static func fixtureURL() throws -> URL {
         try XCTUnwrap(
@@ -1189,6 +1426,180 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         CGImageDestinationAddImage(destination, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return output as Data
+    }
+}
+
+final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
+    private typealias Machine = AidenBotGeneratedAvatarMachine
+    private let image = UIImage()
+    private let context = AidenRemoteRequestContext(instanceId: "mac", deviceId: "phone", generation: 1)
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func upload(_ revision: String) -> AidenBotGeneratedAvatarUploadAttempt {
+        .init(context: context, botID: "b", expectedRevision: revision, candidateDigest: SHA256.hash(data: Data()), idempotencyKey: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!)
+    }
+
+    private func removal(_ revision: String) -> AidenBotGeneratedAvatarDeleteAttempt {
+        .init(context: context, botID: "b", expectedRevision: revision)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { machine.handle($0) }
+        return machine
+    }
+
+    private var withCandidate: [Machine.Event] { [.picked, .prepared(1, Data(), image)] }
+
+    private func machineWithCandidate(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        (withCandidate + events).forEach { machine.handle($0) }
+        return machine
+    }
+
+    /// Every load, pick and change state, and the ones that overlap.
+    private var states: [(name: String, machine: Machine)] {
+        [
+            ("idle", machine()),
+            ("loading", machine(after: .loadBegan)),
+            ("loading behind", machine(after: .loadBegan, .connectionLost)),
+            ("loading after Cancel", machine(after: .loadBegan, .cancelled)),
+            ("load failed", machine(after: .loadBegan, .loadFailed(1, "m"))),
+            ("preparing", machine(after: .picked)),
+            ("unusable", machine(after: .picked, .prepareFailed(1, "m"))),
+            ("ready", machineWithCandidate(after: .connectionLost)),
+            ("ready and loading", machineWithCandidate(after: .loadBegan)),
+            ("ready and load failed", machineWithCandidate(after: .loadBegan, .loadFailed(2, "m"))),
+            ("uploading", machineWithCandidate(after: .uploadBegan)),
+            ("upload sent", machineWithCandidate(after: .uploadBegan, .uploadSent(2, upload("r")))),
+            ("upload cancelled", machineWithCandidate(after: .uploadBegan, .uploadSent(2, upload("r")), .cancelled)),
+            ("upload unanswered", machineWithCandidate(after: .uploadBegan, .uploadSent(2, upload("r")), .changeEnded(2))),
+            ("removing", machine(after: .removalBegan)),
+            ("removal sent", machine(after: .removalBegan, .removalSent(1, removal("r")))),
+            ("removal unanswered", machine(after: .removalBegan, .removalSent(1, removal("r")), .changeEnded(1))),
+        ]
+    }
+
+    func testAnythingFromAnotherReadPickOrChangeChangesNothingInAnyState() {
+        let stale: [Machine.Event] = [
+            .loadFailed(99, "x"), .loadEnded(99), .prepared(99, Data(), image), .prepareFailed(99, "x"), .prepareCancelled(99),
+            .notSent(99, "x"), .changeEnded(99), .candidateOutdated(99, "x"), .uploadSent(99, upload("x")), .removalSent(99, removal("x")),
+            .uploadLanded(upload("x")), .uploadUnconfirmed(upload("x"), "x"), .uploadSuperseded(upload("x"), "x"), .uploadRefused(upload("x")),
+            .removed(99, removal("r")), .removalUnconfirmed(99, removal("r"), "x"), .removalSuperseded(99, removal("r"), "x"), .removalRefused(removal("x")),
+        ]
+        for (name, start) in states {
+            for event in stale {
+                var machine = start
+                machine.handle(event)
+                XCTAssertEqual(machine, start, "\(event) in \(name)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testOneChangeAtATimeAndOnlyACandidateIsUploaded() {
+        for (name, start) in states {
+            for (event, value) in [("loadBegan", Machine.Event.loadBegan), ("uploadBegan", .uploadBegan), ("removalBegan", .removalBegan)] {
+                var machine = start
+                machine.handle(value)
+                if start.change == .none, event != "uploadBegan" || start.candidate != nil {
+                    XCTAssertNotEqual(machine, start, "\(event) in \(name)"); XCTAssertTrue(machine.isBusy)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
+                } else {
+                    XCTAssertEqual(machine, start, "\(event) in \(name)")
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), [event], name)
+                }
+            }
+        }
+    }
+
+    func testAnAttemptForTheOtherKindOfChangeIsRefused() {
+        var uploading = machineWithCandidate(after: .uploadBegan); let before = uploading
+        uploading.handle(.removalSent(2, removal("r"))); XCTAssertEqual(uploading, before)
+        var removing = self.machine(after: .removalBegan); let start = removing
+        removing.handle(.uploadSent(1, upload("r"))); XCTAssertEqual(removing, start)
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), ["removalSent", "uploadSent"])
+    }
+
+    func testResetAndCancelLeaveNoCandidateAndNoNoticeInAnyState() {
+        for (name, start) in states {
+            var cancelled = start; cancelled.handle(.cancelled)
+            XCTAssertNil(cancelled.candidate, name); XCTAssertNil(cancelled.notice, name); XCTAssertEqual(cancelled.unansweredUpload, name.hasPrefix("upload") && start.change != .none ? start.unansweredUpload : nil, name)
+            XCTAssertEqual(cancelled.unansweredRemoval, start.unansweredRemoval, name); XCTAssertEqual(cancelled.isBusy, start.change != .none, name)
+            var reset = start; reset.handle(.reset)
+            XCTAssertEqual(reset.phase, .idle, name); XCTAssertNil(reset.candidate); XCTAssertNil(reset.notice); XCTAssertNil(reset.unansweredUpload); XCTAssertNil(reset.unansweredRemoval)
+            let held = [start.readToken, start.changeToken, start.preparingToken].compactMap { $0 }
+            reset.handle(.picked); XCTAssertFalse(held.contains(reset.preparingToken ?? 0), "\(name): a token is never used twice")
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAPickDoesNotDropAReadButAChangeDoes() {
+        for event in [Machine.Event.picked, .cancelled] {
+            var machine = machineWithCandidate(after: .loadBegan, event)
+            XCTAssertEqual(machine.readToken, 2); XCTAssertEqual(machine.load, .reading(2, .behind))
+            machine.handle(.loadEnded(2)); XCTAssertEqual(machine.load, .idle)
+        }
+        for event in [Machine.Event.uploadBegan, .removalBegan] {
+            var machine = machineWithCandidate(after: .loadBegan, .connectionLost, event); XCTAssertNil(machine.readToken)
+            let started = machine; machine.handle(.loadFailed(2, "m")); XCTAssertEqual(machine, started)
+        }
+    }
+
+    func testACandidateStaysThroughAReadHoweverItEnds() {
+        for end in [Machine.Event.loadEnded(2), .loadFailed(2, "m")] {
+            var machine = machineWithCandidate(after: .loadBegan); XCTAssertEqual(machine.phase, .loading)
+            machine.handle(end); XCTAssertNotNil(machine.candidate); XCTAssertFalse(machine.isBusy)
+        }
+    }
+
+    func testALoadClearsOnlyAnEarlierLoadsFailure() {
+        var failed = machine(after: .loadBegan, .loadFailed(1, "m"), .loadBegan); XCTAssertNil(failed.notice)
+        failed.handle(.loadFailed(2, "n")); XCTAssertEqual(failed.notice, "n")
+        XCTAssertEqual(machine(after: .picked, .prepareFailed(1, "m"), .loadBegan).notice, "m")
+    }
+
+    func testARetryOfAnUnansweredUploadEndsTheWayTheMacSays() {
+        let sent = upload("r"); let start = machineWithCandidate(after: .uploadBegan, .uploadSent(2, sent), .uploadUnconfirmed(sent, "m"), .changeEnded(2))
+        XCTAssertEqual(start.unansweredUpload, sent); XCTAssertEqual(start.phase, .ready); XCTAssertEqual(start.notice, "m")
+        var landed = start; landed.handle(.uploadLanded(sent)); XCTAssertNil(landed.candidate); XCTAssertNil(landed.unansweredUpload); XCTAssertNil(landed.notice); XCTAssertEqual(landed.phase, .idle)
+        var superseded = start; superseded.handle(.uploadSuperseded(sent, "n")); XCTAssertNil(superseded.candidate); XCTAssertNil(superseded.unansweredUpload); XCTAssertEqual(superseded.notice, "n")
+        var refused = start; refused.handle(.uploadRefused(sent)); XCTAssertNotNil(refused.candidate); XCTAssertNil(refused.unansweredUpload)
+        var repicked = start; repicked.handle(.picked); XCTAssertNil(repicked.unansweredUpload, "Another photo is another request")
+    }
+
+    func testACancelledUploadStillTellsWhatTheMacDidAndNothingElse() {
+        let sent = upload("r")
+        for event in [Machine.Event.cancelled, .picked] {
+            let start = machineWithCandidate(after: .uploadBegan, .uploadSent(2, sent), event)
+            XCTAssertEqual(start.unansweredUpload, sent); XCTAssertFalse(start.takesChange(2)); XCTAssertTrue(start.isBusy)
+            for outcome in [Machine.Event.uploadLanded(sent), .uploadSuperseded(sent, "n"), .uploadUnconfirmed(sent, "n"), .uploadRefused(sent)] {
+                var machine = start; machine.handle(outcome); machine.handle(.changeEnded(2))
+                XCTAssertEqual(machine.pick, start.pick, "Whatever was picked since stays"); XCTAssertNil(machine.notice); XCTAssertNil(machine.unansweredUpload); XCTAssertEqual(machine.change, .none)
+            }
+        }
+        var unsent = machineWithCandidate(after: .uploadBegan, .cancelled); let cancelled = unsent
+        unsent.handle(.uploadSent(2, sent)); unsent.handle(.notSent(2, "n")); XCTAssertEqual(unsent, cancelled)
+    }
+
+    func testCancellingACandidateLeavesARemovalGoing() {
+        let sent = removal("r")
+        var machine = machineWithCandidate(after: .removalBegan, .cancelled); XCTAssertTrue(machine.takesChange(2))
+        machine.handle(.removalSent(2, sent)); machine.handle(.picked); let picked = machine.pick
+        machine.handle(.removed(2, sent)); XCTAssertNil(machine.unansweredRemoval); XCTAssertEqual(machine.pick, picked)
+    }
+
+    func testARemovalKeepsItsAttemptUntilTheMacAnswers() {
+        let sent = removal("r"); var machine = machineWithCandidate(after: .removalBegan, .removalSent(2, sent))
+        XCTAssertEqual(machine.phase, .reverting)
+        machine.handle(.removalUnconfirmed(2, sent, "m")); XCTAssertEqual(machine.unansweredRemoval, sent); XCTAssertEqual(machine.notice, "m"); XCTAssertNotNil(machine.candidate)
+        var superseded = machine; superseded.handle(.removalSuperseded(2, sent, "n")); XCTAssertNil(superseded.unansweredRemoval); XCTAssertNotNil(superseded.candidate)
+        machine.handle(.removed(2, sent)); XCTAssertNil(machine.unansweredRemoval); XCTAssertNil(machine.candidate); XCTAssertNil(machine.notice)
+        machine.handle(.changeEnded(2)); XCTAssertEqual(machine.phase, .idle)
     }
 }
 

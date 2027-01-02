@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import AidenOnTheGo
 
@@ -33,7 +34,7 @@ final class AidenAgentSliderTests: XCTestCase {
 
         let views = AidenAgentSliderResolver.views(for: slider, catalog: catalog)
         XCTAssertEqual(views.map(\.isAvailable), [true, true, true, false, false, false])
-        XCTAssertEqual(views[1].detail, "Fixture Model · Medium")
+        XCTAssertEqual(views[1].detail, "Fixture Model\u{00A0}· Medium", "a wrapped line never starts with the dot")
         XCTAssertEqual(views[0].detail, "Quick")
         // Words come from the Mac's display names: the phone never shows an id.
         XCTAssertEqual(views[3].detail, "Sign in to Other Provider on your computer")
@@ -217,6 +218,36 @@ final class AidenAgentSliderTests: XCTestCase {
         XCTAssertEqual(step(from: nil, -1), 0)
     }
 
+    func testAStepNowhereNamesTheStopThatCantRunInItsWay() {
+        func blocking(_ runs: [Bool], from stop: Int, _ direction: Int) -> Int? {
+            let views = runs.enumerated().map { index, runs in
+                AidenAgentSliderStopView(
+                    stop: AidenAgentSliderStop(id: "\(index)", label: "\(index)", availability: runs ? .ready : .hidden),
+                    modelLabel: nil, effortLabel: nil, isAvailable: runs, reasonText: nil
+                )
+            }
+            return AidenAgentSliderResolver.blocking(
+                views, from: AidenAgentSliderPosition(stopIndex: stop, thumbIndex: stop), direction: direction
+            )
+        }
+        XCTAssertEqual(blocking([true, true, false, false], from: 1, 1), 2)
+        XCTAssertEqual(blocking([false, true, true], from: 1, -1), 0)
+        XCTAssertNil(blocking([true, true, true], from: 2, 1), "the end has no reason")
+        XCTAssertNil(blocking([true, true, true], from: 0, -1))
+    }
+
+    func testHomeAndEndGoToTheOutermostStopsThatCanRun() {
+        let views = state("acme", "small", "low").views
+        XCTAssertEqual(AidenAgentSliderResolver.edge(views, last: false), 0)
+        XCTAssertEqual(AidenAgentSliderResolver.edge(views, last: true), 4)
+        XCTAssertNil(AidenAgentSliderResolver.edge(views.filter { !$0.isAvailable }, last: true))
+    }
+
+    func testARefusalNamesTheStopAndWhatToDo() {
+        let refusals = state("acme", "small", "low").views.filter { !$0.isAvailable }.map(\.refusal)
+        XCTAssertEqual(refusals, ["Off: Choose a model on your computer", "Gone: Its provider was removed on your computer"])
+    }
+
     func testFromCustomWithNothingThatWayARunnableHomeIsTheStep() {
         let slider = AidenAgentSlider(
             stops: [
@@ -267,6 +298,7 @@ final class AidenAgentSliderTests: XCTestCase {
         )
         XCTAssertTrue(stuck.position.isCustom, "a slider where nothing can run shows no stop")
         XCTAssertFalse(stuck.canResetToHome)
+        XCTAssertEqual(stuck.homeStop?.reasonText, "Sign in to Acme on your computer", "the row says why it is off")
 
         XCTAssertFalse(state("acme", "small", "medium").canResetToHome, "already home")
         XCTAssertTrue(state("acme", "small", "low").canResetToHome)
@@ -322,7 +354,7 @@ final class AidenAgentSliderTests: XCTestCase {
     }
 
     /// Plan decision 2: a new chat starts on the Mac's last model and level
-    /// (`defaults`), not the home stop, which is only what Reset returns to.
+    /// (`defaults`), not the home stop, which is only what Back to my usual returns to.
     func testANewSliderChatWithNothingChosenOrRememberedStartsOnTheMacsLastModelAndLevel() throws {
         func landed(_ catalog: AidenModelCatalog, remembered: AidenChatModelSelection? = nil, exact: Bool = true) throws -> AidenChatModelSelection {
             AidenChatModelAuthority.resolvedSelection(
@@ -393,40 +425,24 @@ final class AidenAgentSliderTests: XCTestCase {
         XCTAssertEqual(movedOff.currentStop?.id, "b", "a chosen stop the chat no longer runs on is not current")
     }
 
-    // MARK: - Drag
+    // MARK: - The words over the track
 
-    /// Five stops on a 228-point track with 14-point insets sit at x = 14,
-    /// 64, 114, 164 and 214.
-    func testASidewaysDragPreviewsRunnableStopsAndLandsOnceWhereLetGo() {
-        let available = [true, false, true, true, true]
-        func stop(at x: CGFloat) -> Int? {
-            AidenAgentSliderDrag.nearestAvailableStop(available, to: x, width: 228, inset: 14)
+    /// A change of height would move the track out from under the finger.
+    func testNothingTheHeadingSaysChangesItsHeight() {
+        let state = state("acme", "small", "low")
+        var refused = AidenAgentSliderShown()
+        refused.say(3)
+        let all = [AidenAgentSliderShown(), .init(stop: 2), .init(stop: 4), refused]
+        for size in [DynamicTypeSize.large, .accessibility5] {
+            let heights = all.map { shown in
+                UIHostingController(rootView: AidenAgentSliderHeading(
+                    state: state, customDetail: "Small · High", shown: shown
+                ).environment(\.dynamicTypeSize, size))
+                .sizeThatFits(in: CGSize(width: 345, height: CGFloat.greatestFiniteMagnitude)).height
+            }
+            XCTAssertGreaterThan(heights[0], 0)
+            XCTAssertEqual(Set(heights).count, 1, "\(size): \(heights)")
         }
-        XCTAssertEqual(stop(at: 60), 0, "the stop nearest 60 can't run, so the nearest runnable one")
-        XCTAssertEqual(stop(at: 170), 3)
-        XCTAssertNil(AidenAgentSliderDrag.nearestAvailableStop([false, false, false], to: 50, width: 228, inset: 14))
-
-        var drag = AidenAgentSliderDrag()
-        drag.moved(translation: CGSize(width: 12, height: 3), to: stop(at: 120))
-        XCTAssertEqual(drag.previewIndex, 2)
-        drag.moved(translation: CGSize(width: 60, height: 40), to: stop(at: 170))
-        XCTAssertEqual(drag.previewIndex, 3, "once sideways, the drag stays the slider's")
-        XCTAssertEqual(drag.ended(), 3)
-        XCTAssertNil(drag.ended(), "a drag lands once")
-        XCTAssertNil(drag.previewIndex)
-    }
-
-    func testADragThatStartsUprightIsTheScrollsAndLandsNowhere() {
-        var drag = AidenAgentSliderDrag()
-        drag.moved(translation: CGSize(width: 3, height: 10), to: 1)
-        drag.moved(translation: CGSize(width: 90, height: 12), to: 4)
-        XCTAssertTrue(drag.isIgnored)
-        XCTAssertNil(drag.previewIndex)
-        XCTAssertNil(drag.ended())
-
-        // The next drag starts fresh.
-        drag.moved(translation: CGSize(width: 10, height: 1), to: 4)
-        XCTAssertEqual(drag.ended(), 4)
     }
 
     // MARK: - Presentation across a fold

@@ -44,85 +44,96 @@ struct AidenBotCharacterDraft: Equatable {
     }
 }
 
-/// Colour swatches, shape choices, and Reset. Changes apply as soon as they
-/// are tapped; `onChange` receives the updated draft.
-struct AidenBotCharacterCard: View {
+/// The colours and the shapes, each on its own card. Changes apply as soon as
+/// they are tapped; `onChange` receives the updated draft.
+struct AidenBotCharacterCards: View {
     let draft: AidenBotCharacterDraft
     let isEnabled: Bool
     let onChange: (AidenBotCharacterDraft) -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @Namespace private var chosen
 
-    private let colorColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 6)
-    private let shapeColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 8)
+    private static let swatch: CGFloat = 32
+    private static let sprite: CGFloat = 44
+    private static let shapeCell: CGFloat = 56
+
+    private func columns(_ count: Int) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: AidenSettingsTokens.minimumHitSize), spacing: 0), count: count)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LazyVGrid(columns: colorColumns, spacing: 14) {
-                ForEach(AidenBotAvatarColor.allCases, id: \.self) { color in
-                    Button {
-                        var next = draft
-                        next.select(color: color)
-                        onChange(next)
-                    } label: {
-                        Circle()
-                            .fill(color.swatch)
-                            .frame(width: 34, height: 34)
-                            .padding(4)
-                            .background {
-                                if draft.color == color {
-                                    Circle().fill(palette.foreground.opacity(0.12))
-                                }
-                            }
-                            .contentShape(Circle())
+        VStack(spacing: AidenSpacing.l) {
+            AidenGroupedCard {
+                LazyVGrid(columns: columns(6), spacing: AidenSpacing.s) {
+                    ForEach(AidenBotAvatarColor.allCases, id: \.self) { color in
+                        cell(color.displayName, isChosen: draft.color == color, mark: Circle(), id: "color", size: AidenSettingsTokens.minimumHitSize) {
+                            $0.select(color: color)
+                        } label: {
+                            Circle().fill(color.swatch).frame(width: Self.swatch, height: Self.swatch)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(color.displayName)
-                    .accessibilityAddTraits(draft.color == color ? .isSelected : [])
                 }
+                .padding(AidenSpacing.m)
             }
-            .padding(16)
-
-            Divider().padding(.leading, 16)
-
-            LazyVGrid(columns: shapeColumns, spacing: 8) {
-                ForEach(AidenBotAvatarShape.allCases, id: \.self) { shape in
-                    Button {
-                        var next = draft
-                        next.select(shape: shape)
-                        onChange(next)
-                    } label: {
-                        AidenBotShapeSwatch(shape: shape, color: draft.color, size: 28)
-                            .padding(6)
-                            .background {
-                                if draft.shape == shape {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.foreground.opacity(0.12))
-                                }
-                            }
-                            .contentShape(Rectangle())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Colour")
+            AidenGroupedCard {
+                LazyVGrid(columns: columns(4), spacing: AidenSpacing.s) {
+                    ForEach(AidenBotAvatarShape.allCases, id: \.self) { shape in
+                        cell(
+                            shape.displayName,
+                            isChosen: draft.shape == shape,
+                            mark: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous),
+                            id: "shape",
+                            size: Self.shapeCell
+                        ) {
+                            $0.select(shape: shape)
+                        } label: {
+                            AidenBotShapeSwatch(shape: shape, color: draft.color, size: Self.sprite)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(shape.displayName)
-                    .accessibilityAddTraits(draft.shape == shape ? .isSelected : [])
                 }
+                .padding(AidenSpacing.m)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 14)
-
-            Divider().padding(.leading, 16)
-
-            Button("Reset to default") {
-                var next = draft
-                next.reset()
-                onChange(next)
-            }
-            .disabled(draft.isDefault)
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Shape")
         }
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .aidenAnimation(.choose, value: draft)
         .disabled(!isEnabled)
+    }
+
+    private func cell<Mark: Shape, Label: View>(
+        _ name: String,
+        isChosen: Bool,
+        mark: Mark,
+        id: String,
+        size: CGFloat,
+        change: @escaping (inout AidenBotCharacterDraft) -> Void,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button {
+            guard !isChosen else { return }
+            var next = draft
+            change(&next)
+            haptics?.play(.selection)
+            onChange(next)
+        } label: {
+            label()
+                .frame(width: size, height: size)
+                .background {
+                    // One mark, which slides to what was picked.
+                    if isChosen {
+                        mark.fill(palette.softFill).matchedGeometryEffect(id: id, in: chosen)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AidenPressStyle())
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
 }
 

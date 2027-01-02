@@ -185,11 +185,9 @@ struct AidenRunOnSheet: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @State private var model: AidenMachinesModel
     @State private var excluded: Set<String> = []
-    /// The try to reach a chosen computer that's down. It ends with the sheet.
-    @State private var reaching: Task<Void, Never>?
-    /// Counts each choice, so an older choice's answer can't undo a newer one.
-    @State private var choice = 0
-    @State private var failure: String?
+    @State private var choice = AidenRunOnChoice()
+    /// Names each choice's haptic, so two quick ones both play.
+    @State private var choices = 0
     @State private var showsPairing = false
     @State private var hapticScope = UUID()
 
@@ -239,7 +237,7 @@ struct AidenRunOnSheet: View {
                     // The shell holds its error alert while this sheet is up
                     // (an alert would take the sheet down), so a reason the
                     // coordinator gives shows here instead.
-                    if let failure = failure ?? coordinator.presentedError {
+                    if let failure = choice.failure ?? coordinator.presentedError {
                         Text(failure)
                             .font(.footnote)
                             .foregroundStyle(palette.secondary)
@@ -284,14 +282,13 @@ struct AidenRunOnSheet: View {
         }
         .onAppear { model.activateHaptics(scope: hapticScope) }
         .onDisappear {
-            reaching?.cancel()
-            reaching = nil
+            choice.closed()
             // Shown here already; the shell's alert shouldn't repeat it.
             coordinator.presentedError = nil
             model.deactivateHaptics(scope: hapticScope)
         }
         .accessibilityAction(.escape, onClose)
-        .sheet(isPresented: $showsPairing) {
+        .fullScreenCover(isPresented: $showsPairing) {
             AidenPairingView(
                 coordinator: coordinator,
                 showsDesktopCheck: model.hasNoMachines,
@@ -328,42 +325,25 @@ struct AidenRunOnSheet: View {
         .padding(.horizontal, AidenSpacing.xs)
     }
 
-    /// Shows the choice at once. The default moves before the sheet closes, so
-    /// a choice that can't be saved stays here and says why. A computer that's
-    /// down stays chosen while it's tried, and the sheet says if it didn't
-    /// answer; the try ends with the sheet.
     private func choose(_ computer: AidenRunOnComputer) {
         guard computer.canBeChosen, !model.isBusy else { return }
-        choice += 1
-        let mine = choice
-        reaching?.cancel()
-        reaching = nil
-        failure = nil
-        model.playHaptic(.selection, scope: hapticScope, key: "run-on:\(mine)")
-        let outcome = coordinator.setDefaultMachine(computer.id)
-        guard case .success = outcome else {
-            failure = model.failureMessage(
-                for: outcome,
-                fallback: String(localized: "Couldn’t switch to \(computer.name). Try again in a moment.")
-            )
-            return
-        }
-        guard model.needsAnswer(computer.id) else {
-            onClose()
-            return
-        }
-        reaching = Task {
-            let answered = await model.tryToReach(computer.id)
-            guard !Task.isCancelled, mine == choice else { return }
-            reaching = nil
-            if answered {
-                onClose()
-            } else {
-                // The connect's own error says the same thing less plainly.
-                coordinator.presentedError = nil
-                failure = String(localized: "\(computer.name) didn’t answer. New work still starts there once it’s back.")
-            }
-        }
+        choices += 1
+        model.playHaptic(.selection, scope: hapticScope, key: "run-on:\(choices)")
+        choice.choose(computer, with: AidenRunOnChoice.Actions(
+            makeDefault: { [model, coordinator] computer in
+                let outcome = coordinator.setDefaultMachine(computer.id)
+                if case .success = outcome { return nil }
+                return model.failureMessage(
+                    for: outcome,
+                    fallback: String(localized: "Couldn’t switch to \(computer.name). Try again in a moment.")
+                )
+            },
+            isDown: { [model] in model.needsAnswer($0) },
+            reach: { [model] in await model.tryToReach($0) },
+            // The connect's own error says the same thing less plainly.
+            dropConnectError: { [coordinator] in coordinator.presentedError = nil },
+            close: onClose
+        ))
     }
 }
 

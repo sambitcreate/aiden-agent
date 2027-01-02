@@ -14,16 +14,52 @@ struct AidenActivityMark: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.aidenReduceMotion) private var appReduceMotion
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isMounted = true
+    @State private var isScrollVisible = true
+
+    static func shouldAnimate(
+        active: Bool,
+        systemReduceMotion: Bool,
+        appReduceMotion: Bool,
+        lowPowerMode: Bool,
+        tabIsShowing: Bool,
+        scenePhase: ScenePhase,
+        isOnScreen: Bool
+    ) -> Bool {
+        active
+            && !systemReduceMotion
+            && !appReduceMotion
+            && !lowPowerMode
+            && tabIsShowing
+            && scenePhase == .active
+            && isOnScreen
+    }
 
     var body: some View {
+        let animated = Self.shouldAnimate(
+            active: active,
+            systemReduceMotion: systemReduceMotion,
+            appReduceMotion: appReduceMotion,
+            lowPowerMode: lowPowerMode,
+            tabIsShowing: tabPresence.isShowing,
+            scenePhase: scenePhase,
+            isOnScreen: isMounted && isScrollVisible
+        )
         AidenActivityMarkCanvas(
             mark: mark,
             side: size,
-            animated: active && !systemReduceMotion && !appReduceMotion && !lowPowerMode,
+            animated: animated,
             ink: UIColor(color)
         )
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if isScrollVisible != visible { isScrollVisible = visible }
+        }
+        .onAppear { isMounted = true }
+        .onDisappear { isMounted = false }
     }
 }
 

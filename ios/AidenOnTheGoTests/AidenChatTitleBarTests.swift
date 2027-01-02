@@ -1,8 +1,7 @@
 import XCTest
 @testable import AidenOnTheGo
 
-/// The chat title: what its status line says for Workspace and
-/// Bot chats, and the typing dots' wave.
+/// The chat title: what its status line says for Workspace and Bot chats.
 final class AidenChatTitleBarTests: XCTestCase {
     func testAnIdleWorkspaceChatNamesItsWorkspace() {
         let status = AidenChatTitleStatus.workspace(
@@ -44,22 +43,58 @@ final class AidenChatTitleBarTests: XCTestCase {
         ))
     }
 
-    func testABusyAgentSaysWhatItIsDoingWithTypingDotsAndNoSecondEllipsis() {
-        func status(_ state: AidenStreamState, tool: String? = nil, text: Bool = false) -> AidenChatTitleStatus? {
-            .workspace(isStreaming: true, streamState: state, runningToolName: tool, hasLiveText: text, workspaceName: "w")
+    func testABusyWorkspaceChatUsesCalmWorkingWordBesidePlace() {
+        let started = Date(timeIntervalSince1970: 1_793_000_000)
+        for (state, tool, hasText) in [
+            (AidenStreamState.running, nil as String?, false),
+            (.running, nil, true),
+            (.running, "grep", false),
+            (.queued, nil, false),
+        ] {
+            let status = AidenChatTitleStatus.workspace(
+                isStreaming: true,
+                streamState: state,
+                liveStart: started,
+                runningToolName: tool,
+                hasLiveText: hasText,
+                workspaceName: "Aiden Agent"
+            )
+            XCTAssertEqual(
+                status,
+                AidenChatTitleStatus(word: "Working", place: "Aiden Agent", tone: .accent, isActive: true, startedAt: started)
+            )
+            XCTAssertEqual(status?.text, "Working · Aiden Agent")
         }
-        XCTAssertEqual(status(.running), AidenChatTitleStatus("Thinking", tone: .accent, isActive: true))
-        XCTAssertEqual(status(.running, text: true), AidenChatTitleStatus("Responding", tone: .accent, isActive: true))
-        XCTAssertEqual(status(.running, tool: "grep"), AidenChatTitleStatus("Searching", tone: .accent, isActive: true))
-        XCTAssertEqual(status(.queued), AidenChatTitleStatus("Preparing", tone: .accent, isActive: true))
     }
 
-    func testAChatWaitingForApprovalWarnsWithoutDots() {
-        let status = AidenChatTitleStatus.workspace(
-            isStreaming: true, streamState: .waitingForApproval, runningToolName: "run_command",
-            hasLiveText: false, workspaceName: "w"
+    func testWorkspaceChatWaitingAndFailedStatusWords() {
+        let approval = AidenChatTitleStatus.workspace(
+            isStreaming: true,
+            streamState: .waitingForApproval,
+            runningToolName: "run_command",
+            hasLiveText: false,
+            workspaceName: "Aiden Agent"
         )
-        XCTAssertEqual(status, AidenChatTitleStatus("Waiting for approval", tone: .warning))
+        XCTAssertEqual(approval, AidenChatTitleStatus(word: "Needs approval", place: "Aiden Agent", tone: .warning))
+        XCTAssertEqual(approval?.text, "Needs approval · Aiden Agent")
+
+        let question = AidenChatTitleStatus.workspace(
+            isStreaming: true,
+            streamState: .running,
+            hasPendingQuestion: true,
+            workspaceName: "Aiden Agent"
+        )
+        XCTAssertEqual(question, AidenChatTitleStatus(word: "Has a question", place: "Aiden Agent", tone: .warning))
+        XCTAssertEqual(question?.text, "Has a question · Aiden Agent")
+
+        let failed = AidenChatTitleStatus.workspace(
+            isStreaming: false,
+            streamState: .done,
+            lastOutcomeFailed: true,
+            workspaceName: "Aiden Agent"
+        )
+        XCTAssertEqual(failed, AidenChatTitleStatus(word: "Failed", place: "Aiden Agent", tone: .danger))
+        XCTAssertEqual(failed?.text, "Failed · Aiden Agent")
     }
 
     func testAnIdleBotShowsWhatItIsForOrBot() {
@@ -136,21 +171,32 @@ final class AidenChatTitleBarTests: XCTestCase {
         let searching = AidenChatTitleStatus("Searching the web", tone: .accent, isActive: true)
         XCTAssertEqual(reading.kind, searching.kind)
         XCTAssertNotEqual(reading.kind, AidenChatTitleStatus("Paused", tone: .warning).kind)
+        XCTAssertNotEqual(reading.kind, AidenChatTitleStatus("Failed", tone: .danger).kind)
     }
 
-    func testTheTypingDotsGrowShrinkAndRestEachCycle() {
-        XCTAssertEqual(AidenTypingDots.scale(at: 0), 1, accuracy: 0.0001)
-        XCTAssertEqual(AidenTypingDots.scale(at: 0.4), 1.5, accuracy: 0.0001)
-        XCTAssertEqual(AidenTypingDots.scale(at: 0.6), 1.25, accuracy: 0.0001)
-        XCTAssertEqual(AidenTypingDots.scale(at: 0.9), 1, accuracy: 0.0001)
-        // The wave repeats every cycle.
-        XCTAssertEqual(AidenTypingDots.scale(at: 3.4), 1.5, accuracy: 0.0001)
-    }
-
-    func testAWorkspaceAvatarShowsUpToTwoInitials() {
-        XCTAssertEqual(AidenWorkspaceInitialsAvatar.initials(for: "aiden-agent"), "AA")
-        XCTAssertEqual(AidenWorkspaceInitialsAvatar.initials(for: "Notes"), "N")
-        XCTAssertEqual(AidenWorkspaceInitialsAvatar.initials(for: "my big project"), "MB")
-        XCTAssertEqual(AidenWorkspaceInitialsAvatar.initials(for: "—"), "#")
+    func testBotStatusCarriesOptionalStartedAtForElapsedTimer() {
+        let started = Date(timeIntervalSince1970: 1_793_123_456)
+        let running = AidenChatTitleStatus.bot(
+            state: .running,
+            statusWord: "Reading…",
+            waitsForYou: false,
+            purpose: "Helper",
+            startedAt: started
+        )
+        XCTAssertEqual(
+            running,
+            AidenChatTitleStatus("Reading", tone: .accent, isActive: true, startedAt: started)
+        )
+        let preparing = AidenChatTitleStatus.bot(
+            state: .idle,
+            statusWord: "Getting ready",
+            waitsForYou: false,
+            purpose: "Helper",
+            startedAt: started
+        )
+        XCTAssertEqual(
+            preparing,
+            AidenChatTitleStatus("Getting ready", tone: .accent, isActive: true, startedAt: started)
+        )
     }
 }

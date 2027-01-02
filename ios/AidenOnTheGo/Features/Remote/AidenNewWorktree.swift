@@ -65,21 +65,20 @@ enum AidenNewWorktreeAvailability {
     }
 }
 
-/// The composer chip: on, the first message makes the worktree before it sends.
+/// The quiet toggle line above the composer: on, the first message makes the worktree before it sends.
 struct AidenNewWorktreeChip: View {
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @Binding var isOn: Bool
 
     var body: some View {
-        Button { isOn.toggle() } label: {
-            AidenProgressChipLabel(
-                systemImage: isOn ? "checkmark.circle.fill" : "arrow.triangle.branch",
-                title: AidenNewWorktreeCopy.toggle,
-                stale: false
-            )
+        AidenQuietLine(
+            AidenNewWorktreeCopy.toggle,
+            detail: isOn ? "On" : "Off",
+            detailTone: isOn ? .accent : .neutral
+        ) {
+            isOn.toggle()
+            haptics?.play(.selection)
         }
-        .buttonStyle(.plain)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
         .accessibilityLabel(Text(AidenNewWorktreeCopy.toggle))
         .accessibilityValue(Text(isOn ? "On" : "Off"))
         .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
@@ -95,24 +94,21 @@ struct AidenNewWorktreeSetupRow: View {
     let onCancel: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: AidenSpacing.s) {
             ProgressView()
                 .controlSize(.small)
                 .accessibilityHidden(true)
             Text(AidenNewWorktreeCopy.settingUp)
-                .font(.footnote)
-                .foregroundStyle(palette.foreground)
+                .aidenType(.control)
+                .foregroundStyle(palette.secondary)
                 .accessibilityAddTraits(.updatesFrequently)
-            Spacer(minLength: 8)
+            Spacer(minLength: AidenSpacing.s)
             Button("Cancel", action: onCancel)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                 .accessibilityHint(Text("Stops setting up the worktree and keeps your message"))
         }
-        .padding(12)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .padding(.bottom, 8)
+        .padding(.horizontal, AidenSpacing.xs)
+        .padding(.bottom, AidenSpacing.xs)
         .accessibilityElement(children: .contain)
     }
 }

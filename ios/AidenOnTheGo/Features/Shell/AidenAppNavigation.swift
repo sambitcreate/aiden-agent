@@ -6,9 +6,10 @@ import Observation
 /// drawer (`AidenDrawerView`), not on the bar. A saved tab this build doesn't
 /// know, such as v2's `search`, reads as Chats.
 /// A list area and its own stack. The bar shows three: Chats, Bots and
-/// Workspaces. `inbox` is the Chats tab's Inbox filter: it keeps its own
-/// list and stack, so switching the filter is instant and Catch Up keeps
-/// its place, but it's reached from the Chats tab, never from the bar.
+/// Workspaces. `inbox` is the Chats tab's Inbox: a filter beside the list, a
+/// page over Home at compact width. It keeps its own list and stack, so
+/// switching is instant and Catch Up keeps its place, but it's reached from
+/// Home or the drawer, never from the bar.
 enum AidenAppTab: String, Codable, CaseIterable, Hashable {
     case chats, bots, workspaces, inbox
 
@@ -42,11 +43,16 @@ enum AidenAppRoute: Hashable, Codable {
     /// returns there (`AidenSplitNavigationPath.takingOver`). The same screen
     /// as `.chat` of its ID (`screen`).
     case fork(AidenHostObjectID, source: AidenHostObjectID)
+    /// Every chat, over Home at compact width. Beside the list, the list is that.
+    case allChats
     case machines, machine(instanceId: String), settings, scheduled, usage
     /// Settings → Appearance, pushed over Settings.
     case appearance
     /// Where a Catch Up run ends. It means nothing after a relaunch, so it's never saved.
     case catchUpFinished(AidenCatchUpEnding)
+    /// Snoozed or Done pushed from the Inbox's Put away section at compact width.
+    /// Not saved between launches.
+    case putAway(AidenInboxSegment)
 
     /// The tab whose stack holds this route when it's opened on its own.
     /// Nil for a page the drawer opens (Settings, Scheduled tasks, Usage,
@@ -54,10 +60,10 @@ enum AidenAppRoute: Hashable, Codable {
     /// showing, so Back returns to where the drawer was opened.
     var ownTab: AidenAppTab? {
         switch self {
-        case .chat, .fork: .chats
+        case .chat, .fork, .allChats: .chats
         case .bot: .bots
         case .workspace: .workspaces
-        case .catchUpFinished: .inbox
+        case .catchUpFinished, .putAway: .inbox
         case .machines, .machine, .settings, .appearance, .scheduled, .usage: nil
         }
     }
@@ -67,6 +73,14 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat, .fork, .bot: true
         default: false
+        }
+    }
+
+    /// A page of grouped cards on the settings page ground, not the canvas.
+    var isGroupedPage: Bool {
+        switch self {
+        case .machines, .machine, .settings, .appearance, .scheduled, .usage: true
+        case .chat, .fork, .bot, .workspace, .allChats, .catchUpFinished, .putAway: false
         }
     }
 
@@ -109,7 +123,7 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat(let id), .fork(let id, _), .bot(let id), .workspace(let id): id.instanceId
         case .machine(let instanceId): instanceId
-        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: nil
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished, .putAway: nil
         }
     }
 
@@ -120,7 +134,7 @@ enum AidenAppRoute: Hashable, Codable {
             installations.contains { $0.id == id.instanceId && $0.deviceId == id.deviceId }
         case .machine(let instanceId):
             installations.contains { $0.id == instanceId }
-        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished:
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished, .putAway:
             true
         }
     }
@@ -130,7 +144,7 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat(let id), .fork(let id, _), .bot(let id), .workspace(let id): id.instanceId == instanceId
         case .machine(let id): id == instanceId
-        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: false
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished, .putAway: false
         }
     }
 }
@@ -367,8 +381,10 @@ struct AidenSplitNavigationPath: Equatable {
     /// above it stay, so the highlighted row is what's on screen. Pages under
     /// it, and rows it was opened over, go. A fork stays over the chat it came
     /// from, so that chat keeps the highlight and Back from the fork returns
-    /// to it. A path with no such route is kept as it is.
+    /// to it. A path with no such route is kept, but for All chats, which the
+    /// list itself is there.
     static func takingOver(_ path: [AidenAppRoute], on tab: AidenAppTab) -> [AidenAppRoute] {
+        let path = path.filter { $0 != .allChats }
         guard var index = path.lastIndex(where: tab.listsRow) else { return path }
         while index > 0, case .fork(_, let source) = path[index], path[index - 1].chatID == source {
             index -= 1
@@ -397,7 +413,10 @@ struct AidenSplitNavigationPath: Equatable {
 @MainActor @Observable
 final class AidenAppNavigation {
     var tab: AidenAppTab {
-        didSet { if tab.barTab == .chats { chatsFilter = tab } }
+        didSet {
+            if tab.barTab == .chats { chatsFilter = tab }
+            if tab != oldValue { endChatLaunch() }
+        }
     }
     /// The Chats tab's filter the person last chose, `.chats` (All) or
     /// `.inbox`. Coming back to Chats from another tab returns to it.
@@ -411,8 +430,9 @@ final class AidenAppNavigation {
     private var savedPaths: [String: [AidenAppRoute]]
 
     /// Not saved: a relaunch must not open the microphone or camera.
-    private(set) var chatStartingVoice: AidenHostObjectID?
-    private(set) var chatStartingCamera: AidenHostObjectID?
+    private var chatLaunch = AidenChatLaunchMachine()
+    var chatStartingVoice: AidenHostObjectID? { chatLaunch.chat(starting: .voice) }
+    var chatStartingCamera: AidenHostObjectID? { chatLaunch.chat(starting: .camera) }
     /// Whether the drawer is open. Not saved. Only what the person did closes
     /// it (its own rows, a new chat from its compose, a link or a
     /// notification); paths changing under it in the background never do.
@@ -501,7 +521,12 @@ final class AidenAppNavigation {
         AidenAppNavigationSnapshot(
             tab: tab,
             chatsPath: chatsPath,
-            inboxPath: inboxPath.filter { if case .catchUpFinished = $0 { false } else { true } },
+            inboxPath: inboxPath.filter {
+                switch $0 {
+                case .catchUpFinished, .putAway: false
+                default: true
+                }
+            },
             botsPath: botsPath,
             workspacesPath: workspacesPath,
             savedPaths: savedPaths
@@ -528,9 +553,18 @@ final class AidenAppNavigation {
     /// Inbox with its list showing. On a stack, a chat pushed over the list
     /// covers it; beside the list it stays in view.
     var showsChatList: Bool {
-        if drawerIsOpen { return true }
+        drawerIsOpen || chatListIsOnTop
+    }
+
+    /// At compact width Home, All chats and the Inbox each say which computers
+    /// are out of reach, so nothing above them needs to.
+    var pageSaysOutOfReach: Bool { !besideList && chatListIsOnTop }
+
+    private var chatListIsOnTop: Bool {
         guard tab == .chats || tab == .inbox else { return false }
-        return besideList || path(of: tab).isEmpty
+        if besideList || path(of: tab).isEmpty || path(of: tab).last == .allChats { return true }
+        if case .putAway = path(of: tab).last { return true }
+        return false
     }
 
     /// A chat or a Bot on top of the tab that's showing: either has a composer.
@@ -610,27 +644,27 @@ final class AidenAppNavigation {
         open(route, on: route.ownTab ?? tab)
         if case .chat(let id) = route {
             if startsVoice {
-                chatStartingVoice = id
+                chatLaunch.handle(.asked(id, .voice))
             } else if startsCamera {
-                chatStartingCamera = id
+                chatLaunch.handle(.asked(id, .camera))
             }
         }
     }
 
-    func finishStartingVoice(_ id: AidenHostObjectID) {
-        if chatStartingVoice == id { chatStartingVoice = nil }
+    /// Writes only with one waiting: what reads it would redraw on every tab change.
+    private func endChatLaunch() {
+        if chatLaunch.state != .idle { chatLaunch.handle(.wentElsewhere) }
     }
 
-    func finishStartingCamera(_ id: AidenHostObjectID) {
-        if chatStartingCamera == id { chatStartingCamera = nil }
+    func chatClosed(_ id: AidenHostObjectID) {
+        chatLaunch.handle(.closed(id))
     }
 
     /// Switches to `tab` at its root screen, used by Home Screen Quick Actions
     /// and widget buttons. Other tabs keep their stacks, so a Catch Up left
     /// on the Inbox is still there to go back to; emptying the Inbox ends it.
     func selectTabRoot(_ tab: AidenAppTab) {
-        chatStartingVoice = nil
-        chatStartingCamera = nil
+        endChatLaunch()
         self.tab = tab
         switch tab {
         case .chats: chatsPath = []
@@ -645,7 +679,10 @@ final class AidenAppNavigation {
     /// root. Chats comes back on the filter last chosen, All or Inbox.
     func selectFromDock(_ tab: AidenAppTab) {
         let tab = tab.barTab
-        if tab == self.tab.barTab {
+        if self.tab == .inbox, tab == .chats, inboxPath.isEmpty, !besideList {
+            // The Inbox is a page over Home there.
+            self.tab = .chats
+        } else if tab == self.tab.barTab {
             selectTabRoot(self.tab)
         } else {
             self.tab = tab == .chats ? chatsFilter : tab
@@ -667,15 +704,20 @@ final class AidenAppNavigation {
         dismissDrawer()
     }
 
-    /// The drawer's Show all chats. Beside the list the list is already on
-    /// screen, so the chat selected there stays; on a stack the list is the
-    /// tab's root.
+    /// The Inbox's list, from Home or the drawer. Beside the list the row
+    /// selected there stays.
+    func showInbox() {
+        endChatLaunch()
+        tab = .inbox
+        if !besideList, !inboxPath.isEmpty { inboxPath = [] }
+    }
+
+    /// Home's All chats and the drawer's Show all chats. Beside the list the
+    /// list is already on screen, so the chat selected there stays.
     func showAllChats() {
-        chatStartingVoice = nil
-        chatStartingCamera = nil
+        endChatLaunch()
         tab = .chats
-        guard !besideList, !chatsPath.isEmpty else { return }
-        setPath([], of: .chats)
+        if !besideList, chatsPath != [.allChats] { chatsPath = [.allChats] }
     }
 
     /// Shows the route on `tab`, which needn't be its own: a chat started from the
@@ -683,8 +725,7 @@ final class AidenAppNavigation {
     /// already open on another tab is gone back to there, so one chat never has
     /// two screens.
     func open(_ route: AidenAppRoute, on tab: AidenAppTab) {
-        chatStartingVoice = nil
-        chatStartingCamera = nil
+        endChatLaunch()
         let holders = AidenAppTab.allCases.filter { path(of: $0).contains { $0.screen == route.screen } }
         let tab = holders.contains(tab) ? tab : holders.first ?? tab
         self.tab = tab
@@ -697,8 +738,7 @@ final class AidenAppNavigation {
     /// Otherwise it opens as `open(_:)` does.
     func pick(_ route: AidenAppRoute, fromListOf tab: AidenAppTab) {
         guard besideList, tab.listsRow(for: route) else { return open(route) }
-        chatStartingVoice = nil
-        chatStartingCamera = nil
+        endChatLaunch()
         for other in AidenAppTab.listTabs where other != tab {
             var updated = path(of: other)
             Self.remove(route, from: &updated)
@@ -717,8 +757,7 @@ final class AidenAppNavigation {
         let holders = AidenAppTab.listTabs.filter { path(of: $0).contains(parent) }
         guard let holder = holders.contains(tab) ? tab : holders.first,
               let index = path(of: holder).firstIndex(of: parent) else { return open(route) }
-        chatStartingVoice = nil
-        chatStartingCamera = nil
+        endChatLaunch()
         tab = holder
         let updated = Array(path(of: holder)[...index]) + [route]
         if updated != self.path(of: holder) { setPath(updated, of: holder) }
@@ -801,8 +840,7 @@ final class AidenAppNavigation {
 
     /// A Catch Up step stays on the Inbox, Bot or not, so Back leads to the Inbox.
     private func openInInbox(_ route: AidenAppRoute) {
-        chatStartingVoice = nil
-        chatStartingCamera = nil
+        endChatLaunch()
         tab = .inbox
         show(route, onTab: .inbox)
     }

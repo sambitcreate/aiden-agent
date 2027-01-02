@@ -1,94 +1,137 @@
 import SwiftUI
 
+/// One item: its words and, once it exists, its state. Back keeps what was
+/// typed; only Discard draft or a confirmed save removes it.
 struct AidenOpenWorkEditorView: View {
     @Bindable var model: AidenBotOpenWorkModel
+    let botName: String
+
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var confirmingDiscard = false
+    /// What the page still shows while it leaves, after its draft is gone.
+    @State private var last: (draft: AidenOpenWorkDraft, isNew: Bool)?
+
+    private var draft: AidenOpenWorkDraft { model.draft ?? last?.draft ?? AidenOpenWorkDraft() }
+    private var isNew: Bool { model.draft == nil ? last?.isNew ?? true : model.baseline == nil }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                if !model.canWrite {
-                    Section { Text("Connect to your paired computer with Bot write access to save. Your draft is kept.") }
-                }
-                if model.uncertain { AidenOpenWorkPendingSection(model: model) }
-                if let conflict = model.conflict {
-                    Section("Changed on your computer") {
-                        Text("Your draft is kept. Review the saved version before using its revision.")
-                        Text(conflict.title).font(.headline)
-                        if !conflict.note.isEmpty { Text(conflict.note) }
-                        LabeledContent("Saved state", value: conflict.state.title)
-                        if let reason = conflict.waitingReason { Text(reason) }
-                        Button("Keep draft and use latest version") { model.useLatestRevision() }
-                            .disabled(!model.canEditDraft)
+        AidenLargeTitlePage(isNew ? "Add item" : "Edit item") {
+            trouble
+            AidenSettingsSection("Title") {
+                AidenBotFieldRow("What needs doing?", text: binding(\.title), lines: 1...4)
+                    .accessibilityLabel("Title")
+                    .accessibilityIdentifier("open-work.title")
+            }
+            .disabled(!model.canEditDraft)
+            AidenSettingsSection("Notes") {
+                AidenBotFieldRow("What should be kept with this item?", text: binding(\.note), lines: 3...10)
+                    .accessibilityLabel("Notes")
+                    .accessibilityIdentifier("open-work.note")
+            }
+            .disabled(!model.canEditDraft)
+            if isNew {
+                AidenBotPageNote("Adding creates an Open item. Ask \(botName) in chat when you want it to work on the task.")
+            } else {
+                AidenGroupedCard {
+                    AidenSettingsMenuRow(
+                        title: "State", selection: state, options: AidenOpenWorkState.allCases, label: { "\($0.title)" }
+                    )
+                    if draft.state == .waiting {
+                        AidenBotFieldRow("What is it waiting for?", text: binding(\.waitingReason), lines: 1...4)
+                            .accessibilityLabel("Waiting reason")
+                            .transition(.opacity)
                     }
-                }
-                if model.addNeedsReview {
-                    Section("Open work changed on your computer") {
-                        Text("Your new item is kept as a draft. Refresh and review the latest work before adding it.")
-                        Text(model.countSummary).foregroundStyle(palette.secondary)
-                        Button("Refresh from computer") { Task { await model.load() } }
-                        Button("Keep draft and use latest list") { model.useLatestRevision() }
-                            .disabled(!model.canEditDraft)
-                    }
-                }
-                if model.wasRemoved {
-                    Section { Text("This item was removed on your computer. Your draft is kept for reference and can’t recreate that item.") }
-                }
-                if let stop = model.baseline?.lastStop, !stop.state.isTerminal {
-                    Section { Text(stop.description) }
-                }
-                Section {
-                    TextField("Title", text: binding(\.title, default: ""), axis: .vertical)
-                        .lineLimit(1...4).accessibilityIdentifier("open-work.title")
                 }
                 .disabled(!model.canEditDraft)
-                Section("Notes") {
-                    TextField("What should be kept with this item?", text: binding(\.note, default: ""), axis: .vertical)
-                        .lineLimit(3...10).accessibilityLabel("Notes").accessibilityIdentifier("open-work.note")
-                }
-                .disabled(!model.canEditDraft)
-                if model.baseline != nil {
-                    Section("State") {
-                        Picker("State", selection: binding(\.state, default: .open)) {
-                            ForEach(AidenOpenWorkState.allCases) { Text($0.title).tag($0) }
-                        }
-                        if model.draft?.state == .waiting {
-                            TextField("What is it waiting for?", text: binding(\.waitingReason, default: ""), axis: .vertical)
-                                .lineLimit(1...4).accessibilityLabel("Waiting reason")
-                        }
-                    }
-                    .disabled(!model.canEditDraft)
+            }
+            if let validationMessage { AidenBotPageNote(validationMessage) }
+            if model.hasChanges {
+                AidenDangerTextRow("Discard draft") { confirmingDiscard = true }
+                    .disabled(model.isBusy || model.uncertain)
+                    .transition(.opacity)
+            }
+        }
+        .aidenAnimation(.settle, value: draft.state)
+        .aidenAnimation(.change, value: model.conflict?.revision)
+        .aidenAnimation(.change, value: model.addNeedsReview)
+        .aidenAnimation(.change, value: model.uncertain)
+        .aidenAnimation(.fade, value: model.hasChanges)
+        .scrollDismissesKeyboard(.interactively)
+        .navigationBarBackButtonHidden(model.isBusy)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if model.isBusy {
+                    ProgressView().accessibilityLabel("Saving")
                 } else {
-                    Section { Text("Adding creates an Open item. Ask your Bot in chat when you want it to work on the task.").foregroundStyle(palette.secondary) }
-                }
-                if let validation = validationMessage {
-                    Section { Text(validation).font(.footnote).foregroundStyle(palette.secondary) }
-                }
-                Section {
-                    Button("Discard draft", role: .destructive) { confirmingDiscard = true }
-                        .disabled(model.isBusy || model.uncertain)
-                }
-            }
-            .scrollContentBackground(.hidden).background(palette.canvas)
-            .navigationTitle(model.baseline == nil ? "Add item" : "Edit item").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(model.isBusy) }
-                ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await model.saveDraft() } }
-                        .disabled(!model.canSave).accessibilityIdentifier("open-work.save")
+                        .aidenBotBarButton()
+                        .disabled(!model.canSave)
+                        .accessibilityIdentifier("open-work.save")
                 }
             }
-            .interactiveDismissDisabled(model.isBusy)
-            .onChange(of: model.draft == nil) { _, absent in if absent { dismiss() } }
-            .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("Discard draft", role: .destructive) { model.discardDraft(); dismiss() }
-            }
-            .alert("Open work", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
-                Button("OK", role: .cancel) { model.message = nil }
-            } message: { Text(model.message ?? "") }
+        }
+        .onChange(of: model.draft, initial: true) { _, draft in
+            if let draft { last = (draft, model.baseline == nil) } else { dismiss() }
+        }
+        .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard draft", role: .destructive) { model.discardDraft() }
+        }
+        .alert("Open work", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            Button("OK", role: .cancel) { model.message = nil }
+        } message: {
+            Text(model.message ?? "")
         }
     }
+
+    // MARK: What stands in the way
+
+    @ViewBuilder
+    private var trouble: some View {
+        if !model.canWrite {
+            AidenBotPageNote("Connect to your paired computer with Bot write access to save. Your draft is kept.")
+        }
+        if model.uncertain { AidenOpenWorkPendingSection(model: model) }
+        if let conflict = model.conflict {
+            AidenSettingsSection(
+                "Changed on your computer",
+                footer: "Your draft is kept. Review the saved version before using its revision."
+            ) {
+                AidenSettingsRow(title: "\(conflict.title)", subtitle: conflict.note.isEmpty ? nil : "\(conflict.note)")
+                AidenSettingsRow(
+                    title: "Saved state", subtitle: conflict.waitingReason.map { "\($0)" },
+                    accessory: .value("\(conflict.state.title)")
+                )
+                AidenSettingsRow(title: "Keep draft and use latest version", action: keepDraft)
+                    .disabled(!model.canEditDraft)
+            }
+            .transition(.opacity)
+        }
+        if model.addNeedsReview {
+            AidenSettingsSection(
+                "Open work changed on your computer",
+                footer: "Your new item is kept as a draft. Refresh and review the latest work before adding it. \(model.countSummary)."
+            ) {
+                AidenSettingsRow(title: "Refresh from computer", action: { Task { await model.load() } })
+                AidenSettingsRow(title: "Keep draft and use latest list", action: keepDraft)
+                    .disabled(!model.canEditDraft)
+            }
+            .transition(.opacity)
+        }
+        if model.wasRemoved {
+            AidenBotPageNote(
+                "This item was removed on your computer. Your draft is kept for reference and can’t recreate that item.",
+                tone: .danger
+            )
+        }
+        if let stop = model.baseline?.lastStop, !stop.state.isTerminal { AidenBotPageNote(stop.description) }
+    }
+
+    private func keepDraft() {
+        haptics?.play(.soft)
+        model.useLatestRevision()
+    }
+
     private var validationMessage: String? {
         guard let draft = model.draft else { return nil }
         if draft.state == .waiting, draft.waitingReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -105,7 +148,17 @@ struct AidenOpenWorkEditorView: View {
         }
         return nil
     }
-    private func binding<T>(_ keyPath: WritableKeyPath<AidenOpenWorkDraft, T>, default fallback: T) -> Binding<T> {
-        Binding(get: { model.draft?[keyPath: keyPath] ?? fallback }, set: { model.draft?[keyPath: keyPath] = $0 })
+    private var state: Binding<AidenOpenWorkState> {
+        Binding {
+            draft.state
+        } set: { state in
+            guard draft.state != state else { return }
+            haptics?.play(.selection)
+            model.draft?.state = state
+        }
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<AidenOpenWorkDraft, T>) -> Binding<T> {
+        Binding(get: { draft[keyPath: keyPath] }, set: { model.draft?[keyPath: keyPath] = $0 })
     }
 }

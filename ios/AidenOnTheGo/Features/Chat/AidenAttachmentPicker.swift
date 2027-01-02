@@ -3,7 +3,7 @@ import Photos
 import SwiftUI
 import UIKit
 
-enum AidenAttachmentPickerMode: Equatable {
+enum AidenAttachmentPickerMode: Equatable, Sendable {
     case closed
     case menu
     case camera
@@ -212,7 +212,8 @@ struct AidenAttachmentPickerLayout {
         mode: AidenAttachmentPickerMode,
         attachmentButtonCenter: CGPoint?,
         composerTopY: CGFloat? = nil,
-        widthIsRegular: Bool
+        widthIsRegular: Bool,
+        includesQuickPhotos: Bool = false
     ) -> Self {
         let containerWidth = max(1, containerSize.width)
         let containerHeight = max(1, containerSize.height)
@@ -276,22 +277,23 @@ struct AidenAttachmentPickerLayout {
         let edgePadding: CGFloat = usesWidePresentation ? 28 : 12
         let panelWidth: CGFloat
         let leadingPadding: CGFloat
-        if expanded && centersLandscapeColumn {
+        if centersLandscapeColumn {
             panelWidth = min(expandedMaximumWidth, max(1, readableWidth - 24))
             leadingPadding = readableInset + ((readableWidth - panelWidth) / 2)
         } else if expanded {
             panelWidth = min(expandedMaximumWidth, max(1, containerWidth - (edgePadding * 2)))
             leadingPadding = edgePadding
         } else {
-            panelWidth = min(320, max(1, readableWidth - 52))
-            leadingPadding = readableInset + 40
+            panelWidth = min(expandedMaximumWidth, max(1, containerWidth - 24))
+            leadingPadding = max(12, (containerWidth - panelWidth) / 2)
         }
-        let bottomPadding: CGFloat = expanded ? (usesWidePresentation ? 18 : 8) : 74
+        let bottomPadding: CGFloat = expanded ? (usesWidePresentation ? 18 : 8) : 12
         let availableHeight = max(1, containerHeight - bottomPadding - 12)
         let preferredExpandedHeight = max(460, containerHeight * 0.66)
+        let preferredMenuHeight: CGFloat = includesQuickPhotos ? 396 : 292
         let panelHeight = expanded
             ? min(expandedMaximumHeight, min(preferredExpandedHeight, availableHeight))
-            : min(222, availableHeight)
+            : min(preferredMenuHeight, availableHeight)
         let panelOriginY = containerHeight - bottomPadding - panelHeight
 
         return Self(
@@ -315,7 +317,7 @@ struct AidenAttachmentPickerLayout {
     }
 }
 
-enum AidenPhotoLibraryStatus: Equatable {
+enum AidenPhotoLibraryStatus: Equatable, Sendable {
     case idle
     case loading
     case denied
@@ -334,56 +336,49 @@ final class AidenAttachmentPickerState {
     /// Incremented synchronously on every `openQuickPhotos()` so a fresh
     /// out-of-process `PHPickerViewController` mounts once per open (no double XPC).
     private(set) var quickPhotosGeneration = 0
-    private var commitFence = AidenAttachmentLifecycleFence()
-    private var libraryLoadGeneration = 0
+    @ObservationIgnored private var machine = AidenAttachmentPickerLibraryMachine()
+    @ObservationIgnored private var commitFence = AidenAttachmentLifecycleFence()
 
     var isPresented: Bool { mode != .closed }
 
+    private func publish(_ effects: [AidenAttachmentPickerLibraryMachine.Effect] = []) {
+        if mode != machine.mode { mode = machine.mode }
+        if libraryStatus != machine.libraryStatus { libraryStatus = machine.libraryStatus }
+        if selectedAssetIDs != machine.selectedAssetIDs { selectedAssetIDs = machine.selectedAssetIDs }
+        if quickPhotosGeneration != machine.quickPhotosGeneration {
+            quickPhotosGeneration = machine.quickPhotosGeneration
+        }
+        if effects.contains(.selectionChanged) {
+            selectionFeedbackSequence &+= 1
+        }
+    }
+
     func openMenu() {
-        invalidateLibraryLoad()
-        selectedAssetIDs = []
-        mode = .menu
+        publish(machine.handle(.openMenu))
     }
 
     func openQuickPhotos() {
-        invalidateLibraryLoad()
-        selectedAssetIDs = []
-        quickPhotosGeneration &+= 1
-        mode = .quickPhotos
+        publish(machine.handle(.openQuickPhotos))
     }
 
     func dismiss() {
-        invalidateLibraryLoad()
-        selectedAssetIDs = []
-        mode = .closed
+        publish(machine.handle(.dismiss))
     }
 
     func beginShowingPhotos() {
-        mode = .photos
-        markLibraryForRefresh()
+        publish(machine.handle(.beginShowingPhotos))
     }
 
     func beginShowingCamera() {
-        invalidateLibraryLoad()
-        selectedAssetIDs = []
-        mode = .camera
+        publish(machine.handle(.beginShowingCamera))
     }
 
     func backToMenu() {
-        invalidateLibraryLoad()
-        selectedAssetIDs = []
-        mode = .menu
+        publish(machine.handle(.backToMenu))
     }
 
     func toggle(_ asset: PHAsset, capacity: Int) {
-        let next = AidenAttachmentPickerPolicy.toggledSelection(
-            selectedAssetIDs,
-            id: asset.localIdentifier,
-            capacity: capacity
-        )
-        guard next != selectedAssetIDs else { return }
-        selectedAssetIDs = next
-        selectionFeedbackSequence &+= 1
+        publish(machine.handle(.toggleAsset(id: asset.localIdentifier, capacity: capacity)))
     }
 
     func selectionOrder(for asset: PHAsset) -> Int? {
@@ -396,9 +391,7 @@ final class AidenAttachmentPickerState {
         let selected = selectedAssetIDs.compactMap { byID[$0] }
         guard !selected.isEmpty, selected.count == selectedAssetIDs.count else { return nil }
         let commitID = commitFence.begin()
-        selectedAssetIDs = []
-        invalidateLibraryLoad()
-        mode = .closed
+        publish(machine.handle(.commitStarted))
         return AidenAttachmentPhotoCommit(id: commitID, assets: selected)
     }
 
@@ -407,25 +400,18 @@ final class AidenAttachmentPickerState {
     }
 
     func reset() {
-        invalidateLibraryLoad()
-        mode = .closed
-        selectedAssetIDs = []
+        publish(machine.handle(.reset))
         commitFence.invalidate()
     }
 
     @discardableResult
     func markLibraryForRefresh() -> Int {
-        libraryLoadGeneration &+= 1
-        libraryStatus = .loading
-        return libraryLoadGeneration
+        publish(machine.handle(.markLibraryForRefresh))
+        return machine.libraryGeneration
     }
 
     func isCurrentLibraryLoad(_ generation: Int) -> Bool {
-        mode == .photos && generation == libraryLoadGeneration
-    }
-
-    private func invalidateLibraryLoad() {
-        libraryLoadGeneration &+= 1
+        machine.isCurrentLibraryLoad(generation)
     }
 
     func loadLibrary() async {
@@ -457,18 +443,14 @@ final class AidenAttachmentPickerState {
         generation: Int
     ) {
         guard isCurrentLibraryLoad(generation), !Task.isCancelled else { return }
-        guard authorization == .authorized || authorization == .limited else {
-            assets = []
-            selectedAssetIDs = []
-            libraryStatus = .denied
-            return
-        }
-        selectedAssetIDs = AidenAttachmentPickerPolicy.visibleSelection(
-            selectedAssetIDs,
-            visibleIDs: Set(loaded.map(\.localIdentifier))
-        )
-        assets = loaded
-        libraryStatus = loaded.isEmpty ? .empty : .ready(limited: authorization == .limited)
+        let authorized = authorization == .authorized || authorization == .limited
+        assets = authorized ? loaded : []
+        publish(machine.handle(.libraryLoaded(
+            generation: generation,
+            assetIDs: loaded.map(\.localIdentifier),
+            authorized: authorized,
+            limited: authorization == .limited
+        )))
     }
 }
 
@@ -619,12 +601,9 @@ struct AidenAttachmentPickerOverlay: View {
     @Bindable var picker: AidenAttachmentPickerState
     @StateObject private var cameraController = AidenAttachmentCameraController()
     @State private var windowSize: CGSize?
-    /// Retains the active panel during its exit animation so `.quickPhotos`,
-    /// `.menu`, `.photos`, and `.camera` collapse smoothly before unmounting.
-    @State private var renderedMode: AidenAttachmentPickerMode = .closed
-    /// Two-phase visual presentation state so newly mounted panels animate
-    /// smoothly from their hidden transform (`0.14` / `0.96`) on open and back on close.
-    @State private var isVisuallyPresented = false
+    /// Explicit visual presentation machine (`chat-attachment-picker-overlay`).
+    @State private var overlayMachine = AidenAttachmentOverlayMachine()
+    @State private var closeTaskSlot = AidenTaskSlot<AidenAttachmentOverlayMachine.Token>()
 
     let attachmentCapacity: Int
     let canChoosePhotos: Bool
@@ -638,12 +617,19 @@ struct AidenAttachmentPickerOverlay: View {
     let onCommitPhotos: () -> Void
     var onPickQuickPhoto: ((AidenQuickPhotoSelection) -> Void)? = nil
 
+    private var renderedMode: AidenAttachmentPickerMode { overlayMachine.renderedMode }
+    private var isVisuallyPresented: Bool { overlayMachine.isVisuallyPresented }
+
     private var activeMode: AidenAttachmentPickerMode {
         picker.mode != .closed ? picker.mode : renderedMode
     }
 
     private var isQuickPhotosPresentation: Bool {
         activeMode == .quickPhotos
+    }
+
+    private var showsQuickPhotosInMenu: Bool {
+        onPickQuickPhoto != nil && canChoosePhotos && !isBusy && attachmentCapacity > 0
     }
 
     var body: some View {
@@ -654,7 +640,8 @@ struct AidenAttachmentPickerOverlay: View {
                 mode: activeMode,
                 attachmentButtonCenter: attachmentButtonCenter,
                 composerTopY: composerTopY,
-                widthIsRegular: horizontalSizeClass == .regular
+                widthIsRegular: horizontalSizeClass == .regular,
+                includesQuickPhotos: showsQuickPhotosInMenu
             )
             let hiddenScale = isQuickPhotosPresentation
                 ? (reduceMotion ? 1 : AidenQuickPhotoStripMotion.hiddenScale)
@@ -708,61 +695,55 @@ struct AidenAttachmentPickerOverlay: View {
             AidenWindowSizeReader { windowSize = $0 }
                 .frame(width: 0, height: 0)
         }
-        .sensoryFeedback(.selection, trigger: picker.selectionFeedbackSequence)
+        .aidenHaptic(.selection, trigger: picker.selectionFeedbackSequence)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, dismiss)
-        .onChange(of: picker.mode, initial: true) { oldMode, newMode in
-            if newMode != .closed {
-                let wasQuick = renderedMode == .quickPhotos
-                let nowQuick = newMode == .quickPhotos
-                let familyChanged = renderedMode != .closed && wasQuick != nowQuick
-                if renderedMode == .closed || familyChanged {
-                    var resetTransaction = Transaction()
-                    resetTransaction.disablesAnimations = true
-                    withTransaction(resetTransaction) {
-                        renderedMode = newMode
-                        isVisuallyPresented = false
-                    }
-                    let anim = presentationAnimation(for: newMode, isPresented: true)
-                    DispatchQueue.main.async {
-                        guard picker.mode == newMode else { return }
-                        withAnimation(anim) {
-                            isVisuallyPresented = true
-                        }
-                    }
-                } else {
-                    renderedMode = newMode
-                    if !isVisuallyPresented {
-                        withAnimation(presentationAnimation(for: newMode, isPresented: true)) {
-                            isVisuallyPresented = true
-                        }
-                    }
-                }
-            } else {
-                let closingMode = oldMode != .closed ? oldMode : renderedMode
-                let anim = presentationAnimation(for: closingMode, isPresented: false)
+        .onChange(of: picker.mode, initial: true) { _, newMode in
+            let wasPresented = overlayMachine.isVisuallyPresented
+            let previousMode = overlayMachine.renderedMode
+            var effects: [AidenAttachmentOverlayMachine.Effect] = []
+            if newMode == .closed {
+                let anim = presentationAnimation(for: previousMode, isPresented: false)
                 withAnimation(anim) {
-                    isVisuallyPresented = false
+                    effects = overlayMachine.handle(.modeChanged(newMode, reduceMotion: reduceMotion))
                 }
-                if closingMode != .quickPhotos && reduceMotion {
-                    renderedMode = .closed
+            } else if !wasPresented || ((previousMode == .quickPhotos) != (newMode == .quickPhotos)) {
+                var resetTransaction = Transaction()
+                resetTransaction.disablesAnimations = true
+                withTransaction(resetTransaction) {
+                    effects = overlayMachine.handle(.modeChanged(newMode, reduceMotion: reduceMotion))
                 }
-            }
-        }
-        .task(id: picker.mode) {
-            guard picker.mode == .closed, renderedMode != .closed else { return }
-            let delay: TimeInterval = if renderedMode == .quickPhotos {
-                reduceMotion
-                    ? AidenQuickPhotoStripMotion.reducedMotionCloseDuration
-                    : AidenQuickPhotoStripMotion.closeDuration
             } else {
-                reduceMotion ? 0 : AidenAttachmentPickerPresentationMotion.exitDuration
+                effects = overlayMachine.handle(.modeChanged(newMode, reduceMotion: reduceMotion))
             }
-            if delay > 0 {
-                try? await Task.sleep(for: .seconds(delay + 0.04))
+            for effect in effects {
+                switch effect {
+                case .scheduleMountReveal(let token, let mode):
+                    closeTaskSlot.cancel()
+                    let anim = presentationAnimation(for: mode, isPresented: true)
+                    DispatchQueue.main.async {
+                        withAnimation(anim) {
+                            _ = overlayMachine.handle(.mountFrameArrived(token: token))
+                        }
+                    }
+                case .scheduleCloseFinish(let token, let mode):
+                    let delay: TimeInterval = if mode == .quickPhotos {
+                        reduceMotion
+                            ? AidenQuickPhotoStripMotion.reducedMotionCloseDuration
+                            : AidenQuickPhotoStripMotion.closeDuration
+                    } else {
+                        reduceMotion ? 0 : AidenAttachmentPickerPresentationMotion.exitDuration
+                    }
+                    closeTaskSlot.start(token) {
+                        if delay > 0 {
+                            try? await Task.sleep(for: .seconds(delay + 0.04))
+                        }
+                        guard !Task.isCancelled else { return }
+                        _ = overlayMachine.handle(.closeFinished(token: token))
+                        closeTaskSlot.finish(token)
+                    }
+                }
             }
-            guard !Task.isCancelled, picker.mode == .closed else { return }
-            renderedMode = .closed
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, picker.mode == .photos else { return }
@@ -804,7 +785,7 @@ struct AidenAttachmentPickerOverlay: View {
     private func panel(size: CGSize) -> some View {
         let cornerRadius: CGFloat = isQuickPhotosPresentation
             ? AidenQuickPhotoStripMotion.stripCornerRadius
-            : 46
+            : AidenRadius.composer
 
         return ZStack {
             if activeMode == .menu {
@@ -841,39 +822,99 @@ struct AidenAttachmentPickerOverlay: View {
         .opacity
     }
 
+    private var imageDisabledReason: String? {
+        guard !isBusy else { return nil }
+        if attachmentCapacity <= 0 {
+            return String(localized: "Attachment limit reached.")
+        }
+        if !canChoosePhotos && !isBotChat {
+            return String(localized: "This model cannot read images, so Photos and Camera are off.")
+        }
+        return nil
+    }
+
     private var menuPanel: some View {
-        VStack(spacing: 0) {
-            attachmentMenuRow(
-                title: "Files",
-                systemImage: "paperclip",
-                enabled: !isBusy
-            ) {
-                dismiss()
-                onChooseFiles()
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                HStack(spacing: AidenSpacing.s) {
+                    Text("Add")
+                        .aidenType(.rowTitle)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button(action: dismiss) {
+                        Image(systemName: "xmark")
+                            .aidenType(.control)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.secondary)
+                            .frame(width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                }
 
-            attachmentMenuRow(
-                title: "Camera",
-                systemImage: "camera",
-                enabled: imageMenuIsEnabled
-            ) {
-                openImageChoice { picker.beginShowingCamera() }
-            }
+                if showsQuickPhotosInMenu {
+                    // Permission-free system picker strip: never touches PHAsset or raises a permission prompt.
+                    AidenQuickPhotoStripView { selection in
+                        onPickQuickPhoto?(selection)
+                    }
+                    .frame(height: 108)
+                    .clipShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+                    .accessibilityLabel("Recent photos")
+                }
 
-            attachmentMenuRow(
-                title: "Photos",
-                systemImage: "photo.on.rectangle.angled",
-                enabled: imageMenuIsEnabled
-            ) {
-                openImageChoice { picker.beginShowingPhotos() }
-                if canChoosePhotos {
-                    Task { await picker.loadLibrary() }
+                VStack(spacing: 0) {
+                    attachmentMenuRow(
+                        title: "Photos",
+                        systemImage: "photo.on.rectangle.angled",
+                        enabled: imageMenuIsEnabled
+                    ) {
+                        openImageChoice { picker.beginShowingPhotos() }
+                        if canChoosePhotos {
+                            Task { await picker.loadLibrary() }
+                        }
+                    }
+
+                    Divider().padding(.leading, 48)
+
+                    attachmentMenuRow(
+                        title: "Camera",
+                        systemImage: "camera",
+                        enabled: imageMenuIsEnabled
+                    ) {
+                        openImageChoice { picker.beginShowingCamera() }
+                    }
+
+                    Divider().padding(.leading, 48)
+
+                    attachmentMenuRow(
+                        title: "Files",
+                        systemImage: "paperclip",
+                        enabled: !isBusy
+                    ) {
+                        dismiss()
+                        onChooseFiles()
+                    }
+                }
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+
+                if let reason = imageDisabledReason {
+                    Text(reason)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, AidenSpacing.xs)
                 }
             }
+            .padding(.horizontal, AidenSpacing.l)
+            .padding(.top, AidenSpacing.m)
+            .padding(.bottom, AidenSpacing.l)
         }
-        .padding(.vertical, 12)
+        .scrollBounceBehavior(.basedOnSize)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Attachment choices")
+        .accessibilityLabel("Add attachment")
     }
 
     private func attachmentMenuRow(
@@ -883,25 +924,25 @@ struct AidenAttachmentPickerOverlay: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 14) {
+            HStack(spacing: AidenSpacing.m) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 19, weight: .medium))
+                    .aidenType(.rowTitle)
                     .foregroundStyle(enabled ? palette.foreground : palette.secondary)
-                    .frame(width: 42, height: 42)
-                    .background(palette.foreground.opacity(0.08), in: Circle())
+                    .frame(width: 24, alignment: .center)
+                    .accessibilityHidden(true)
 
                 Text(title)
-                    .font(.title3.weight(.regular))
+                    .aidenType(.rowTitle)
                     .foregroundStyle(enabled ? palette.foreground : palette.secondary)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
+            .padding(.horizontal, AidenSpacing.l)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenTextRowButtonStyle())
         .disabled(!enabled)
-        .accessibilityHint(enabled ? "" : "Reconnect to your computer to use this attachment option")
+        .accessibilityHint(enabled ? "" : (imageDisabledReason ?? "Reconnect to your computer to use this attachment option"))
     }
 
     private var photoPanel: some View {
@@ -922,7 +963,6 @@ struct AidenAttachmentPickerOverlay: View {
                         .foregroundStyle(.white)
                         .frame(width: 46, height: 46)
                         .background(controlBackground, in: Circle())
-                        .overlay { Circle().stroke(.white.opacity(0.16), lineWidth: 1) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back to attachment choices")
@@ -941,7 +981,7 @@ struct AidenAttachmentPickerOverlay: View {
                             picker.selectedAssetIDs.isEmpty ? controlBackground : palette.fillAccent,
                             in: Capsule()
                         )
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: confirmLabel)
+                        .aidenAnimation(.choose, value: confirmLabel)
                 }
                 .buttonStyle(.plain)
                 .disabled(picker.selectedAssetIDs.isEmpty || isBusy || picker.libraryStatus == .loading)
@@ -1028,8 +1068,7 @@ struct AidenAttachmentPickerOverlay: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(palette.secondary)
                 Button("Open Settings") { openSettings() }
-                    .buttonStyle(.borderedProminent)
-                    .aidenSolidFillTint()
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
             }
         }
     }
@@ -1050,7 +1089,6 @@ struct AidenAttachmentPickerOverlay: View {
                             .foregroundStyle(palette.onFillAccent)
                             .frame(width: 24, height: 24)
                             .background(palette.fillAccent, in: Circle())
-                            .overlay { Circle().stroke(.white, lineWidth: 2) }
                             .padding(5)
                             .transition(.scale(scale: 0.45).combined(with: .opacity))
                     }
@@ -1099,7 +1137,7 @@ struct AidenAttachmentPickerOverlay: View {
     }
 
     private func animate(_ changes: () -> Void) {
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.12), changes)
+        withAidenMotion(.change, reduceMotion: reduceMotion, changes)
     }
 
     private func openSettings() {
@@ -1236,9 +1274,9 @@ private struct AidenPhotoAssetThumbnail: View {
 
     let asset: PHAsset
     let targetDimension: CGFloat
+    @State private var machine = AidenPhotoThumbnailMachine()
     @State private var image: UIImage?
     @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
-    @State private var requestToken: UUID?
 
     var body: some View {
         ZStack {
@@ -1249,45 +1287,48 @@ private struct AidenPhotoAssetThumbnail: View {
                     .scaledToFill()
             }
         }
-        .onAppear(perform: requestImage)
-        .onDisappear(perform: cancelRequest)
-        .onChange(of: asset.localIdentifier) {
-            cancelRequest()
-            image = nil
-            requestImage()
+        .onAppear { dispatch(.appear(assetID: asset.localIdentifier)) }
+        .onDisappear { dispatch(.disappear) }
+        .onChange(of: asset.localIdentifier) { _, newID in
+            dispatch(.assetChanged(assetID: newID))
         }
     }
 
-    private func requestImage() {
-        guard requestID == PHInvalidImageRequestID else { return }
-        let token = UUID()
-        requestToken = token
-        let options = PHImageRequestOptions()
-        options.deliveryMode = .highQualityFormat
-        options.resizeMode = .exact
-        options.isNetworkAccessAllowed = true
-        let pixelDimension = max(1, ceil(targetDimension * displayScale))
-        requestID = Self.imageManager.requestImage(
-            for: asset,
-            targetSize: CGSize(width: pixelDimension, height: pixelDimension),
-            contentMode: .aspectFill,
-            options: options
-        ) { result, info in
-            let wasCancelled = (info?[PHImageCancelledKey] as? Bool) == true
-            let error = info?[PHImageErrorKey] as? Error
-            guard !wasCancelled, error == nil, let result else { return }
-            Task { @MainActor in
-                guard requestToken == token else { return }
-                image = result
+    private func dispatch(_ event: AidenPhotoThumbnailMachine.Event) {
+        for effect in machine.handle(event) {
+            switch effect {
+            case .cancelRequest:
+                if requestID != PHInvalidImageRequestID {
+                    Self.imageManager.cancelImageRequest(requestID)
+                    requestID = PHInvalidImageRequestID
+                }
+            case .clearImage:
+                image = nil
+            case .startRequest(_, let token):
+                let options = PHImageRequestOptions()
+                options.deliveryMode = .highQualityFormat
+                options.resizeMode = .exact
+                options.isNetworkAccessAllowed = true
+                let pixelDimension = max(1, ceil(targetDimension * displayScale))
+                requestID = Self.imageManager.requestImage(
+                    for: asset,
+                    targetSize: CGSize(width: pixelDimension, height: pixelDimension),
+                    contentMode: .aspectFill,
+                    options: options
+                ) { result, info in
+                    let wasCancelled = (info?[PHImageCancelledKey] as? Bool) == true
+                    let error = info?[PHImageErrorKey] as? Error
+                    guard !wasCancelled else { return }
+                    Task { @MainActor in
+                        let succeeded = error == nil && result != nil
+                        _ = machine.handle(.completed(token: token, succeeded: succeeded))
+                        if case .loaded = machine.state, let result {
+                            image = result
+                        }
+                    }
+                }
             }
         }
-    }
-
-    private func cancelRequest() {
-        guard requestID != PHInvalidImageRequestID else { return }
-        Self.imageManager.cancelImageRequest(requestID)
-        requestID = PHInvalidImageRequestID
-        requestToken = nil
     }
 }
 

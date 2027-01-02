@@ -183,9 +183,9 @@ final class AidenHomeActionsTests: XCTestCase {
         XCTAssertEqual(navigation.chatStartingCamera, chatID)
         XCTAssertNil(navigation.chatStartingVoice)
 
-        navigation.finishStartingCamera(otherChatID)
+        navigation.chatClosed(otherChatID)
         XCTAssertEqual(navigation.chatStartingCamera, chatID)
-        navigation.finishStartingCamera(chatID)
+        navigation.chatClosed(chatID)
         XCTAssertNil(navigation.chatStartingCamera)
 
         // Relaunch restoration never carries a camera or voice auto-start.
@@ -285,3 +285,98 @@ final class AidenHomeActionsTests: XCTestCase {
     }
 }
 #endif
+
+@MainActor
+final class AidenForegroundClaimTests: XCTestCase {
+    private typealias Machine = AidenForegroundClaim
+
+    private let first = Machine.Action(instanceID: "laptop", workspaceID: nil, launchAction: .voice, createdAt: .distantPast)
+    private let second = Machine.Action(instanceID: "studio", workspaceID: nil, launchAction: .none, createdAt: .distantPast)
+
+    override func setUp() async throws {
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("nothing", Machine()),
+            ("tab", machine(after: .tabAsked(.bots))),
+            ("chats", machine(after: .chatAsked(first))),
+            ("creating", machine(after: .chatAsked(first), .creationReady(first.id))),
+            ("creating with a chat waiting", machine(after: .chatAsked(first), .creationReady(first.id), .chatAsked(second))),
+            ("creating without capture", machine(after: .chatAsked(first), .creationReady(first.id), .tabAsked(.bots))),
+        ]
+    }
+
+    func testAChatNobodyIsWaitingForChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for event in [Machine.Event.creationEnded(UUID()), .dropped([UUID()])] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        var idle = Machine()
+        XCTAssertEqual(idle.handle(.creationReady(first.id)), [])
+        XCTAssertEqual(idle, Machine())
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testASecondChatIsNotCreatedWhileOneIs() {
+        let start = machine(after: .chatAsked(first), .creationReady(first.id), .chatAsked(second))
+        var machine = start
+        XCTAssertEqual(machine.handle(.creationReady(second.id)), [])
+        XCTAssertEqual(machine, start)
+        XCTAssertEqual(
+            AidenMachineTrace.take(from: Machine.self),
+            [.init(machine: "AidenForegroundClaim", state: "creating", event: "creationReady")]
+        )
+        _ = machine.handle(.creationEnded(first.id))
+        XCTAssertEqual(machine.handle(.creationReady(second.id)), [.create(second)])
+        XCTAssertEqual(machine.actions, [])
+    }
+
+    func testTheLastThingAskedForWinsAndOnlyATabOrADiscardTakesTheCapture() {
+        for (name, start) in states() {
+            let isCreating = start.creation != .none
+            let keptCapture = start.creation == .creating(first, keepsCapture: true)
+
+            var chat = start
+            XCTAssertEqual(chat.handle(.chatAsked(second)), [], name)
+            XCTAssertEqual(chat.waiting, .chats(start.actions + [second]), name)
+            XCTAssertEqual(chat.creation, start.creation, name)
+
+            for (event, waiting) in [(Machine.Event.tabAsked(.workspaces), Machine.Waiting.tab(.workspaces)), (.discarded, .nothing)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine.waiting, waiting, name)
+                XCTAssertEqual(machine.creation, isCreating ? .creating(first, keepsCapture: false) : .none, name)
+            }
+
+            var taken = start
+            _ = taken.handle(.tabTaken)
+            XCTAssertNil(taken.tab, name)
+            XCTAssertEqual(taken.actions, start.actions, name)
+            XCTAssertEqual(taken.creation == .creating(first, keepsCapture: true), keptCapture, name)
+
+            var ended = start
+            _ = ended.handle(.creationEnded(first.id))
+            XCTAssertEqual(ended.creation, .none, name)
+            XCTAssertEqual(ended.waiting, start.waiting, name)
+        }
+    }
+
+    func testDroppingTheLastChatLeavesNothingWaiting() {
+        var machine = machine(after: .chatAsked(first), .chatAsked(second))
+        _ = machine.handle(.dropped([first.id]))
+        XCTAssertEqual(machine.waiting, .chats([second]))
+        _ = machine.handle(.dropped([second.id]))
+        XCTAssertEqual(machine.waiting, .nothing)
+    }
+}

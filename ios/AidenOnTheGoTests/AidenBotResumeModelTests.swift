@@ -28,6 +28,8 @@ private actor ResumeUnitHost: AidenBotResumeTransport {
         heldStatus = nil
     }
 
+    func failStatus() { heldStatus?.resume(throwing: URLError(.timedOut)); heldStatus = nil }
+
     private func buildStatus() throws -> AidenBotResumeStatus {
         var raw: [String: Any] = ["requiresUnknownCostAcknowledgement": requiresUnknownCost]
         if requiresUnknownCost {
@@ -190,6 +192,61 @@ final class AidenBotResumeModelTests: XCTestCase {
         XCTAssertEqual(sent.map { $0.0 }, [persisted.key, persisted.key])
         XCTAssertEqual(sent.map { $0.3 }, [persisted.expectedCostReceiptId, persisted.expectedCostReceiptId])
     }
+    private func heldRequest(_ model: AidenBotResumeModel, _ host: ResumeUnitHost) async -> Task<AidenBotSessionStateView?, Never> {
+        await host.holdNextStatus()
+        let task = Task { await model.request() }
+        while await host.heldStatus == nil { await Task.yield() }
+        return task
+    }
+
+    func testLeavingDuringTheCheckStaysBusyUntilItReturnsAndThenDropsIt() async throws {
+        let host = ResumeUnitHost(); await host.setRequiresUnknownCost(true)
+        let model = AidenBotResumeModel(botID: botID, transport: host)
+        let asked = await heldRequest(model, host); XCTAssertTrue(model.busy)
+        model.setForegroundVisit(active: false); XCTAssertTrue(model.busy); XCTAssertTrue(model.preventsLegacyResume)
+        model.setForegroundVisit(active: true); XCTAssertTrue(model.busy)
+        let second = await model.request(); XCTAssertNil(second)
+        let reads = await host.statusReads; XCTAssertEqual(reads, 1, "One check at a time")
+        try await host.releaseStatus(); _ = await asked.value
+        XCTAssertFalse(model.busy); XCTAssertFalse(model.needsConsent, "That check was for the visit the person left"); XCTAssertNil(model.message)
+
+        let failing = await heldRequest(model, host)
+        model.setForegroundVisit(active: false); model.setForegroundVisit(active: true)
+        await host.failStatus(); _ = await failing.value
+        XCTAssertFalse(model.busy); XCTAssertNil(model.message)
+        _ = await model.request(); XCTAssertTrue(model.needsConsent)
+        let resumes = await host.resumes; XCTAssertEqual(resumes.count, 0)
+    }
+
+    func testACheckThatFailsSaysSoAndAsksForNothing() async throws {
+        let host = ResumeUnitHost(); let model = AidenBotResumeModel(botID: botID, transport: host)
+        let asked = await heldRequest(model, host); await host.failStatus(); _ = await asked.value
+        XCTAssertNotNil(model.message); XCTAssertFalse(model.busy); XCTAssertFalse(model.needsConsent); XCTAssertNil(model.pending)
+    }
+
+    func testAConsentIsOnlyGoodForTheVersionItWasAskedAbout() async throws {
+        let host = ResumeUnitHost(); await host.setRequiresUnknownCost(true); var version = "one"
+        let model = AidenBotResumeModel(botID: botID, transport: host, version: { version })
+        let asked = await heldRequest(model, host); version = "two"; try await host.releaseStatus(); _ = await asked.value
+        XCTAssertFalse(model.needsConsent); XCTAssertFalse(model.busy); XCTAssertNil(model.message)
+        _ = await model.request(); XCTAssertTrue(model.needsConsent); version = "three"
+        let confirmed = await model.confirm(); XCTAssertNil(confirmed); XCTAssertFalse(model.needsConsent); XCTAssertNil(model.message)
+        _ = await model.request(); model.cancelConsent(); XCTAssertFalse(model.needsConsent)
+        let cancelled = await model.confirm(); XCTAssertNil(cancelled)
+        let resumes = await host.resumes; XCTAssertEqual(resumes.count, 0); XCTAssertNil(model.pending)
+    }
+
+    func testConsentSendsWhatWasReadAndNoCostSendsWithoutAsking() async throws {
+        let host = ResumeUnitHost(); await host.setRequiresUnknownCost(true, submissionId: "77")
+        let model = AidenBotResumeModel(botID: botID, transport: host)
+        _ = await model.request(); await host.setRequiresUnknownCost(false)
+        await host.queue(.success(try AidenBotSessionStateView(state: .running))); let confirmed = await model.confirm(); XCTAssertNotNil(confirmed)
+        XCTAssertFalse(model.needsConsent)
+        await host.queue(.success(try AidenBotSessionStateView(state: .running))); let plain = await model.request(); XCTAssertNotNil(plain)
+        let sent = await host.resumes
+        XCTAssertEqual(sent.map { $0.1 }, [true, false]); XCTAssertEqual(sent.map { $0.2 }, ["77", nil]); XCTAssertEqual(sent.map { $0.3 != nil }, [true, false])
+        XCTAssertNotEqual(sent[0].0, sent[1].0)
+    }
 
     func testPreviouslyUnknownStickinessAndExpiredAgeCap() async throws {
         let host = ResumeUnitHost()
@@ -249,5 +306,89 @@ final class AidenBotResumeModelTests: XCTestCase {
         XCTAssertTrue(freshModel.preventsLegacyResume)
         try await host.releaseStatus()
         _ = await task.value
+    }
+}
+
+final class AidenBotResumeGateMachineTests: XCTestCase {
+    private typealias Machine = AidenBotResumeGateMachine
+    private let terms = Machine.Terms(submissionID: "s1", costReceiptID: "r1")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private var states: [(name: String, traced: String, machine: Machine)] {
+        [
+            ("idle", "idle", machine()),
+            ("checking", "checking", machine(after: .asked(version: "v1"))),
+            ("checking after leaving", "checking", machine(after: .asked(version: "v1"), .left)),
+            ("awaiting consent", "awaitingConsent", machine(after: .asked(version: "v1"), .checked(1, terms, version: "v1"))),
+        ]
+    }
+
+    func testAnAnswerToAnotherCheckChangesNothingInAnyState() {
+        for (name, _, start) in states {
+            for event in [Machine.Event.checked(99, terms, version: "v1"), .checked(99, nil, version: "v1"), .checkFailed(99), .checkAbandoned(99)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name); XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAnEventAStateDoesNotAllowChangesNothingAndIsTraced() {
+        let allowed = ["asked": ["idle", "awaiting consent"], "confirmed": ["awaiting consent"]]
+        for (event, value) in [("asked", Machine.Event.asked(version: "v1")), ("confirmed", .confirmed(version: "v1"))] {
+            for (name, traced, start) in states {
+                var machine = start
+                let effects = machine.handle(value)
+                if allowed[event]?.contains(name) == true {
+                    XCTAssertEqual(effects.count, 1, name); XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
+                } else {
+                    XCTAssertEqual(effects, [], name); XCTAssertEqual(machine, start, name)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [.init(machine: "AidenBotResumeGateMachine", state: traced, event: event)], "\(event) in \(name)")
+                }
+            }
+        }
+    }
+
+    func testACheckEndsInConsentAResumeOrNothing() {
+        let checking = machine(after: .asked(version: "v1"))
+        var consent = checking; XCTAssertEqual(consent.handle(.checked(1, terms, version: "v1")), []); XCTAssertEqual(consent.state, .awaitingConsent(terms, version: "v1"))
+        var plain = checking; XCTAssertEqual(plain.handle(.checked(1, nil, version: "v1")), [.resume(nil)]); XCTAssertEqual(plain.state, .idle)
+        var moved = checking; XCTAssertEqual(moved.handle(.checked(1, nil, version: "v2")), []); XCTAssertEqual(moved.state, .idle)
+        var failed = checking; XCTAssertEqual(failed.handle(.checkFailed(1)), [.explainFailedCheck]); XCTAssertEqual(failed.state, .idle)
+        var abandoned = checking; XCTAssertEqual(abandoned.handle(.checkAbandoned(1)), []); XCTAssertEqual(abandoned.state, .idle)
+    }
+
+    func testLeavingKeepsTheCheckOutAndDropsItsAnswer() {
+        for event in [Machine.Event.checked(1, terms, version: "v1"), .checked(1, nil, version: "v1"), .checkFailed(1)] {
+            var machine = machine(after: .asked(version: "v1"), .left); XCTAssertTrue(machine.isChecking)
+            XCTAssertEqual(machine.handle(event), []); XCTAssertEqual(machine.state, .idle)
+        }
+    }
+
+    func testConsentEndsOnAnyChoiceAndOnlyResumesTheVersionItWasFor() {
+        let awaiting = machine(after: .asked(version: "v1"), .checked(1, terms, version: "v1"))
+        for (event, effects) in [(Machine.Event.confirmed(version: "v1"), [Machine.Effect.resume(terms)]), (.confirmed(version: "v2"), []), (.cancelled, []), (.left, [])] {
+            var machine = awaiting
+            XCTAssertEqual(machine.handle(event), effects); XCTAssertEqual(machine.state, .idle)
+        }
+        var again = awaiting; XCTAssertEqual(again.handle(.asked(version: "v2")), [.check(2)]); XCTAssertFalse(again.needsConsent)
+    }
+
+    func testCancellingOrLeavingWithNothingAskedIsQuiet() {
+        for (name, _, start) in states where name != "awaiting consent" {
+            var machine = start; XCTAssertEqual(machine.handle(.cancelled), []); XCTAssertEqual(machine, start, name)
+            if name != "checking" { XCTAssertEqual(machine.handle(.left), []); XCTAssertEqual(machine, start, name) }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
     }
 }

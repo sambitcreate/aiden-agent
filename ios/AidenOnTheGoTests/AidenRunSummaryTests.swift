@@ -44,7 +44,8 @@ final class AidenRunSummaryTests: XCTestCase {
         ]
         let fold = try XCTUnwrap(AidenRunFold.make(rows: rows, workedSeconds: 134, scope: "m1"))
 
-        XCTAssertEqual(fold.headline, "Worked 2m 14s · Explored 3 files, edited 2 files, ran 2 commands")
+        XCTAssertEqual(fold.headline, "Worked for 2m 14s, 7 steps")
+        XCTAssertEqual(fold.detailSummary, "Explored 3 files, edited 2 files, ran 2 commands")
         XCTAssertEqual(fold.folded.map(\.id), ["t0", "g1", "g2", "g3"])
         XCTAssertEqual(fold.rest.map(\.text), ["Done: the tests pass."], "The answer stays in view")
         XCTAssertEqual(fold.failureCount, 0)
@@ -92,7 +93,7 @@ final class AidenRunSummaryTests: XCTestCase {
         let rows = [toolRow("g", [step("a", tool: "run_command"), step("b", tool: "run_command", status: .failed)])]
         let fold = try XCTUnwrap(AidenRunFold.make(rows: rows, workedSeconds: 42, scope: "m"))
         XCTAssertEqual(fold.failureCount, 1)
-        XCTAssertEqual(fold.accessibilityLabel(isExpanded: false), "Worked 42s · Ran 2 commands, 1 failed, collapsed")
+        XCTAssertEqual(fold.accessibilityLabel(isExpanded: false), "Worked for 42s, 2 steps, Ran 2 commands, 1 failed, collapsed")
         XCTAssertTrue(fold.accessibilityLabel(isExpanded: true).hasSuffix("expanded"))
     }
 

@@ -11,24 +11,48 @@ final class AidenBotUXUITests: XCTestCase {
     func testCaptureBotUXScreensDark() { walk(.dark) }
 
     /// Several machines under All: the active machine's templates show once,
-    /// after every machine's Bots, under a heading that names that machine.
+    /// after every machine's Bots, on a row that names that machine.
     func testTemplatesShowOnceUnderAllOnTheBotsHome() {
         let app = AidenStateMatrix.launch(scenario: .four, appearance: .light, extraArguments: ["-AidenDemoBotUX"])
         AidenStateMatrix.openArea("Bots", in: app)
         XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15), "No machine strip on the Bots tab")
-        let template = app.descendants(matching: .any).matching(identifier: "bot-template-chief-of-staff")
-        for _ in 0..<6 where !(template.firstMatch.exists && template.firstMatch.isHittable) {
-            app.swipeUp()
-        }
-        XCTAssertTrue(template.firstMatch.waitForExistence(timeout: 10), "No templates under All")
-        XCTAssertEqual(template.count, 1, "The templates show once, not under each machine")
-        let heading = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Start from a template on "))
-        XCTAssertEqual(heading.count, 1, "The heading names the machine the templates come from")
+        let templates = app.buttons.matching(identifier: "bots-templates")
+        for _ in 0..<6 where !(templates.firstMatch.exists && templates.firstMatch.isHittable) { app.swipeUp() }
+        XCTAssertTrue(templates.firstMatch.waitForExistence(timeout: 10), "No templates under All")
+        XCTAssertEqual(templates.count, 1, "The templates show once, not under each machine")
+        XCTAssertTrue(
+            templates.firstMatch.label.hasPrefix("Start from a template on "), "It names the machine the templates come from"
+        )
         AidenStateMatrix.capture("bots-all-templates", in: self)
         if let folder = ProcessInfo.processInfo.environment["AIDEN_SCREENSHOT_DIR"], !folder.isEmpty {
             let url = URL(fileURLWithPath: folder).appendingPathComponent("bots-all-templates.png")
             try? XCUIScreen.main.screenshot().pngRepresentation.write(to: url)
         }
+        app.terminate()
+    }
+
+    /// The demo Mac can't make a Bot from a template. With several computers
+    /// listed that has to be said too, not only on a list of one.
+    func testATemplateThatFailsSaysSoWithSeveralComputersListed() {
+        let app = AidenStateMatrix.launch(scenario: .four, appearance: .light, extraArguments: ["-AidenDemoBotUX"])
+        AidenStateMatrix.openArea("Bots", in: app)
+        XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15), "No machine strip on the Bots tab")
+        let templates = app.buttons["bots-templates"].firstMatch
+        for _ in 0..<8 where !(templates.exists && templates.isHittable) { app.swipeUp() }
+        XCTAssertTrue(templates.isHittable, "No templates under All")
+        templates.tap()
+        let template = app.buttons["bot-template-meal-planner"].firstMatch
+        XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5), "Templates did not open")
+        for _ in 0..<4 where !(template.exists && template.isHittable) { app.swipeUp() }
+        XCTAssertTrue(template.isHittable, "No template to use")
+        template.tap()
+        let use = app.buttons["Use Template"].firstMatch
+        XCTAssertTrue(use.waitForExistence(timeout: 5), "The template doesn't say how to use it")
+        AidenStateMatrix.keepScreenshot("template-light", in: self)
+        use.tap()
+        let said = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Meal Planner couldn’t be created")).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 15), "Nothing says the Bot wasn’t made")
         app.terminate()
     }
 
@@ -68,19 +92,15 @@ final class AidenBotUXUITests: XCTestCase {
         goBack(in: app)
 
         // Templates, and one-field New Bot.
+        let templates = app.buttons["bots-templates"].firstMatch
+        XCTAssertTrue(templates.waitForExistence(timeout: 10), "No templates after the Bots")
+        templates.tap()
+        XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5), "Templates did not open")
+        shoot("templates")
+        app.navigationBars.buttons["Close"].firstMatch.tap()
         let newBot = app.navigationBars.buttons["New Bot"].firstMatch
         XCTAssertTrue(newBot.waitForExistence(timeout: 10), "No New Bot")
         newBot.tap()
-        let templates = app.buttons["Templates"].firstMatch
-        if templates.waitForExistence(timeout: 5) {
-            templates.tap()
-            XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5), "Templates did not open")
-            shoot("templates")
-            app.navigationBars.buttons["Close"].firstMatch.tap()
-            newBot.tap()
-        }
-        let create = app.buttons["New Bot"].firstMatch
-        if create.waitForExistence(timeout: 5) { create.tap() }
         // Meet your Bot: the look first, then its name on the next card.
         XCTAssertTrue(app.staticTexts["Meet your Bot"].firstMatch.waitForExistence(timeout: 10), "New Bot does not open on Meet your Bot")
         shoot("meet-your-bot")
@@ -89,26 +109,36 @@ final class AidenBotUXUITests: XCTestCase {
         shoot("new-bot-one-field")
         app.buttons["Close"].firstMatch.tap()
 
-        // Advanced: one messaging switch, Disable a Tool, no per-Bot chat activity page.
+        // Edit: what it can use, one tool turned off, one messaging switch,
+        // and no per-Bot chat activity page.
         bot.press(forDuration: 1.0)
-        let advanced = app.buttons["Advanced"].firstMatch
-        if advanced.waitForExistence(timeout: 5) {
-            advanced.tap()
-            XCTAssertTrue(app.staticTexts["What it can use"].firstMatch.waitForExistence(timeout: 15), "Advanced did not open")
-            shoot("bot-advanced")
-            app.swipeUp()
-            shoot("bot-advanced-messaging")
-            let disable = app.buttons["Disable a Tool"].firstMatch
-            if disable.waitForExistence(timeout: 3) {
-                // Shoot only once the menu's tools are on screen.
-                // The row spans the width but only its label opens the menu.
-                app.staticTexts["Disable a Tool"].firstMatch.tap()
-                XCTAssertTrue(app.descendants(matching: .any)["Mail"].firstMatch.waitForExistence(timeout: 5),
-                              "Disable a Tool did not open its menu")
-                shoot("bot-advanced-disable-tool")
-                AidenStateMatrix.tapOutsidePopover(in: app)
-            }
-        }
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit in the Bot's menu")
+        edit.tap()
+        let canUse = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "What it can use")).firstMatch
+        XCTAssertTrue(canUse.waitForExistence(timeout: 15), "Edit did not open")
+        shoot("bot-edit")
+        XCTAssertFalse(
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Status line")).firstMatch.exists,
+            "The phone's own setting replaced the Bot's status line"
+        )
+        canUse.tap()
+        let turnOff = app.buttons["Turn off a tool"].firstMatch
+        XCTAssertTrue(turnOff.waitForExistence(timeout: 15), "No Turn off a tool")
+        XCTAssertTrue(app.switches["Can message other Bots"].firstMatch.exists, "No messaging switch")
+        shoot("bot-can-use")
+        turnOff.tap()
+        let mail = app.buttons["Mail"].firstMatch
+        XCTAssertTrue(mail.waitForExistence(timeout: 5), "No tools to turn off")
+        shoot("bot-turn-off-a-tool")
+        mail.tap()
+        // Everything else stays on, now picked one by one.
+        let mailSwitch = app.switches["Mail"].firstMatch
+        XCTAssertTrue(mailSwitch.waitForExistence(timeout: 5), "It did not come back to what was picked")
+        XCTAssertEqual(mailSwitch.value as? String, "0", "Mail is still on")
+        XCTAssertEqual(app.switches["Calendar"].firstMatch.value as? String, "1", "Another tool went off with it")
+        XCTAssertTrue(app.buttons["Save"].firstMatch.isEnabled, "Nothing to save")
+        shoot("bot-can-use-picked")
         app.terminate()
 
         // Settings: Approvals and Show tool activity.
@@ -125,13 +155,18 @@ final class AidenBotUXUITests: XCTestCase {
         if !approvals.isHittable { app.swipeUp() }
         approvals.tap()
         XCTAssertTrue(app.staticTexts["When Aiden asks"].firstMatch.waitForExistence(timeout: 10), "Approvals did not open")
-        XCTAssertTrue(app.staticTexts["Send email"].firstMatch.waitForExistence(timeout: 10), "No rules")
+        XCTAssertTrue(app.buttons["Send email"].firstMatch.waitForExistence(timeout: 10), "No rules")
         shoot("approvals-mode")
         app.swipeUp()
         shoot("approvals-rules")
-        app.navigationBars.buttons["Add Rule"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Calendar"].firstMatch.waitForExistence(timeout: 10), "No picker")
-        app.staticTexts["Calendar"].firstMatch.tap()
+        let add = app.buttons["Add a rule"].firstMatch
+        for _ in 0..<4 where !(add.exists && add.isHittable) { app.swipeUp() }
+        add.tap()
+        let calendar = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Calendar")).firstMatch
+        XCTAssertTrue(calendar.waitForExistence(timeout: 10), "No picker")
+        calendar.tap()
+        XCTAssertTrue(calendar.isSelected, "The picked app isn't marked as picked")
+        XCTAssertTrue(app.buttons["Block"].firstMatch.waitForExistence(timeout: 5), "Picking an app doesn't ask what happens")
         shoot("approvals-add-rule")
         app.terminate()
 

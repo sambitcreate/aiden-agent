@@ -19,6 +19,103 @@ func aidenBotResumeFailureIsAmbiguous(_ error: Error) -> Bool {
     AidenRemoteFailureClassification.isAmbiguous(error, policy: .beforeEffectRefusal())
 }
 
+/// The check before a first Resume, and the consent an unconfirmed cost needs.
+/// Both are for one visit and one version of the session. A request that has
+/// gone out is the durable mutation's.
+struct AidenBotResumeGateMachine: Equatable, Sendable {
+    typealias Token = Int
+
+    /// What the person is asked to accept: one interrupted request and its receipt.
+    struct Terms: Equatable, Sendable {
+        let submissionID: String
+        let costReceiptID: String
+    }
+
+    enum State: Equatable, Sendable {
+        case idle
+        /// Once the person has left, its answer is dropped, but another check
+        /// still waits for it.
+        case checking(Token, version: String, hasLeft: Bool)
+        case awaitingConsent(Terms, version: String)
+    }
+
+    enum Event: Equatable, Sendable {
+        case asked(version: String)
+        /// No terms when nothing has to be accepted.
+        case checked(Token, Terms?, version: String)
+        case checkFailed(Token)
+        /// Resuming stopped being allowed while the check was out.
+        case checkAbandoned(Token)
+        case confirmed(version: String)
+        case cancelled
+        case left
+    }
+
+    enum Effect: Equatable, Sendable {
+        case check(Token)
+        case resume(Terms?)
+        case explainFailedCheck
+    }
+
+    private(set) var state: State = .idle
+    private var lastToken: Token = 0
+
+    var isChecking: Bool {
+        if case .checking = state { return true }
+        return false
+    }
+
+    var needsConsent: Bool {
+        if case .awaitingConsent = state { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.asked(let version), .idle), (.asked(let version), .awaitingConsent):
+            lastToken += 1
+            state = .checking(lastToken, version: version, hasLeft: false)
+            return [.check(lastToken)]
+
+        case (.checked(let token, let terms, let now), .checking(let current, let version, let hasLeft)):
+            guard token == current else { return [] }
+            state = .idle
+            guard !hasLeft, now == version else { return [] }
+            guard let terms else { return [.resume(nil)] }
+            state = .awaitingConsent(terms, version: version)
+            return []
+        case (.checkFailed(let token), .checking(let current, _, let hasLeft)):
+            guard token == current else { return [] }
+            state = .idle
+            return hasLeft ? [] : [.explainFailedCheck]
+        case (.checkAbandoned(let token), .checking(let current, _, _)):
+            if token == current { state = .idle }
+            return []
+        case (.checked, .idle), (.checked, .awaitingConsent),
+             (.checkFailed, .idle), (.checkFailed, .awaitingConsent),
+             (.checkAbandoned, .idle), (.checkAbandoned, .awaitingConsent):
+            return []
+
+        case (.confirmed(let now), .awaitingConsent(let terms, let version)):
+            state = .idle
+            return now == version ? [.resume(terms)] : []
+
+        case (.left, .checking(let token, let version, _)):
+            state = .checking(token, version: version, hasLeft: true)
+            return []
+        case (.left, .awaitingConsent), (.cancelled, .awaitingConsent):
+            state = .idle
+            return []
+        case (.left, .idle), (.cancelled, .idle), (.cancelled, .checking):
+            return []
+
+        case (.asked, .checking), (.confirmed, .idle), (.confirmed, .checking):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 @MainActor @Observable
 final class AidenBotResumeModel {
     static let confirmation = "The cost of an earlier provider request is unconfirmed. Resuming may incur another charge. Known spending limits still apply."
@@ -33,11 +130,8 @@ final class AidenBotResumeModel {
     private(set) var needsConsent = false
     private var preflightBusy = false
     var message: String?
-    private var consentVersion: String?
-    private var consentSubmissionID: String?
-    private var consentCostReceiptID: String?
-    private var visitIsActive = true
-    private var visitGeneration: UInt = 0
+    @ObservationIgnored private var gate = AidenBotResumeGateMachine()
+    @ObservationIgnored private var page = AidenBotVisitMachine()
 
     var pending: AidenBotResumeAttempt? { mutation.pending }
     var busy: Bool { preflightBusy || mutation.isInFlight }
@@ -65,15 +159,14 @@ final class AidenBotResumeModel {
     /// invalidates preflight and consent without touching the durable feed or
     /// an exact request that may already have reached the host.
     func setForegroundVisit(active: Bool) {
-        guard active != visitIsActive else { return }
-        visitIsActive = active
-        visitGeneration &+= 1
-        cancelConsent()
+        guard active != (page.visit != nil) else { return }
+        page.handle(active ? .cameToFront : .left)
+        if !active { send(.left) }
     }
 
     /// An unresolved managed operation cannot be replaced by the legacy {} route.
     var preventsLegacyResume: Bool { mutation.pending != nil || busy || needsConsent || mutation.isStorageBlocked }
-    private var canUseVisit: Bool { visitIsActive && mayResume() && mutation.storageIsCurrent }
+    private var canUseVisit: Bool { page.visit != nil && mayResume() && mutation.storageIsCurrent }
 
     /// A capability negotiated during this visit cannot upgrade an older unknown {} request.
     func adoptOrdinaryPending(key: UUID, createdAt: Date) {
@@ -83,7 +176,27 @@ final class AidenBotResumeModel {
         }
     }
 
-    func cancelConsent() { needsConsent = false; consentVersion = nil; consentSubmissionID = nil; consentCostReceiptID = nil }
+    func cancelConsent() { send(.cancelled) }
+
+    @discardableResult
+    private func send(_ event: AidenBotResumeGateMachine.Event) -> [AidenBotResumeGateMachine.Effect] {
+        let effects = gate.handle(event)
+        if needsConsent != gate.needsConsent { needsConsent = gate.needsConsent }
+        if preflightBusy != gate.isChecking { preflightBusy = gate.isChecking }
+        return effects
+    }
+
+    /// At most one effect comes of an event, and the caller waits for it.
+    private func run(_ effects: [AidenBotResumeGateMachine.Effect]) async -> AidenBotSessionStateView? {
+        switch effects.first {
+        case .check(let token): return await check(token)
+        case .resume(let terms): return await begin(terms)
+        case .explainFailedCheck:
+            message = "The computer couldn’t confirm whether another charge may be needed. Try Resume again when connected."
+            return nil
+        case nil: return nil
+        }
+    }
 
     func request() async -> AidenBotSessionStateView? {
         guard canUseVisit, !busy, mutation.canWrite else { return nil }
@@ -98,51 +211,51 @@ final class AidenBotResumeModel {
                 return nil
             }
         }
-        preflightBusy = true
-        let before = version()
-        let visit = visitGeneration
+        return await run(send(.asked(version: version())))
+    }
+
+    private func check(_ token: AidenBotResumeGateMachine.Token) async -> AidenBotSessionStateView? {
         do {
             let status = try await aidenBotWithin(.seconds(12)) { [transport, botID] in try await transport.botRoutineResumeStatus(botId: botID) }
-            preflightBusy = false
-            guard canUseVisit, visitGeneration == visit, version() == before else { return nil }
-            if status.requiresUnknownCostAcknowledgement {
-                consentVersion = before; consentSubmissionID = status.interruptedSubmissionId; consentCostReceiptID = status.costReceiptId; needsConsent = true; return nil
+            guard canUseVisit else { return await run(send(.checkAbandoned(token))) }
+            guard status.requiresUnknownCostAcknowledgement else {
+                return await run(send(.checked(token, nil, version: version())))
             }
-            return await begin(acknowledge: false, submissionID: nil, costReceiptID: nil)
+            // A status that needs consent without naming what for doesn't decode.
+            guard let submissionID = status.interruptedSubmissionId, let costReceiptID = status.costReceiptId else {
+                return await run(send(.checkFailed(token)))
+            }
+            return await run(send(.checked(token, .init(submissionID: submissionID, costReceiptID: costReceiptID), version: version())))
         } catch {
-            preflightBusy = false
-            if canUseVisit, visitGeneration == visit { message = "The computer couldn’t confirm whether another charge may be needed. Try Resume again when connected." }
-            return nil
+            return await run(send(canUseVisit ? .checkFailed(token) : .checkAbandoned(token)))
         }
     }
 
     func confirm() async -> AidenBotSessionStateView? {
-        guard needsConsent, let submissionID = consentSubmissionID, let receiptID = consentCostReceiptID,
-              mutation.pending == nil, canUseVisit, version() == consentVersion, !busy, mutation.canWrite else {
+        guard mutation.pending == nil, canUseVisit, !busy, mutation.canWrite else {
             cancelConsent(); return nil
         }
-        cancelConsent()
-        return await begin(acknowledge: true, submissionID: submissionID, costReceiptID: receiptID)
+        return await run(send(.confirmed(version: version())))
     }
 
-    private func begin(acknowledge: Bool, submissionID: String?, costReceiptID: String?) async -> AidenBotSessionStateView? {
-        let attempt = AidenBotResumeAttempt(key: UUID(), acknowledgeUnknownCost: acknowledge, createdAt: Date(), expectedSubmissionId: submissionID, expectedCostReceiptId: costReceiptID)
+    private func begin(_ terms: AidenBotResumeGateMachine.Terms?) async -> AidenBotSessionStateView? {
+        let attempt = AidenBotResumeAttempt(key: UUID(), acknowledgeUnknownCost: terms != nil, createdAt: Date(), expectedSubmissionId: terms?.submissionID, expectedCostReceiptId: terms?.costReceiptID)
         guard mutation.begin(attempt, persist: { persistStore(pending: $0) }) == .started else { return nil }
         return await send(attempt)
     }
 
     private func send(_ attempt: AidenBotResumeAttempt) async -> AidenBotSessionStateView? {
         defer { mutation.abandonInFlightIfUnsettled(matching: attempt.key) }
-        let visit = visitGeneration
+        let visit = page.visit
         do {
             let result = try await aidenBotWithin(.seconds(12)) { [transport, botID] in
                 try await transport.resumeBotSession(botId: botID, idempotencyKey: attempt.key, acknowledgeUnknownCost: attempt.acknowledgeUnknownCost, expectedSubmissionId: attempt.expectedSubmissionId, expectedCostReceiptId: attempt.expectedCostReceiptId)
             }
-            guard canUseVisit, visitGeneration == visit else { return nil }
+            guard canUseVisit, page.visit == visit else { return nil }
             guard mutation.settle(matching: attempt.key, persist: { persistStore(pending: nil, settling: $0) }) else { return nil }
             return result
         } catch {
-            guard canUseVisit, visitGeneration == visit else { return nil }
+            guard canUseVisit, page.visit == visit else { return nil }
             let resolution = mutation.resolveFailure(matching: attempt.key, error: error) { settlingID in
                 persistStore(pending: nil, settling: settlingID)
             }

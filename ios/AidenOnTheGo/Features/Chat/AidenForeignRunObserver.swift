@@ -1,5 +1,139 @@
 import Foundation
 
+/// What the chat knows of a run it didn't start. The lookup's own task, the
+/// recovery of a finished reply, and the foreground probe each run on their own
+/// terms, so they stay beside this.
+struct AidenForeignRunMachine: Equatable, Sendable {
+    typealias Projection = AidenForeignRunProjection
+
+    enum State: Equatable, Sendable {
+        case idle
+        case looking
+        /// Found, but the events so far may be the replay of a finished run.
+        case settling(Projection)
+        case live(Projection)
+    }
+
+    enum Event: Equatable, Sendable {
+        case lookupStarted
+        case found(UInt64, runId: String)
+        case updated(UInt64, Projection)
+        case settled(UInt64)
+        /// It was the replay of a run the chat already has; the lookup goes on.
+        case setAside(UInt64)
+        /// The lookup returned without the run having ended.
+        case lookupReturned(UInt64)
+        case ended(UInt64)
+        case answeredLocally(String)
+        case answerUnconfirmed(String)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startSettling(UInt64)
+        case cancelSettling
+        case goLive(Projection)
+    }
+
+    private(set) var state: State = .idle
+    /// Moves on with every lookup and every ending, so whatever a lookup left
+    /// waiting finds itself out of date.
+    private(set) var generation: UInt64 = 0
+
+    var projection: Projection? {
+        switch state {
+        case .idle, .looking: nil
+        case .settling(let run), .live(let run): run
+        }
+    }
+
+    var isLive: Bool {
+        if case .live = state { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        if let generation = event.generation, generation != self.generation { return [] }
+        switch (event, state) {
+        case (.lookupStarted, .idle):
+            generation &+= 1
+            state = .looking
+            return []
+        // A lookup that broke off left its run here; the next one resumes it.
+        case (.lookupStarted, .live):
+            generation &+= 1
+            return []
+        case (.found(_, let runId), .looking):
+            state = .settling(Projection(runId: runId))
+            return [.startSettling(generation)]
+        case (.updated(_, let run), .settling):
+            state = .settling(run)
+            return []
+        case (.updated(_, let run), .live):
+            state = .live(run)
+            return []
+        case (.settled, .settling(let run)):
+            guard !run.isEnded else { return [] }
+            state = .live(run)
+            return [.goLive(run)]
+        case (.setAside, .settling):
+            state = .looking
+            return [.cancelSettling]
+        case (.setAside, .live):
+            return []
+        case (.lookupReturned, .looking):
+            state = .idle
+            return []
+        // Nothing of it was shown, so the next lookup starts it over.
+        case (.lookupReturned, .settling):
+            state = .idle
+            return [.cancelSettling]
+        case (.lookupReturned, .idle), (.lookupReturned, .live):
+            return []
+        case (.ended, .idle), (.ended, .looking), (.ended, .settling), (.ended, .live):
+            generation &+= 1
+            state = .idle
+            return [.cancelSettling]
+        case (.answeredLocally(let id), .settling(var run)):
+            run.markAnsweredLocally(id)
+            state = .settling(run)
+            return []
+        case (.answeredLocally(let id), .live(var run)):
+            run.markAnsweredLocally(id)
+            state = .live(run)
+            return []
+        case (.answerUnconfirmed(let id), .settling(var run)):
+            run.answerUnconfirmed(id)
+            state = .settling(run)
+            return []
+        case (.answerUnconfirmed(let id), .live(var run)):
+            run.answerUnconfirmed(id)
+            state = .live(run)
+            return []
+        // The run can end while its answer is on the way.
+        case (.answeredLocally, .idle), (.answeredLocally, .looking),
+             (.answerUnconfirmed, .idle), (.answerUnconfirmed, .looking):
+            return []
+        case (.lookupStarted, .looking), (.lookupStarted, .settling),
+             (.found, .idle), (.found, .settling), (.found, .live),
+             (.updated, .idle), (.updated, .looking),
+             (.settled, .idle), (.settled, .looking), (.settled, .live),
+             (.setAside, .idle), (.setAside, .looking):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
+private extension AidenForeignRunMachine.Event {
+    var generation: UInt64? {
+        switch self {
+        case .lookupStarted, .answeredLocally, .answerUnconfirmed: nil
+        case .found(let generation, _), .updated(let generation, _), .settled(let generation),
+             .setAside(let generation), .lookupReturned(let generation), .ended(let generation): generation
+        }
+    }
+}
+
 /// Owns foreign-run discovery, foreground probing, attach/reconnect looping,
 /// settle debouncing, and bounded transcript recovery for a chat.
 ///
@@ -80,14 +214,19 @@ final class AidenForeignRunObserver {
         .seconds(min(30, 5 << min(max(idleProbes, 0), 3)))
     }
 
-    private(set) var projection: AidenForeignRunProjection?
-    private(set) var isLive = false
-    private(set) var attachTask: Task<Void, Never>?
-    private(set) var lookupIsProbes = false
-    private(set) var settleTask: Task<Void, Never>?
-    private(set) var generation: UInt64 = 0
+    private var machine = AidenForeignRunMachine()
+    private var lookup = AidenTaskSlot<UInt64>()
+    private var settling = AidenTaskSlot<UInt64>()
     /// Bounded transcript recovery after a foreign run ended but its re-read failed.
-    private(set) var reconcileTask: Task<Void, Never>?
+    private var recovery = AidenTaskSlot<UUID>()
+    private var probe = AidenTaskSlot<UUID>()
+    private(set) var lookupIsProbes = false
+
+    var projection: AidenForeignRunProjection? { machine.projection }
+    var isLive: Bool { machine.isLive }
+    var generation: UInt64 { machine.generation }
+    var attachTask: Task<Void, Never>? { lookup.task }
+    var reconcileTask: Task<Void, Never>? { recovery.task }
     /// The last run this chat showed live or found already finished, so a
     /// later attach can tell a new run from one the transcript already holds.
     var accountedRunId: String?
@@ -96,8 +235,6 @@ final class AidenForeignRunObserver {
     /// A turn the roster announced while another lookup was in flight, or
     /// while this phone restored its own stream.
     private(set) var turnAwaitingLookup: AttachReason?
-    private(set) var probeTask: Task<Void, Never>?
-    private(set) var probeGeneration: UInt64 = 0
 
     /// Waits between foreground probes for a foreign run; tests shorten it.
     var probeSleep: @Sendable (Duration) async throws -> Void = {
@@ -121,27 +258,23 @@ final class AidenForeignRunObserver {
     }
 
     deinit {
-        attachTask?.cancel()
-        settleTask?.cancel()
-        reconcileTask?.cancel()
-        probeTask?.cancel()
+        lookup.task?.cancel()
+        settling.task?.cancel()
+        recovery.task?.cancel()
+        probe.task?.cancel()
     }
 
-    var isObservingLive: Bool { projection != nil && isLive }
-    var isLookingForRun: Bool { attachTask != nil }
-    var isProbing: Bool { probeTask != nil }
+    var isObservingLive: Bool { isLive }
+    var isLookingForRun: Bool { lookup.isRunning }
+    var isProbing: Bool { probe.isRunning }
 
     var phase: Phase {
-        if let projection, isLive {
-            return .live(generation: generation, runId: projection.runId)
+        switch machine.state {
+        case .idle: .idle
+        case .looking: .attaching(generation: generation, isProbeLookup: lookupIsProbes)
+        case .settling(let run): .settling(generation: generation, runId: run.runId, isProbeLookup: lookupIsProbes)
+        case .live(let run): .live(generation: generation, runId: run.runId)
         }
-        if let projection {
-            return .settling(generation: generation, runId: projection.runId, isProbeLookup: lookupIsProbes)
-        }
-        if attachTask != nil {
-            return .attaching(generation: generation, isProbeLookup: lookupIsProbes)
-        }
-        return .idle
     }
 
     /// The 6-condition currency fence: task active, chat not removed, generation
@@ -176,17 +309,17 @@ final class AidenForeignRunObserver {
 
     /// Consumes a queued announced turn when no lookup is in flight.
     func consumeQueuedAnnouncedTurn() -> AttachReason? {
-        guard let reason = turnAwaitingLookup, attachTask == nil, !Task.isCancelled else { return nil }
+        guard let reason = turnAwaitingLookup, !lookup.isRunning, !Task.isCancelled else { return nil }
         turnAwaitingLookup = nil
         return reason
     }
 
     func markAnsweredLocally(_ promptId: String) {
-        projection?.markAnsweredLocally(promptId)
+        _ = machine.handle(.answeredLocally(promptId))
     }
 
     func answerUnconfirmed(_ promptId: String) {
-        projection?.answerUnconfirmed(promptId)
+        _ = machine.handle(.answerUnconfirmed(promptId))
     }
 
     /// Starts one observation task if none is in flight. Returns the task so a
@@ -197,11 +330,11 @@ final class AidenForeignRunObserver {
         reason: AttachReason,
         host: Host
     ) -> Task<Void, Never>? {
-        guard attachTask == nil else { return nil }
-        generation &+= 1
+        guard !lookup.isRunning else { return nil }
+        _ = machine.handle(.lookupStarted)
         let activeGeneration = generation
         lookupIsProbes = reason == .probe
-        let task = Task { [weak self] in
+        return lookup.start(activeGeneration) { [weak self] in
             guard let self else { return }
             await self.observe(
                 context: context,
@@ -211,8 +344,6 @@ final class AidenForeignRunObserver {
             )
             host.onObservationFinished()
         }
-        attachTask = task
-        return task
     }
 
     /// Starts the foreground check for runs started elsewhere on a device that
@@ -222,31 +353,23 @@ final class AidenForeignRunObserver {
         nextStep: @escaping @MainActor () -> ProbeStep,
         startAttach: @escaping @MainActor (AidenRemoteRequestContext, AttachReason) -> Task<Void, Never>?
     ) {
-        guard canStart, probeTask == nil else { return }
-        probeGeneration &+= 1
-        let activeGeneration = probeGeneration
-        probeTask = Task { [weak self] in
+        guard canStart, !probe.isRunning else { return }
+        let probeID = UUID()
+        probe.start(probeID) { [weak self] in
             guard let self else { return }
-            await self.probeForForeignRuns(
-                generation: activeGeneration,
-                nextStep: nextStep,
-                startAttach: startAttach
-            )
-            guard activeGeneration == self.probeGeneration else { return }
-            self.probeTask = nil
+            await self.probeForForeignRuns(id: probeID, nextStep: nextStep, startAttach: startAttach)
+            self.probe.finish(probeID)
         }
     }
 
     /// Stops foreground probing and cancels a still-unsettled probe lookup.
     /// Returns true if live output should be cleared.
     func stopProbe(hasActiveStream: Bool, onClearLiveOutputAndPrompts: () -> Void) {
-        probeGeneration &+= 1
-        probeTask?.cancel()
-        probeTask = nil
+        probe.cancel()
         // Its lookup goes too, or it asks the machine again after the chat has
         // left. A run it found stays on, as any live run does.
-        guard lookupIsProbes, attachTask != nil, projection == nil else { return }
-        attachTask?.cancel()
+        guard lookupIsProbes, lookup.isRunning, projection == nil else { return }
+        lookup.task?.cancel()
         endObservation(
             preservingRecovery: true,
             hasActiveStream: hasActiveStream,
@@ -257,7 +380,7 @@ final class AidenForeignRunObserver {
     /// Stops observing, and drops a turn announced during the stopped lookup.
     func stopObservation(hasActiveStream: Bool, onClearLiveOutputAndPrompts: () -> Void) {
         turnAwaitingLookup = nil
-        attachTask?.cancel()
+        lookup.task?.cancel()
         endObservation(
             preservingRecovery: false,
             hasActiveStream: hasActiveStream,
@@ -274,39 +397,36 @@ final class AidenForeignRunObserver {
         hasActiveStream: Bool,
         onClearLiveOutputAndPrompts: () -> Void
     ) {
-        generation &+= 1
-        attachTask = nil
-        settleTask?.cancel()
-        settleTask = nil
         // An ended run still awaiting its transcript is presented too.
         var wasLive = isLive
-        if !preservingRecovery, let recovery = reconcileTask {
-            recovery.cancel()
-            reconcileTask = nil
-            wasLive = true
-        }
-        projection = nil
-        isLive = false
+        end()
+        if !preservingRecovery, recovery.cancel() != nil { wasLive = true }
         if wasLive, !hasActiveStream {
             onClearLiveOutputAndPrompts()
         }
     }
 
+    /// Lets go of the lookup without cancelling it: this is often its own doing.
+    private func end() {
+        lookup.finish(generation)
+        if machine.handle(.ended(generation)).contains(.cancelSettling) { settling.cancel() }
+    }
+
     // MARK: - Probe loop
 
     private func probeForForeignRuns(
-        generation activeGeneration: UInt64,
+        id: UUID,
         nextStep: @MainActor () -> ProbeStep,
         startAttach: @MainActor (AidenRemoteRequestContext, AttachReason) -> Task<Void, Never>?
     ) async {
         var idleProbes = 0
-        while activeGeneration == probeGeneration, !Task.isCancelled {
+        while probe.token == id, !Task.isCancelled {
             do {
                 try await probeSleep(Self.probeDelay(afterIdleProbes: idleProbes))
             } catch {
                 return
             }
-            guard activeGeneration == probeGeneration, !Task.isCancelled else { return }
+            guard probe.token == id, !Task.isCancelled else { return }
             switch nextStep() {
             case .stop:
                 return
@@ -315,7 +435,7 @@ final class AidenForeignRunObserver {
                 idleProbes = 0
                 continue
             case let .attach(context):
-                if attachTask != nil {
+                if lookup.isRunning {
                     idleProbes = 0
                     continue
                 }
@@ -351,7 +471,10 @@ final class AidenForeignRunObserver {
         host: Host
     ) async {
         defer {
-            if activeGeneration == generation { attachTask = nil }
+            if lookup.finish(activeGeneration),
+               machine.handle(.lookupReturned(activeGeneration)).contains(.cancelSettling) {
+                settling.cancel()
+            }
         }
         var reconnects = 0
         var retriedAnnouncedRun = false
@@ -383,7 +506,7 @@ final class AidenForeignRunObserver {
                         if !isNewRun {
                             // The newest retained run is one already accounted
                             // for: an announced run may not be registered yet.
-                            discardUnsettledProjection()
+                            if machine.handle(.setAside(activeGeneration)).contains(.cancelSettling) { settling.cancel() }
                             if await retryAnnouncedRun() { continue attach }
                         }
                         // The load may have read the transcript before the Mac
@@ -445,13 +568,12 @@ final class AidenForeignRunObserver {
         generation activeGeneration: UInt64,
         host: Host
     ) async -> ForeignRunStep {
-        if projection == nil {
-            projection = AidenForeignRunProjection(runId: event.runId)
+        if projection == nil, machine.handle(.found(activeGeneration, runId: event.runId)).contains(.startSettling(activeGeneration)) {
             scheduleSettle(context: context, generation: activeGeneration, host: host)
         }
         guard var current = projection else { return .stop }
         let effects = current.apply(event)
-        projection = current
+        _ = machine.handle(.updated(activeGeneration, current))
         guard isLive else {
             return current.isEnded ? .endedBeforeAttach(runId: current.runId) : .keepObserving
         }
@@ -470,26 +592,19 @@ final class AidenForeignRunObserver {
         return .keepObserving
     }
 
-    private func discardUnsettledProjection() {
-        guard !isLive else { return }
-        settleTask?.cancel()
-        settleTask = nil
-        projection = nil
-    }
-
     private func scheduleSettle(
         context: AidenRemoteRequestContext,
         generation activeGeneration: UInt64,
         host: Host
     ) {
-        settleTask?.cancel()
         let sleep = settleSleep
-        settleTask = Task { [weak self] in
+        settling.start(activeGeneration) { [weak self] in
             try? await sleep(Self.settleInterval)
             guard !Task.isCancelled, let self,
-                  self.isCurrent(generation: activeGeneration, context: context, host: host),
-                  let current = self.projection, !current.isEnded else { return }
-            await self.goLive(current, context: context, host: host)
+                  self.isCurrent(generation: activeGeneration, context: context, host: host) else { return }
+            for case .goLive(let current) in self.machine.handle(.settled(activeGeneration)) {
+                await self.goLive(current, context: context, host: host)
+            }
         }
     }
 
@@ -499,9 +614,7 @@ final class AidenForeignRunObserver {
         host: Host
     ) async {
         // A newly live run owns the live output from here on.
-        reconcileTask?.cancel()
-        reconcileTask = nil
-        isLive = true
+        recovery.cancel()
         accountedRunId = current.runId
         shownLiveCount += 1
         await host.onGoLive(current, context)
@@ -521,14 +634,9 @@ final class AidenForeignRunObserver {
             reconciled = await host.reconcileChat(context)
         }
         guard isCurrent(generation: activeGeneration, context: context, host: host) else { return }
-        generation &+= 1
-        settleTask?.cancel()
-        settleTask = nil
-        attachTask = nil
         let wasLive = isLive
         let finalState = projection?.endState
-        projection = nil
-        isLive = false
+        end()
         guard !host.hasActiveStream() else { return }
         if !wasLive {
             if !reconciled {
@@ -546,27 +654,32 @@ final class AidenForeignRunObserver {
         context: AidenRemoteRequestContext,
         host: Host
     ) {
-        guard reconcileTask == nil else { return }
+        guard !recovery.isRunning else { return }
         let sleep = reconcileSleep
-        reconcileTask = Task { [weak self] in
-            for attempt in 0..<Self.maxReconcileAttempts {
+        let recoveryID = UUID()
+        recovery.start(recoveryID) { [weak self] in
+            defer { self?.recovery.finish(recoveryID) }
+            var attempt = 0
+            while attempt < Self.maxReconcileAttempts {
                 let delay = AidenTerminalReconciliation.retryDelayMilliseconds(attempt: attempt)
                 do {
                     try await sleep(.milliseconds(delay))
                 } catch {
                     return
                 }
-                guard let self,
-                      !self.isRecoveryFenced(inputs: host.currencyInputs(context)) else { return }
+                let inputs = host.currencyInputs(context)
+                // A send that fails leaves the kept reply on screen, still
+                // waiting. One that leaves brings a stream, which ends this.
+                if inputs.isStarting { continue }
+                guard let self, !self.isRecoveryFenced(inputs: inputs) else { return }
+                attempt += 1
                 host.bumpTranscriptGeneration()
                 if await host.reconcileChat(context) {
                     guard !self.isRecoveryFenced(inputs: host.currencyInputs(context)) else { return }
-                    self.reconcileTask = nil
                     host.onClearLiveOutput()
                     return
                 }
             }
-            self?.reconcileTask = nil
         }
     }
 }

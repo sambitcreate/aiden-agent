@@ -13,16 +13,14 @@ final class AidenBotSessionScreenParts: AidenTranscriptPlace {
     let composerSession: AidenComposerSession
     let follow = AidenTranscriptFollowController()
     let attachmentPicker = AidenAttachmentPickerState()
+    let sendArrivalTracker = AidenSendArrivalTracker()
     /// The conversation whose feed is running, while one is.
     private(set) var model: AidenBotSessionModel?
+    /// Explicit start and feed lifecycle (`bots-chat-start-and-feed`).
+    private(set) var lifecycle = AidenBotSessionFeedLifecycleMachine()
     /// The grants its feed opened with (`aidenBotSessionFeedGrants`).
-    var feedOpenedWith: Set<AidenRemoteCapability> = []
-    private var feed: Task<Void, Never>?
-    /// Which start the feed is for: the machine and the Try again count.
-    private var startKey: String?
-    /// Counts feeds opened, so a feed that ends clears only its own state,
-    /// never a newer feed's.
-    private var feedsOpened = 0
+    var feedOpenedWith: Set<AidenRemoteCapability> { lifecycle.grants }
+    private var feedSlot = AidenTaskSlot<AidenBotSessionFeedLifecycleMachine.Token>()
 
     init(composerSession: AidenComposerSession? = nil) {
         self.composerSession = composerSession ?? AidenComposerSession()
@@ -34,7 +32,7 @@ final class AidenBotSessionScreenParts: AidenTranscriptPlace {
     /// (its machine was forgotten, or it was stopped) there is none, and the
     /// next start opens a new conversation.
     func runningModel(for key: String) -> AidenBotSessionModel? {
-        guard key == startKey, feed != nil else { return nil }
+        guard lifecycle.isRunning(for: key), feedSlot.token != nil else { return nil }
         return model
     }
 
@@ -42,41 +40,71 @@ final class AidenBotSessionScreenParts: AidenTranscriptPlace {
     /// snapshot and its stream, with the outbox it sends. Returns the feed,
     /// for tests.
     @discardableResult
-    func run(_ model: AidenBotSessionModel, for key: String) -> Task<Void, Never> {
-        stop()
-        self.model = model
-        startKey = key
-        feedsOpened += 1
-        let opened = feedsOpened
-        let feed = Task { @MainActor [weak self] in
-            // Hydrate local disk cache, draft, and outbox first, then let the
-            // SSE stream's opening snapshot reconcile state once (avoiding a
-            // duplicate concurrent `GET /bots/{id}/session` full snapshot).
-            await model.hydrateLocalState()
-            await model.listen()
-            // Leaving stops the sending at once.
-            model.release()
-            // The listener also returns by itself once its machine's pairing
-            // is gone: a released model is no longer a running conversation.
-            self?.ended(opened)
+    func run(
+        _ model: AidenBotSessionModel,
+        for key: String,
+        grants: Set<AidenRemoteCapability> = []
+    ) -> Task<Void, Never> {
+        let effects = lifecycle.handle(.startFeed(key: key, grants: grants))
+        var createdTask: Task<Void, Never>?
+        for effect in effects {
+            switch effect {
+            case .cancelFeed:
+                feedSlot.cancel()
+            case .clearModel:
+                self.model = nil
+            case .reopenFeed:
+                break
+            case .openFeed(let token):
+                self.model = model
+                createdTask = feedSlot.start(token) { [weak self] in
+                    // Hydrate local disk cache, draft, and outbox first, then let the
+                    // SSE stream's opening snapshot reconcile state once (avoiding a
+                    // duplicate concurrent `GET /bots/{id}/session` full snapshot).
+                    await model.hydrateLocalState()
+                    await model.listen()
+                    // Leaving stops the sending at once.
+                    model.release()
+                    // The listener also returns by itself once its machine's pairing
+                    // is gone: a released model is no longer a running conversation.
+                    self?.ended(token)
+                }
+            }
         }
-        self.feed = feed
-        return feed
+        return createdTask ?? Task {}
     }
 
-    private func ended(_ opened: Int) {
-        guard opened == feedsOpened else { return }
-        feed = nil
-        model = nil
-        startKey = nil
+    func updateGrants(_ grants: Set<AidenRemoteCapability>) {
+        for effect in lifecycle.handle(.grantsChanged(grants)) {
+            if case .reopenFeed(let updated) = effect, let model {
+                model.allowedSupported = updated.contains(.botAllowed)
+                model.plansSupported = updated.contains(.botPlans)
+                model.reopenFeed()
+            }
+        }
+    }
+
+    private func ended(_ token: AidenBotSessionFeedLifecycleMachine.Token) {
+        for effect in lifecycle.handle(.feedEnded(token: token)) {
+            if case .clearModel = effect {
+                feedSlot.finish(token)
+                model = nil
+            }
+        }
     }
 
     /// Ends the feed: the screen is hidden, or another start replaces it.
     func stop() {
-        feed?.cancel()
-        feed = nil
-        model = nil
-        startKey = nil
+        for effect in lifecycle.handle(.stop) {
+            switch effect {
+            case .cancelFeed:
+                feedSlot.cancel()
+            case .clearModel:
+                model = nil
+            case .openFeed, .reopenFeed:
+                break
+            }
+        }
     }
 }
 
@@ -92,7 +120,9 @@ struct AidenBotSessionChatView: View {
     @Environment(\.aidenConversationMachine) private var conversationMachine
     @State private var isChatVisible = false
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var sceneRefreshGate = AidenSceneRefreshGate(refreshOnFirstActivation: false)
     @State private var model: AidenBotSessionModel?
     @State private var summary: AidenBotSummary?
@@ -101,44 +131,54 @@ struct AidenBotSessionChatView: View {
     @AppStorage(AidenToolActivityPreference.defaultsKey) private var showToolActivity = false
     /// Lives here, not in the composer: the composer leaves while the Bot needs a model.
     @State private var composerSession: AidenComposerSession
-    @State private var peerExchangeID: String?
-    @State private var isShowingProfile = false
+    /// Exclusive push route over the Bot chat (`bots-chat-route`).
+    @State private var pushRoute: AidenBotChatPushRoute?
+    /// Exclusive modal sheet + session-sheet handoff (`bots-chat-route`).
+    @State private var sheetMachine = AidenBotChatSheetMachine<AidenBotConversationFileGrant>()
     /// What the header avatar shows, spoken by the title capsule.
     @State private var settledAvatar: AidenBotAvatarState = .idle
-    /// The profile sheet opens straight to Memory (from "Saved to memory").
-    @State private var profileOpensMemory = false
-    /// The profile's Voice tile: dictation starts once the chat is back.
+    /// The profile's Voice button: dictation starts once the chat is back.
     @State private var startsVoiceOnReturn = false
-    @State private var isShowingAdvanced = false
     @State private var isConfirmingDelete = false
-    /// An Advanced Save that didn't reach the Mac after Advanced closed (R15).
-    @State private var advancedSaveError: String?
+    /// A settings Save that didn't reach the Mac after its page closed (R15).
+    @State private var settingsSaveError: String?
+    /// Dedicated local alert state for file-import errors so they never misroute
+    /// as a pre-load connection banner or vanish when the first snapshot arrives.
+    @State private var fileImportError: String?
     /// The Bot's conversation tools, loaded once it has a conversation; Files
     /// is offered only when they grant file access.
     @State private var filesTools: AidenBotChatToolsModel?
-    @State private var presentedFilesGrant: AidenBotConversationFileGrant?
     /// Steer or Queue while the Bot works; back to Queue when the turn ends.
     @State private var busyMode = aidenBotBusyMode(nil, isRunning: false)
     /// Bumped by Try again after the chat couldn't start, to start it again.
     @State private var startAttempt = 0
     /// The chat couldn't start (no pairing or credential to reach the Mac with).
     @State private var startFailed = false
-    /// The grants this chat's feed opened with (`aidenBotSessionFeedGrants`).
-    @State private var feedOpenedWith: Set<AidenRemoteCapability> = []
     /// Content growth must not be mistaken for the reader scrolling away.
     @State private var follow: AidenTranscriptFollowController
     /// Bumped by the person's own send: the transcript scrolls to it wherever it was.
     @State private var ownSendScroll = 0
+    /// Keeps non-animated follow ticks from cancelling an in-flight animated send glide.
+    @State private var isSendScrollInFlight = false
+    @State private var sendScrollReleaseTask: Task<Void, Never>?
     @State private var spending = AidenSpendingNoticeModel()
     @Environment(\.aidenReduceMotion) private var reduceMotion
     /// The workspace chat's + picker (Files, Camera, Photos), reused as is (revision 33).
     @State private var attachmentPicker: AidenAttachmentPickerState
-    @State private var isFileImporterPresented = false
-    @State private var attachButtonCenter: CGPoint?
-    @State private var composerTopY: CGFloat?
-    @State private var showsSessionSheet = false
-    /// Runs once the sheet has closed, so what it opens has the screen to itself.
-    @State private var pendingSessionAction: AidenSessionAction?
+    /// Tracks newly sent user bubbles and images for composer-edge arrival motion.
+    @State private var sendArrivalTracker: AidenSendArrivalTracker
+    /// The one settled message whose timestamp footer a tap has shown.
+    @State private var footerReveal = AidenMessageFooterReveal()
+    /// Native selectable text sheet ("Select Text") with "Ask About This".
+    @State private var selectTextRequest: AidenSelectTextRequest?
+    /// Recently copied assistant reply ID for zero-height-shift checkmark feedback.
+    @State private var copiedMessageID: String?
+    @State private var copyFeedbackTask: Task<Void, Never>?
+    /// Full-screen media preview for staged pending image attachments.
+    @State private var pendingAttachmentPreview: AidenAttachmentGallerySelection?
+    /// Quiet 2-second grace before surfacing a transient reconnect dock pill.
+    @State private var reconnectGrace = AidenReconnectGracePolicy()
+    @State private var reconnectGraceTick = 0
 
     /// The shell's hold on this chat's screen, when it keeps one.
     private let screen: AidenChatScreen?
@@ -167,6 +207,7 @@ struct AidenBotSessionChatView: View {
         _composerSession = State(initialValue: parts.composerSession)
         _follow = State(initialValue: parts.follow)
         _attachmentPicker = State(initialValue: parts.attachmentPicker)
+        _sendArrivalTracker = State(initialValue: parts.sendArrivalTracker)
         // A Bot chat stays on the machine it opened on, whatever the default does.
         _openedOn = State(initialValue: machine)
     }
@@ -174,8 +215,8 @@ struct AidenBotSessionChatView: View {
     /// Only while the chat itself is in front: any sheet over it, the session
     /// sheet included, ends the foreground visit.
     private var resumeVisitIsActive: Bool {
-        isChatVisible && scenePhase == .active && !isShowingProfile && !isShowingAdvanced && !showsSessionSheet
-            && peerExchangeID == nil && presentedFilesGrant == nil && !isFileImporterPresented && !attachmentPicker.isPresented
+        isChatVisible && scenePhase == .active && pushRoute == nil && !sheetMachine.hasActiveModal
+            && !attachmentPicker.isPresented && selectTextRequest == nil && pendingAttachmentPreview == nil
     }
 
     private var bot: AidenBotSummary? { summary ?? initialSummary }
@@ -291,6 +332,17 @@ struct AidenBotSessionChatView: View {
         } message: {
             Text(alertMessage ?? "Please try again.")
         }
+        .task(id: effectiveBannerConnectionState) {
+            let state = effectiveBannerConnectionState
+            reconnectGrace.update(for: state)
+            guard let remaining = reconnectGrace.remainingGrace(for: state) else {
+                if state == .connecting { reconnectGraceTick &+= 1 }
+                return
+            }
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled else { return }
+            reconnectGraceTick &+= 1
+        }
         .task(id: "\(machineID)|\(startAttempt)") {
             await start()
         }
@@ -300,10 +352,6 @@ struct AidenBotSessionChatView: View {
         // Revision 47: re-read the Bot's month after each reply, send and refusal.
         .task(id: spendingRefreshKey) {
             await spending.refresh(owner: .bot(botID), transport: spendingTransport)
-        }
-        // Chat activity is changed in Advanced; reread the Bot when it closes.
-        .onChange(of: isShowingAdvanced) { _, showing in
-            if !showing { Task { await loadSummary() } }
         }
         .onChange(of: model?.isRunning == true) { _, running in
             busyMode = aidenBotBusyMode(busyMode, isRunning: running)
@@ -328,12 +376,7 @@ struct AidenBotSessionChatView: View {
         // once it is negotiated, a feed that opened without it opens again.
         .onChange(of: showToolActivity) { _, _ in applyWording() }
         .onChange(of: aidenBotSessionFeedGrants(ownerConnection?.installation)) { _, grants in
-            guard let model, grants != feedOpenedWith else { return }
-            feedOpenedWith = grants
-            parts.feedOpenedWith = grants
-            model.allowedSupported = grants.contains(.botAllowed)
-            model.plansSupported = grants.contains(.botPlans)
-            model.reopenFeed()
+            parts.updateGrants(grants)
         }
         // A first load that failed is a quiet hint while the chat keeps
         // reconnecting; once a snapshot arrives it is no longer news.
@@ -343,32 +386,36 @@ struct AidenBotSessionChatView: View {
     }
 
     private var chatScreen: some View {
-        ZStack(alignment: .bottom) {
-            // The title capsule names the machine on its status line.
-            AidenTranscriptScaffold(dock: dock, showsMachineSubtitle: false) { transcript }
-                // The name capsule hangs just under the avatar in the bar.
-                .safeAreaBar(edge: .top, spacing: 0) { AidenChatStackedTitle(capsule: header) }
-            if let model, model.attachmentsSupported {
-                attachmentPickerOverlay(model)
-            }
-        }
-        .coordinateSpace(name: AidenBotComposerCoordinateSpace.name)
-        .onPreferenceChange(AidenAttachmentButtonCenterPreferenceKey.self) { center in
-            guard attachButtonCenter != center else { return }
-            attachButtonCenter = center
-        }
-        .onPreferenceChange(AidenComposerTopYPreferenceKey.self) { topY in
-            guard composerTopY != topY else { return }
-            composerTopY = topY
-        }
+        // The title capsule names the machine on its status line.
+        AidenTranscriptScaffold(dock: dock, showsMachineSubtitle: false) { transcript }
+            // The name capsule hangs just under the avatar in the bar.
+            .safeAreaBar(edge: .top, spacing: 0) { AidenChatStackedTitle(capsule: header) }
+            .aidenAttachmentOverlay(
+                picker: attachmentPicker,
+                session: composerSession,
+                coordinateSpaceName: AidenBotComposerCoordinateSpace.name,
+                attachmentCapacity: model?.attachmentsSupported == true ? (model?.attachmentCapacity ?? 0) : 0,
+                canChoosePhotos: model?.attachmentsSupported == true,
+                isBotChat: false,
+                isBusy: (model?.isPreparingAttachments ?? true) || !canWrite,
+                allowedContentTypes: [.image, .plainText, .sourceCode, .json, .xml, .commaSeparatedText],
+                onCaptureCameraPhoto: { data in
+                    if let model { attachCapturedPhoto(data, model: model) }
+                },
+                onCommitPhotos: {
+                    if let model { attachSelectedPhotos(model) }
+                },
+                onPickQuickPhoto: { selection in
+                    if let model { attachQuickPhoto(selection, model: model) }
+                },
+                onImportFiles: { urls in
+                    attachImportedFiles(urls)
+                },
+                onFileImportError: { _ in
+                    fileImportError = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
+                }
+            )
         .preference(key: AidenChatHoldsAttachmentsKey.self, value: composerSession.holdsAttachments)
-        .fileImporter(
-            isPresented: $isFileImporterPresented,
-            allowedContentTypes: [.image, .plainText, .sourceCode, .json, .xml, .commaSeparatedText],
-            allowsMultipleSelection: true
-        ) { result in
-            attachFiles(result)
-        }
         .onChange(of: scenePhase) { _, phase in
             if AidenVoiceCaptureLifecyclePolicy.shouldDiscardRecording(for: phase) {
                 composerSession.stopVoice()
@@ -382,14 +429,20 @@ struct AidenBotSessionChatView: View {
             parts.screenAppeared(rowFrameScreen)
             coordinator.setOnScreen(true, view: onScreen, instanceId: openedOn)
             isChatVisible = true
+            model?.setHapticsActive(true)
             model?.setResumeForegroundVisit(active: resumeVisitIsActive)
         }
         .onDisappear {
             isChatVisible = false
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
+            clearSendScrollInFlight()
             coordinator.setOnScreen(false, view: onScreen, instanceId: openedOn)
             let hidden = { [parts, attachmentPicker, composerSession] in
+                parts.model?.setHapticsActive(false)
                 parts.model?.setResumeForegroundVisit(active: false)
                 parts.stop()
+                parts.sendArrivalTracker.reset()
                 attachmentPicker.reset()
                 composerSession.stopVoice()
                 composerSession.discardAttachments()
@@ -419,7 +472,28 @@ struct AidenBotSessionChatView: View {
 
     private func presenting(_ content: some View) -> some View {
         content
-        .background(palette.canvas.ignoresSafeArea())
+        .background {
+            ZStack(alignment: .top) {
+                palette.canvas.ignoresSafeArea()
+                if let bot {
+                    AidenBotTint.wash(bot.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark)
+                        .mask {
+                            LinearGradient(
+                                colors: [.black, .black.opacity(0)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        }
+                        .frame(height: 180)
+                        .ignoresSafeArea(edges: .top)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            AidenLinkOpener.handleOpenURL(url)
+        })
         // The header takes the title's place in a bar along the top. A side
         // rail can't hold it, so the title says whose chat this is there.
         .navigationTitle(bot?.name ?? String(localized: "Bot"))
@@ -434,87 +508,122 @@ struct AidenBotSessionChatView: View {
             botName: bot?.name ?? "this Bot",
             onConfirm: deleteBot
         )
+        .sheet(item: $selectTextRequest) { request in
+            AidenSelectTextSheet(
+                text: request.text,
+                onAskAbout: canQuoteIntoComposer ? quoteIntoComposer : nil
+            )
+        }
+        .fullScreenCover(item: $pendingAttachmentPreview) { selection in
+            let imageAttachments = pendingImageMessageAttachments
+            AidenAttachmentGalleryView(
+                attachments: imageAttachments,
+                initialAttachmentID: selection.id,
+                loadData: { attachment in
+                    model?.attachmentImageData(attachment.id)
+                }
+            )
+        }
         .sheet(isPresented: Binding(
-            get: { presentedFilesGrant != nil },
-            set: { if !$0 { presentedFilesGrant = nil } }
+            get: { sheetMachine.filesGrant != nil },
+            set: { if !$0 { _ = sheetMachine.handle(.dismissModal) } }
         )) {
-            if let grant = presentedFilesGrant {
+            if let grant = sheetMachine.filesGrant {
                 NavigationStack {
                     AidenBotConversationFilesView(coordinator: coordinator, grant: grant)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button("Done") { presentedFilesGrant = nil }
+                                Button("Done") { _ = sheetMachine.handle(.dismissModal) }
+                                    .aidenBotBarButton()
                             }
                         }
                 }
             }
         }
-        .sheet(isPresented: $showsSessionSheet, onDismiss: runPendingSessionAction) {
+        .sheet(
+            isPresented: Binding(
+                get: { sheetMachine.isShowingSession },
+                set: { isPresented in
+                    if isPresented {
+                        _ = sheetMachine.handle(.openSession)
+                    } else if sheetMachine.isShowingSession {
+                        _ = sheetMachine.handle(.dismissModal)
+                    }
+                }
+            ),
+            onDismiss: runPendingSessionAction
+        ) {
             AidenSessionSheet(
                 config: sessionSheetConfig,
-                actions: AidenSessionActions { pendingSessionAction = $0 }
+                actions: AidenSessionActions { _ = sheetMachine.handle(.chooseSessionAction($0)) }
             )
         }
-        .sheet(isPresented: Binding(get: { peerExchangeID != nil }, set: { if !$0 { peerExchangeID = nil } })) {
-            if let peerExchangeID {
+        .sheet(isPresented: Binding(
+            get: { sheetMachine.peerExchangeID != nil },
+            set: { if !$0 { _ = sheetMachine.handle(.dismissModal) } }
+        )) {
+            if let peerExchangeID = sheetMachine.peerExchangeID {
                 NavigationStack {
                     AidenBotPeerExchangeView(coordinator: coordinator, machine: openedOn, botID: botID, exchangeID: peerExchangeID)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.peerExchangeID = nil } } }
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { _ = sheetMachine.handle(.dismissModal) } } }
                 }
             }
         }
-        // The profile is pushed over the chat; Chat and Voice come back to it.
-        .navigationDestination(isPresented: $isShowingProfile) {
-            if let bot {
-                tools.profile(
-                    // The chat may have seen the Bot work since the Bot list said.
-                    bot.lastActive(atLeast: AidenBotProfileGlance.lastActivity(in: model?.entries ?? [])),
-                    opensMemory: profileOpensMemory,
-                    onChanged: { Task { await loadSummary() } },
-                    onDeleted: {
-                        isShowingProfile = false
-                        dismiss()
+        // Exclusive push destinations over the Bot chat: Profile (optionally opening Memory/Edit) or Settings.
+        .navigationDestination(item: $pushRoute) { route in
+            switch route {
+            case .profile(let opensFirst):
+                if let bot {
+                    tools.profile(
+                        // The chat may have seen the Bot work since the Bot list said.
+                        bot.lastActive(atLeast: AidenBotProfileGlance.lastActivity(in: model?.entries ?? [])),
+                        opensFirst: opensFirst,
+                        onChanged: { Task { await loadSummary() } },
+                        onDeleted: {
+                            pushRoute = nil
+                            dismiss()
+                        },
+                        onChat: { pushRoute = nil },
+                        onVoice: canStartVoice ? {
+                            startsVoiceOnReturn = true
+                            pushRoute = nil
+                        } : nil
+                    )
+                }
+            case .settings(let page):
+                // "Set up" and "Can use" land here; a saved model or access
+                // change refreshes the session state.
+                tools.settings(
+                    page,
+                    onSaved: { updated in
+                        summary = AidenBotSummary(detail: updated, listed: bot)
+                        storedWording = updated.chatActivity?.wording
+                        applyWording()
+                        Task { await model?.load() }
                     },
-                    onChat: { isShowingProfile = false },
-                    onVoice: canStartVoice ? {
-                        startsVoiceOnReturn = true
-                        isShowingProfile = false
-                    } : nil
+                    onSaveFailed: { settingsSaveError = $0 }
                 )
             }
         }
-        .onChange(of: isShowingProfile) { _, showing in
-            guard !showing else { return }
-            profileOpensMemory = false
+        .onChange(of: pushRoute) { oldRoute, newRoute in
+            guard case .profile = oldRoute, newRoute == nil else { return }
             guard startsVoiceOnReturn else { return }
             startsVoiceOnReturn = false
             guard canStartVoice, !composerSession.isRecording else { return }
             Task { await composerSession.toggleVoice() }
         }
-        .navigationDestination(isPresented: $isShowingAdvanced) {
-            // "Set up" and "Advanced" land here; a saved model or access
-            // change refreshes the session state.
-            tools.advanced(
-                onSaved: { updated in
-                    summary = AidenBotSummary(detail: updated, listed: bot)
-                    storedWording = updated.chatActivity?.wording
-                    applyWording()
-                    Task { await model?.load() }
-                },
-                onSaveFailed: { advancedSaveError = $0 }
-            )
-        }
     }
 
-    /// A failed Advanced save, then unsent messages that couldn't be restored
+    /// A failed settings save, then unsent messages that couldn't be restored
     /// (shown even before the first snapshot), then the chat's own error once
     /// loaded. A refused delete is the app-wide alert's: the chat has closed.
     private var alertMessage: String? {
-        advancedSaveError ?? model?.restoreNotice ?? (model?.hasLoaded == true ? model?.errorMessage : nil)
+        fileImportError ?? settingsSaveError ?? model?.restoreNotice ?? (model?.hasLoaded == true ? model?.errorMessage : nil)
     }
 
     private func clearErrors() {
-        advancedSaveError = nil
+        fileImportError = nil
+        settingsSaveError = nil
         model?.restoreNotice = nil
         // Before the first snapshot the chat's error is the connection hint, not this alert.
         if model?.hasLoaded == true { model?.errorMessage = nil }
@@ -530,10 +639,10 @@ struct AidenBotSessionChatView: View {
         "\(machineID)|\(model?.entries.isEmpty == false)"
     }
 
-    /// Profile, Files, Memory, Advanced and Delete for this Bot.
+    /// Profile, Files, Memory, Edit and Delete for this Bot.
     private var moreMenu: some View {
         Button {
-            showsSessionSheet = true
+            _ = sheetMachine.handle(.openSession)
         } label: {
             // A title as well as the symbol, for the side rail's overflow.
             Label("More", systemImage: AidenChromeSymbols.overflowMenu)
@@ -547,30 +656,31 @@ struct AidenBotSessionChatView: View {
             title: bot?.name ?? "Bot",
             hasFiles: filesGrant != nil,
             hasMemory: isAdvertised(AidenBotHostFeature.memory),
-            hasAdvanced: true,
             canDelete: tools.canDelete,
             isDeleting: false
         )
     }
 
     private func runPendingSessionAction() {
-        guard let action = pendingSessionAction else { return }
-        pendingSessionAction = nil
-        switch action {
-        case .profile:
-            isShowingProfile = true
-        case .files:
-            presentedFilesGrant = filesGrant
-        case .memory:
-            profileOpensMemory = true
-            isShowingProfile = true
-        case .advanced:
-            isShowingAdvanced = true
-        case .delete:
-            isConfirmingDelete = true
-        case .rename, .fork, .readAloud:
-            // A durable Bot's chat has no rename, forks or read aloud today.
-            break
+        for effect in sheetMachine.handle(.sessionDismissed) {
+            guard case .runSessionAction(let action) = effect else { continue }
+            switch action {
+            case .profile:
+                pushRoute = .profile(opens: nil)
+            case .files:
+                if let grant = filesGrant {
+                    _ = sheetMachine.handle(.openFiles(grant))
+                }
+            case .memory:
+                pushRoute = .profile(opens: .memory)
+            case .edit:
+                pushRoute = .profile(opens: .edit)
+            case .delete:
+                isConfirmingDelete = true
+            case .rename, .fork, .readAloud:
+                // A durable Bot's chat has no rename, forks or read aloud today.
+                break
+            }
         }
     }
 
@@ -617,7 +727,7 @@ struct AidenBotSessionChatView: View {
             settledAvatar: bot == nil ? nil : settledAvatar
         ) {
             // Nothing to open until the Bot has loaded.
-            if bot != nil { isShowingProfile = true }
+            if bot != nil { pushRoute = .profile(opens: nil) }
         }
     }
 
@@ -650,7 +760,7 @@ struct AidenBotSessionChatView: View {
     /// capsule's status line says the same in words for VoiceOver.
     private var avatarHeader: some View {
         AidenChatHeaderAvatar {
-            isShowingProfile = true
+            if bot != nil { pushRoute = .profile(opens: nil) }
         } avatar: {
             if let bot {
                 AidenBotSettledAvatarState(signal: avatarSignal, onShownChange: { settledAvatar = $0 }) { state in
@@ -698,31 +808,50 @@ struct AidenBotSessionChatView: View {
                     // stack only estimates an unbuilt row's height, and a tall
                     // first row would keep the content size, and the return to
                     // the reading place, from ever settling.
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: AidenSpacing.m) {
                         if bot != nil { introHeader(model: model) }
-                        AidenTranscriptRowStack(spacing: 12, bottomAnchorID: "bottom") {
+                        AidenTranscriptRowStack(spacing: 0, bottomAnchorID: "bottom") {
                             if model.showsSkeleton {
                                 AidenBotSessionSkeletonBubbles(still: isUnreachable)
+                                    .padding(.bottom, AidenSpacing.m)
                             }
-                            ForEach(AidenBotTranscriptRow.rows(for: model.entries)) { row in
-                                rowView(row, model: model)
-                                    .id(row.id)
-                                    .onGeometryChange(for: CGRect.self) {
-                                        $0.frame(in: .named(AidenTranscriptRowSpace.name))
-                                    } action: { frame in
-                                        rowFrameChanged(frame, for: row.id, proxy: proxy)
-                                    }
-                                    .onDisappear { rowFrameChanged(nil, for: row.id, proxy: proxy) }
-                            }
+                            AidenBotSettledTranscriptRows(
+                                model: model,
+                                entriesRevision: model.entriesRevision,
+                                introStartedAt: bot != nil ? model.conversationStartedAt : nil,
+                                botName: bot?.name ?? String(localized: "Bot"),
+                                hasBot: bot != nil,
+                                canWrite: canWrite,
+                                canQuote: canQuoteIntoComposer,
+                                canRequestConnections: canRequestConnections,
+                                canRespondToProposals: canRespondToProposals,
+                                supportsBotPeerExchanges: ownerConnection?.server?.supportsBotPeerExchanges == true,
+                                retryableFailedTurnID: model.retryableFailedTurn?.id,
+                                canRetryFailedTurn: canWrite && model.canSend && model.hasLoaded,
+                                canSwitchModelOnFailedTurn: canWrite && !model.isRunning && model.hasLoaded,
+                                isRetryingFailedTurn: model.inFlight.contains(.retry),
+                                sentConnectionRequests: model.sentConnectionRequests,
+                                respondingProposals: model.respondingProposals,
+                                respondingBotUX: model.respondingBotUX,
+                                revealedFooterID: footerReveal.shownID,
+                                copiedMessageID: copiedMessageID,
+                                onTapMessage: { messageID in revealFooter { $0.tapMessage(messageID) } },
+                                onTouchFooter: { revealFooter { $0.touchFooter() } },
+                                onCopyMessage: { message in copyMessage(message) },
+                                onSelectText: { text in selectTextRequest = AidenSelectTextRequest(text: text) },
+                                onAskAbout: canQuoteIntoComposer ? { selection in quoteIntoComposer(selection) } : nil,
+                                onSwitchModel: canWrite ? { pushRoute = .settings(.model) } : nil,
+                                onOpenMemory: { pushRoute = .profile(opens: .memory) },
+                                onOpenPeerExchange: { exchangeID in _ = sheetMachine.handle(.openPeerExchange(exchangeID)) },
+                                onRowFrame: { id, frame in rowFrameChanged(frame, for: id, proxy: proxy) }
+                            )
+                            .equatable()
                             AidenBotSessionPartialRow(model: model) { partial in
                                 assistantBubble(partial, interrupted: false, isStreaming: true)
+                                    .padding(.top, AidenSpacing.m)
                             }
-                            ForEach(model.queued, id: \.submissionId) { message in
-                                queuedBubble(message)
-                            }
-                            ForEach(model.outgoing) { message in
-                                outgoingBubble(message, model: model)
-                            }
+                            queuedRows(model)
+                            outgoingRows(model)
                             ForEach(model.openIssues.filter { issue in
                                 issue.isAvailable(accessRequests: ownerConnection?.installation.hasNegotiatedAccess(to: .botAccessRequests) == true)
                             }) { issue in
@@ -733,22 +862,27 @@ struct AidenBotSessionChatView: View {
                                     isBusy: model.actingIssue?.id == issue.id,
                                     onAct: { action in Task { await model.actOnIssue(issue, action: action) } }
                                 )
+                                .padding(.top, AidenSpacing.m)
                                 .id("issue:\(issue.id)")
                             }
                             if let approval = model.approval {
                                 approvalCard(approval, model: model)
+                                    .padding(.top, AidenSpacing.m)
                             } else if let answered = model.approvalAnsweredButton {
                                 AidenApprovalAnsweredLine(button: answered)
+                                    .padding(.top, AidenSpacing.m)
                             }
                             AidenBotStatusLineView(model: model)
+                                .padding(.top, AidenSpacing.s)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, AidenSpacing.xl)
+                    .padding(.vertical, AidenSpacing.m)
+                    .aidenReadableColumn()
                     .coordinateSpace(.named(AidenTranscriptRowSpace.name))
                     .background {
                         AidenChatScrollObserver(
-                            onFollowEvent: { follow.handle($0) },
+                            onFollowEvent: handleFollowEvent,
                             onMetrics: { follow.updateMetrics($0) }
                         )
                     }
@@ -787,7 +921,10 @@ struct AidenBotSessionChatView: View {
                     for: .sizeChanges
                 )
                 .scrollDismissesKeyboard(.interactively)
-                .gesture(AidenTranscriptTap { composerSession.putAwayKeyboard() })
+                .gesture(AidenTranscriptTap {
+                    composerSession.putAwayKeyboard()
+                    revealFooter { $0.tapTranscript() }
+                })
                 .aidenReportsTranscriptFit(to: follow)
                 .aidenOnComposerInsetChange { followIfAtEnd(proxy) }
                 .onChange(of: model.approval?.waitId) { _, waitId in
@@ -795,13 +932,13 @@ struct AidenBotSessionChatView: View {
                     composerSession.putAwayKeyboard()
                     followIfAtEnd(proxy)
                 }
-                .onChange(of: model.entries.count) { _, _ in followIfAtEnd(proxy) }
+                .onChange(of: model.entriesRevision) { _, _ in followIfAtEnd(proxy) }
                 .background {
                     AidenBotSessionPartialFollow(model: model) { followIfAtEnd(proxy) }
                 }
                 .onChange(of: model.queued.count) { _, _ in followIfAtEnd(proxy) }
                 .onChange(of: model.outgoing.count) { _, _ in followIfAtEnd(proxy) }
-                .onChange(of: ownSendScroll) { _, _ in followIfAtEnd(proxy, userInitiated: true) }
+                .onChange(of: ownSendScroll) { _, _ in sendScroll(proxy) }
                 .onAppear { follow.setStreaming(model.isRunning) }
                 .onChange(of: reduceMotion, initial: true) { _, reduce in
                     model.pacesPartialReveal = !reduce
@@ -810,20 +947,76 @@ struct AidenBotSessionChatView: View {
                 .overlay(alignment: .bottom) {
                     if follow.showsJumpButton {
                         AidenChatJumpToLatestButton {
-                            followIfAtEnd(proxy, userInitiated: true)
+                            jumpToLatest(proxy)
                         }
                         .padding(.bottom, 10)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
                     }
                 }
+                .aidenAnimation(.fade, value: follow.showsJumpButton)
             }
         } else {
             ScrollView {
                 AidenBotSessionSkeletonBubbles(still: isUnreachable)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, AidenSpacing.xl)
+                    .padding(.vertical, AidenSpacing.m)
+                    .aidenReadableColumn()
             }
             .scrollDisabled(true)
         }
+    }
+
+    private var canQuoteIntoComposer: Bool {
+        guard let model else { return false }
+        return canCompose && model.canSend && !model.composerIsHeld && !model.composerHeldForPlan
+    }
+
+    private func quoteIntoComposer(_ selection: String) {
+        guard canQuoteIntoComposer,
+              let updated = AidenSelectionQuote.draft(quoting: selection, into: composerSession.text) else { return }
+        composerSession.text = updated
+        composerSession.raiseKeyboard()
+    }
+
+    private func revealFooter(_ change: (inout AidenMessageFooterReveal) -> Void) {
+        var next = footerReveal
+        change(&next)
+        guard next.shownID != footerReveal.shownID else {
+            footerReveal = next
+            return
+        }
+        withAidenMotion(.fade, reduceMotion: reduceMotion) { footerReveal = next }
+    }
+
+    private func copyMessage(_ message: AidenBotSessionMessage) {
+        guard !message.text.isEmpty else { return }
+        UIPasteboard.general.string = message.text
+        haptics?.play(.selection)
+        if message.role == .assistant {
+            copyFeedbackTask?.cancel()
+            copiedMessageID = message.id
+            copyFeedbackTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(1_800))
+                guard !Task.isCancelled else { return }
+                if copiedMessageID == message.id { copiedMessageID = nil }
+            }
+        } else {
+            AccessibilityNotification.Announcement("Copied").post()
+        }
+    }
+
+    private var pendingImageMessageAttachments: [AidenMessageAttachment] {
+        composerSession.attachments
+            .filter { $0.kind == .image }
+            .map {
+                AidenMessageAttachment(
+                    id: $0.id,
+                    name: $0.name,
+                    mimeType: $0.mimeType,
+                    kind: .image,
+                    size: $0.size
+                )
+            }
     }
 
     private func rowFrameChanged(_ frame: CGRect?, for id: String, proxy: ScrollViewProxy) {
@@ -862,9 +1055,55 @@ struct AidenBotSessionChatView: View {
         }
     }
 
-    private func followIfAtEnd(_ proxy: ScrollViewProxy, userInitiated: Bool = false) {
-        follow.scheduleFollowScroll(isUserInitiated: userInitiated, animated: false) { _ in
+    private func handleFollowEvent(_ event: AidenChatScrollPolicy.FollowEvent) {
+        switch event {
+        case .userScrollBegin, .userDragBegan:
+            clearSendScrollInFlight()
+        default:
+            break
+        }
+        follow.handle(event)
+    }
+
+    private func clearSendScrollInFlight() {
+        sendScrollReleaseTask?.cancel()
+        sendScrollReleaseTask = nil
+        isSendScrollInFlight = false
+    }
+
+    private func followIfAtEnd(_ proxy: ScrollViewProxy) {
+        guard !isSendScrollInFlight else { return }
+        follow.scheduleFollowScroll(isUserInitiated: false, animated: false) { _ in
             proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
+
+    private func sendScroll(_ proxy: ScrollViewProxy) {
+        sendScrollReleaseTask?.cancel()
+        isSendScrollInFlight = true
+        follow.scheduleSendScroll(reduceMotion: reduceMotion) { animation in
+            withAnimation(animation) {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+        }
+        let releaseDelayMs = reduceMotion ? 60 : 320
+        sendScrollReleaseTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(releaseDelayMs))
+            guard !Task.isCancelled else { return }
+            isSendScrollInFlight = false
+            sendScrollReleaseTask = nil
+        }
+    }
+
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        follow.scheduleFollowScroll(isUserInitiated: true, animated: true) { animated in
+            if animated {
+                withAidenMotion(.fade, reduceMotion: reduceMotion) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
         }
     }
 
@@ -879,141 +1118,93 @@ struct AidenBotSessionChatView: View {
         return false
     }
 
-    /// The chat couldn't start: a quiet hint with Try again, never an endless skeleton.
-    private var startFailureHint: some View {
-        HStack(spacing: 6) {
-            Text(AidenBotSessionCopy.unreachable)
-                .lineLimit(2)
-            Button(AidenBotSessionCopy.tryAgain) {
+    private var effectiveBannerConnectionState: AidenRemoteConnectionState {
+        if startFailed {
+            return .offline(message: AidenBotSessionCopy.unreachable)
+        }
+        if let state = ownerConnection?.connectionState, state != .connected {
+            return state
+        }
+        if let model,
+           let hint = aidenBotConnectionHint(for: model, nowMs: Int(Date().timeIntervalSince1970 * 1_000)) {
+            switch hint {
+            case .connecting:
+                return .connecting
+            case let .unreachable(message):
+                return .offline(message: message)
+            }
+        }
+        return .connected
+    }
+
+    private var dockBanner: AidenDockBannerModel? {
+        _ = reconnectGraceTick
+        if let model,
+           model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000))?.display.phase == "reconnecting" {
+            return nil
+        }
+        let state = effectiveBannerConnectionState
+        let machineName = coordinator.machineName(of: openedOn) ?? String(localized: "your computer")
+        return AidenDockBannerModel(
+            state: state,
+            machineName: machineName,
+            gracePolicy: reconnectGrace
+        )
+    }
+
+    private func handleDockBannerAction(_ action: AidenDockBannerModel.Action) {
+        switch action {
+        case .retry:
+            haptics?.play(.selection)
+            reconnectGrace.update(for: .connecting, manualRetry: true)
+            reconnectGraceTick &+= 1
+            if startFailed {
                 startFailed = false
                 startAttempt += 1
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(palette.accent)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-            .buttonStyle(.plain)
-        }
-        .font(.footnote)
-        // Full strength: the glass under it takes on whatever scrolls behind,
-        // and a secondary tint fell under 3:1 on it.
-        .foregroundStyle(palette.foreground)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .contain)
-    }
-
-    @ViewBuilder
-    private func rowView(_ row: AidenBotTranscriptRow, model: AidenBotSessionModel) -> some View {
-        switch row {
-        case let .entry(entry):
-            entryView(entry, model: model)
-        case let .memoryUpdated(_, texts):
-            AidenBotMemoryUpdatedCaption(texts: texts) {
-                profileOpensMemory = true
-                isShowingProfile = true
-            }
-            .disabled(bot == nil)
-        }
-    }
-
-    @ViewBuilder
-    private func entryView(_ entry: AidenBotSessionEntry, model: AidenBotSessionModel) -> some View {
-        switch entry {
-        case let .message(message):
-            if message.role == .user {
-                VStack(alignment: .trailing, spacing: 4) {
-                    if let label = message.label {
-                        Label(label, systemImage: "clock")
-                            .font(.caption)
-                            .foregroundStyle(palette.secondary)
-                    }
-                    Text(message.text)
-                        .foregroundStyle(palette.foreground)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .textSelection(.enabled)
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 48)
             } else {
-                assistantBubble(message.text, interrupted: message.interrupted)
-            }
-        case let .connectCard(card):
-            if card.status != .dismissed {
-                AidenBotConnectCardView(
-                    card: card,
-                    canRequest: canRequestConnections,
-                    requestSent: model.sentConnectionRequests.contains(card.pluginId)
-                ) {
-                    Task { await model.requestConnection(pluginId: card.pluginId) }
+                Task {
+                    await ownerConnection?.connect(errorReporting: .none)
+                    await model?.load()
                 }
             }
-        case .notice:
-            Text(AidenBotSessionCopy.sessionReset)
-                .font(.footnote)
-                .foregroundStyle(palette.secondary)
-                .frame(maxWidth: .infinity)
-        case let .failedTurn(turn):
-            AidenBotFailedTurnCard(
-                canRetry: model.retryableFailedTurn?.id == turn.id && canWrite && model.canSend && model.hasLoaded,
-                isBusy: model.inFlight.contains(.retry),
-                onRetry: { Task { await model.retry() } }
-            )
-        case .memoryUpdate:
-            // Rendered by `rowView` as one caption per run of updates.
-            EmptyView()
-        case let .routineProposal(card):
-            AidenBotRoutineProposalCardView(
-                card: card,
-                canRespond: canRespondToProposals,
-                isBusy: model.respondingProposals.contains(card.proposalId),
-                onRespond: { decision in
-                    Task { await model.respondToProposal(card.proposalId, decision: decision) }
-                }
-            )
-        case let .settingsChange(change):
-            AidenBotSettingsChangeCardView(
-                change: change,
-                botName: bot?.name ?? "This Bot",
-                canRespond: canWrite,
-                isBusy: model.respondingBotUX.contains(change.id),
-                onRespond: { decision in Task { await model.respondToSettingsChange(change, decision: decision) } }
-            )
-        case let .skillProposal(proposal):
-            AidenBotSkillProposalCardView(
-                proposal: proposal,
-                canRespond: canWrite,
-                isBusy: model.respondingBotUX.contains(proposal.id),
-                onRespond: { decision in Task { await model.respondToSkillProposal(proposal, decision: decision) } }
-            )
-        case let .lesson(lesson):
-            AidenBotLessonCardView(
-                lesson: lesson,
-                canRespond: canWrite,
-                isBusy: model.respondingBotUX.contains(lesson.id),
-                onRespond: { decision in Task { await model.respondToLesson(lesson, decision: decision) } },
-                onUndo: { Task { await model.removeLesson(lesson) } }
-            )
-        case let .memoryTidy(tidy):
-            AidenBotMemoryTidyLine(
-                tidy: tidy,
-                canUndo: canWrite && !model.respondingBotUX.contains(tidy.id),
-                onUndo: { Task { await model.undoMemoryTidy(tidy) } }
-            )
-        case let .peer(peer):
-            if ownerConnection?.server?.supportsBotPeerExchanges == true {
-                AidenBotPeerTranscriptRow(peer: peer) { peerExchangeID = peer.exchangeId }
+        case .pairAgain:
+            haptics?.play(.selection)
+            dismiss()
+        }
+    }
+
+    @ViewBuilder
+    private func queuedRows(_ model: AidenBotSessionModel) -> some View {
+        let queued = model.queued
+        let cornersPlan = AidenUserBubbleCorners.plan(
+            queued.map { AidenUserBubbleCorners.Member(isQueued: $0.mode == .queue, hasAttachmentsAbove: false, endsRun: false) }
+        )
+        ForEach(Array(queued.enumerated()), id: \.element.submissionId) { index, message in
+            let corners = cornersPlan[index] ?? .single
+            queuedLook(message.text, mode: message.mode, corners: corners)
+                .padding(.top, corners.joinsAbove ? AidenUserBubbleCorners.stackSpacing : AidenSpacing.m)
+        }
+    }
+
+    @ViewBuilder
+    private func outgoingRows(_ model: AidenBotSessionModel) -> some View {
+        let outgoing = model.outgoing
+        let cornersPlan = AidenUserBubbleCorners.plan(
+            outgoing.map { message in
+                let look = model.look(of: message)
+                let isQueued: Bool = if case .queued(.queue) = look { true } else { false }
+                let isFailed = look == .failed
+                return AidenUserBubbleCorners.Member(
+                    isQueued: isQueued,
+                    hasAttachmentsAbove: !message.attachments.isEmpty,
+                    endsRun: isFailed
+                )
             }
-        case let .sharedImage(image):
-            // Revision 45: the image the Bot shared, read from the Mac when it is drawn.
-            AidenMessageImageAttachmentsView(
-                attachments: [image.attachment],
-                edge: .leading,
-                loadData: { attachment in await model.sharedImageData(entryId: attachment.id) }
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.trailing, 48)
+        )
+        ForEach(Array(outgoing.enumerated()), id: \.element.id) { index, message in
+            let corners = cornersPlan[index] ?? .single
+            outgoingBubble(message, model: model, corners: corners)
+                .padding(.top, corners.joinsAbove ? AidenUserBubbleCorners.stackSpacing : AidenSpacing.m)
         }
     }
 
@@ -1022,38 +1213,46 @@ struct AidenBotSessionChatView: View {
     private func pendingBubble<Caption: View>(
         _ text: String,
         faded: Bool,
+        corners: AidenUserBubbleCorners = .single,
         attachments: [AidenAttachmentReference] = [],
         @ViewBuilder caption: () -> Caption
     ) -> some View {
-        VStack(alignment: .trailing, spacing: 4) {
+        VStack(alignment: .trailing, spacing: AidenSpacing.xs) {
             if !attachments.isEmpty {
-                AidenBotAttachmentChips(attachments: attachments)
+                AidenBotAttachmentChips(
+                    attachments: attachments,
+                    sentArrivalTracker: sendArrivalTracker
+                )
             }
             // Waiting reads in the quieter text colour, which keeps 4.5:1 on the bubble.
             if !text.isEmpty {
-                Text(text)
-                    .foregroundStyle(faded ? Color(aidenHex: aidenBotPendingTextHex(palette)) : palette.foreground)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                AidenUserBubbleWidthLayout {
+                    AidenUserBubbleFoldView(accessibilityText: text) {
+                        Text(verbatim: text)
+                            .font(.body)
+                            .foregroundStyle(faded ? Color(aidenHex: aidenBotPendingTextHex(palette)) : palette.foreground)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, AidenSpacing.l)
+                    .padding(.vertical, 11)
+                    .background(palette.softFill, in: corners.shape(radius: 22))
+                }
             }
             caption()
                 .font(.caption)
                 .foregroundStyle(palette.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 48)
     }
 
-    /// A message the Mac holds until the reply finishes (Queue) or has already
-    /// joined the reply (Steer).
-    private func queuedBubble(_ message: AidenBotQueuedMessage) -> some View {
-        queuedLook(message.text, mode: message.mode)
-    }
-
-    private func queuedLook(_ text: String, mode: AidenStreamInputMode, attachments: [AidenAttachmentReference] = []) -> some View {
+    private func queuedLook(
+        _ text: String,
+        mode: AidenStreamInputMode,
+        corners: AidenUserBubbleCorners = .single,
+        attachments: [AidenAttachmentReference] = []
+    ) -> some View {
         // A queued message waits for the reply; a steer has already joined it.
-        pendingBubble(text, faded: mode == .queue, attachments: attachments) {
+        pendingBubble(text, faded: mode == .queue, corners: corners, attachments: attachments) {
             if mode == .queue {
                 Text(AidenBotSessionCopy.queued)
             }
@@ -1064,28 +1263,36 @@ struct AidenBotSessionChatView: View {
 
     /// The person's own message before the Mac's transcript shows it (R14).
     @ViewBuilder
-    private func outgoingBubble(_ message: AidenBotOutgoingMessage, model: AidenBotSessionModel) -> some View {
-        switch model.look(of: message) {
-        case .sending, .sent:
-            // It looks sent at once and stays that way while the Mac takes it:
-            // the status line carries the wait, and only a send that fails says so.
-            pendingBubble(message.text, faded: false, attachments: message.attachments) { EmptyView() }
-        case let .queued(mode):
-            queuedLook(message.text, mode: mode, attachments: message.attachments)
-        case .failed:
-            let expired = model.attachmentsExpired(message)
-            pendingBubble(message.text, faded: false, attachments: message.attachments) {
-                HStack(spacing: 6) {
-                    Label(
+    private func outgoingBubble(
+        _ message: AidenBotOutgoingMessage,
+        model: AidenBotSessionModel,
+        corners: AidenUserBubbleCorners = .single
+    ) -> some View {
+        let shouldAnimate = sendArrivalTracker.shouldAnimate(message.id)
+        Group {
+            switch model.look(of: message) {
+            case .sending, .sent:
+                // It looks sent at once and stays that way while the Mac takes it:
+                // the status line carries the wait, and only a send that fails says so.
+                pendingBubble(message.text, faded: false, corners: corners, attachments: message.attachments) { EmptyView() }
+            case let .queued(mode):
+                queuedLook(message.text, mode: mode, corners: corners, attachments: message.attachments)
+            case .failed:
+                let expired = model.attachmentsExpired(message)
+                pendingBubble(message.text, faded: false, corners: corners, attachments: message.attachments) {
+                    let statusLabel = Label(
                         expired ? AidenBotSessionCopy.attachmentsExpired : AidenBotSessionCopy.couldNotSend,
                         systemImage: "exclamationmark.circle.fill"
                     )
-                        .labelStyle(.titleAndIcon)
-                        .foregroundStyle(palette.danger)
-                    Text("·")
-                        .accessibilityHidden(true)
-                    Button {
+                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(palette.dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    let retryButton = Button {
                         if expired {
+                            sendArrivalTracker.complete(message.id)
+                            for attachment in message.attachments where attachment.kind == .image {
+                                sendArrivalTracker.complete("att:\(attachment.id)")
+                            }
                             // The words go back in the composer; the files are picked again.
                             if let text = model.reattach(message.id, into: composerSession.text) {
                                 composerSession.text = text
@@ -1102,7 +1309,11 @@ struct AidenBotSessionChatView: View {
                             .contentShape(Rectangle())
                     }
                     .disabled(!canCompose)
-                    Button {
+                    let discardButton = Button {
+                        sendArrivalTracker.complete(message.id)
+                        for attachment in message.attachments where attachment.kind == .image {
+                            sendArrivalTracker.complete("att:\(attachment.id)")
+                        }
                         model.discardSend(message.id)
                     } label: {
                         Image(systemName: "xmark")
@@ -1111,19 +1322,51 @@ struct AidenBotSessionChatView: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(AidenBotSessionCopy.removeMessage)
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            statusLabel
+                            Text("·")
+                                .accessibilityHidden(true)
+                            retryButton
+                            discardButton
+                        }
+                        VStack(alignment: .trailing, spacing: AidenSpacing.xs) {
+                            statusLabel
+                            HStack(spacing: 6) {
+                                retryButton
+                                discardButton
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                .accessibilityElement(children: .contain)
             }
-            .accessibilityElement(children: .contain)
+        }
+        .aidenUserSendArrival(active: shouldAnimate) {
+            let messageID = message.id
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(320))
+                sendArrivalTracker.complete(messageID)
+            }
         }
     }
 
     private func assistantBubble(_ text: String, interrupted: Bool, isStreaming: Bool = false) -> some View {
-        AidenMarkdownView(content: text, isStreaming: isStreaming)
-            .foregroundStyle(palette.foreground)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .opacity(interrupted ? 0.7 : 1)
-            .accessibilityHint(interrupted ? "This answer was cut off" : "")
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            AidenMarkdownView(content: text, isStreaming: isStreaming)
+                .foregroundStyle(palette.foreground)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(interrupted ? 0.78 : 1)
+            if interrupted {
+                Label("Interrupted", systemImage: "pause.circle")
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.warningText)
+                    .accessibilityIdentifier("bot.reply.interrupted")
+            }
+        }
+        .accessibilityHint(interrupted ? "This answer was cut off" : "")
     }
 
     private var dockContent: AidenDockContent {
@@ -1153,8 +1396,6 @@ struct AidenBotSessionChatView: View {
                 above: {
                     if let model {
                         dockNotices(model)
-                    } else if startFailed {
-                        startFailureHint
                     }
                 },
                 footer: {
@@ -1166,7 +1407,9 @@ struct AidenBotSessionChatView: View {
                 composer: { config in
                     if let model { composer(model, config: config) }
                 }
-            )
+            ),
+            banner: dockBanner,
+            onBannerAction: handleDockBannerAction
         )
     }
 
@@ -1223,7 +1466,7 @@ struct AidenBotSessionChatView: View {
             if let count = approval.alwaysCount, model.allowedSupported {
                 Text("You’ve allowed this \(count) times in the last 2 weeks.").font(.footnote).foregroundStyle(palette.secondary)
                 Button("Always allow for \(bot?.name ?? "Bot")") { Task { await model.answerApproval(.allow, scope: .always) } }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                     .disabled(!canRespondToApprovals || !model.canAnswerApproval)
             }
             // The workspace chat's approval card. Allow is hidden when the
@@ -1247,13 +1490,6 @@ struct AidenBotSessionChatView: View {
     /// What the Bot keeps above its footer cards, whatever holds the composer's place.
     @ViewBuilder
     private func dockNotices(_ model: AidenBotSessionModel) -> some View {
-        if let hint = aidenBotConnectionHint(for: model, nowMs: Int(Date().timeIntervalSince1970 * 1_000)) {
-            // It floats over the transcript too, so it sits on glass to stay readable.
-            connectionHint(hint, model: model)
-                .padding(.horizontal, 14)
-                .aidenChromeGlass(in: Capsule())
-                .accessibilityIdentifier("aiden.connection-hint")
-        }
         // An offline Bot keeps its composer for the outbox, so its question stays
         // in view above it until the machine can take an answer.
         if dockContent != .question {
@@ -1281,7 +1517,7 @@ struct AidenBotSessionChatView: View {
         if let notice = model.accessSuccessNotice {
             Text(notice)
                 .font(.footnote)
-                .foregroundStyle(palette.success)
+                .foregroundStyle(palette.successText)
                 .accessibilityIdentifier("bot_access_success_notice")
         }
     }
@@ -1319,7 +1555,7 @@ struct AidenBotSessionChatView: View {
             AidenBotNeedsModelCard(
                 botName: bot?.name ?? "this Bot",
                 canSetUp: canWrite,
-                onSetUp: { isShowingAdvanced = true }
+                onSetUp: { pushRoute = .settings(.model) }
             )
         } else if model.isPaused {
             AidenBotPausedCard(
@@ -1335,33 +1571,9 @@ struct AidenBotSessionChatView: View {
                 canAct: canWrite,
                 onResume: { Task { await model.resume() } },
                 onDismiss: { Task { await model.dismiss() } },
-                canOpenAdvanced: true,
-                onOpenAdvanced: { isShowingAdvanced = true }
+                onReviewAccess: { pushRoute = .settings(.access) }
             )
         }
-    }
-
-    /// A quiet line above the composer, never a blocking screen (R14).
-    private func connectionHint(_ hint: AidenBotConnectionHint, model: AidenBotSessionModel) -> some View {
-        HStack(spacing: 6) {
-            switch hint {
-            case .connecting:
-                Text(AidenBotSessionCopy.connecting)
-            case let .unreachable(message):
-                Text(message)
-                    .lineLimit(2)
-                Button(AidenBotSessionCopy.tryAgain) { Task { await model.load() } }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                    .buttonStyle(.plain)
-            }
-        }
-        .font(.footnote)
-        .foregroundStyle(palette.secondary)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .contain)
     }
 
     /// The draft clears at once and the bubble shows (R14); a refused message
@@ -1397,8 +1609,21 @@ struct AidenBotSessionChatView: View {
         // The person's own message scrolls into view wherever they were reading.
         ownSendScroll += 1
         Task {
-            if !(await model.send(text, whenBusy: mode)), composerSession.text.isEmpty {
-                composerSession.text = text
+            var markedIDs: [String] = []
+            let sent = await model.send(text, whenBusy: mode) { enqueued in
+                markedIDs.append(enqueued.id)
+                sendArrivalTracker.markSent(enqueued.id)
+                for attachment in enqueued.attachments where attachment.kind == .image {
+                    let key = "att:\(attachment.id)"
+                    markedIDs.append(key)
+                    sendArrivalTracker.markSent(key)
+                }
+            }
+            if !sent {
+                for id in markedIDs { sendArrivalTracker.complete(id) }
+                if composerSession.text.isEmpty {
+                    composerSession.text = text
+                }
             }
         }
     }
@@ -1409,15 +1634,15 @@ struct AidenBotSessionChatView: View {
     private func busyPill(_ model: AidenBotSessionModel) -> some View {
         let available = canCompose && model.canSend && !model.composerHeldForPlan
         let enabled = available && composerSession.hasContent && !model.isPreparingAttachments
-        return AidenBotBusyPill(
+        return AidenComposerRunInputPill(
             title: busyMode.busyLabel,
             actionLabel: busyMode.busyActionLabel,
-            isAvailable: available,
             canSubmit: enabled,
             onSubmit: { submit(model, whenBusy: busyMode) },
             modeMenu: {
                 ForEach(AidenStreamInputMode.busyModes, id: \.self) { mode in
                     Button {
+                        if busyMode != mode { haptics?.play(.selection) }
                         busyMode = mode
                     } label: {
                         if busyMode == mode {
@@ -1431,6 +1656,7 @@ struct AidenBotSessionChatView: View {
                 }
             }
         )
+        .disabled(!available)
     }
 
     /// The shared surface: the +, the field and the send controls on one row.
@@ -1472,8 +1698,8 @@ struct AidenBotSessionChatView: View {
                 )
             }
         }
-        .animation(
-            reduceMotion ? nil : .smooth(duration: 0.28),
+        .aidenAnimation(
+            .change,
             value: composerSession.attachments.isEmpty && model.stagingAttachments.isEmpty
         )
     }
@@ -1522,28 +1748,12 @@ struct AidenBotSessionChatView: View {
             },
             onCancelStaging: { id in
                 model.cancelStagingAttachment(id: id)
+            },
+            onPreviewPending: { attachment in
+                guard attachment.kind == .image else { return }
+                pendingAttachmentPreview = AidenAttachmentGallerySelection(id: attachment.id)
             }
         )
-    }
-
-    private func attachmentPickerOverlay(_ model: AidenBotSessionModel) -> some View {
-        AidenAttachmentPickerOverlay(
-            picker: attachmentPicker,
-            attachmentCapacity: model.attachmentCapacity,
-            canChoosePhotos: true,
-            isBotChat: false,
-            isBusy: model.isPreparingAttachments || !canWrite,
-            attachmentButtonCenter: attachButtonCenter,
-            composerTopY: composerTopY,
-            onUnavailableBotPhotos: {},
-            onChooseFiles: { isFileImporterPresented = true },
-            onCaptureCameraPhoto: { data in attachCapturedPhoto(data, model: model) },
-            onCommitPhotos: { attachSelectedPhotos(model) },
-            onPickQuickPhoto: { selection in attachQuickPhoto(selection, model: model) }
-        )
-        .allowsHitTesting(attachmentPicker.isPresented)
-        .accessibilityHidden(!attachmentPicker.isPresented)
-        .zIndex(20)
     }
 
     private func toggleAttachmentPicker(_ model: AidenBotSessionModel) {
@@ -1552,13 +1762,11 @@ struct AidenBotSessionChatView: View {
             return
         }
         guard canCompose, canWrite, model.canAttach else { return }
-        composerSession.putAwayKeyboard()
         attachmentPicker.openMenu()
     }
 
     private func openQuickPhotos(_ model: AidenBotSessionModel) {
         guard canCompose, canWrite, model.canAttach, !attachmentPicker.isPresented else { return }
-        composerSession.putAwayKeyboard()
         attachmentPicker.openQuickPhotos()
     }
 
@@ -1596,8 +1804,8 @@ struct AidenBotSessionChatView: View {
         model.stageAndAttach([.cameraCapture(data)])
     }
 
-    private func attachFiles(_ result: Result<[URL], Error>) {
-        guard let model, canWrite, case let .success(urls) = result, !urls.isEmpty else { return }
+    private func attachImportedFiles(_ urls: [URL]) {
+        guard let model, canWrite, !urls.isEmpty else { return }
         let items = urls.map(AidenAttachmentStageItem.fileURL)
         model.rawImageUploads = rawImageUploadsGranted
         model.stageAndAttach(items)
@@ -1611,7 +1819,7 @@ struct AidenBotSessionChatView: View {
             // the conversation its last view left running.
             startFailed = false
             model = running
-            feedOpenedWith = parts.feedOpenedWith
+            running.setHapticsActive(isChatVisible)
             running.setResumeForegroundVisit(active: resumeVisitIsActive)
             await loadSummary()
             return
@@ -1634,8 +1842,10 @@ struct AidenBotSessionChatView: View {
             allowedSupported: ownerConnection?.installation.hasNegotiatedAccess(to: .botAllowed) == true,
             plansSupported: ownerConnection?.installation.hasNegotiatedAccess(to: .botPlans) == true,
             isOwnerRetained: { [coordinator] in coordinator.isRetained(context) },
-            speech: client
+            speech: client,
+            haptics: coordinator.haptics
         )
+        model.setHapticsActive(isChatVisible)
         model.setResumeForegroundVisit(active: resumeVisitIsActive)
         model.routineModelsSupported = { [coordinator] in
             coordinator.botServer(on: context.instanceId)?.supportsBotRoutineModels == true
@@ -1658,7 +1868,7 @@ struct AidenBotSessionChatView: View {
             hostOffersBotUX: ownerConnection?.installation.offersBotUX == true,
             showToolActivity: showToolActivity
         )
-        feedOpenedWith = aidenBotSessionFeedGrants(ownerConnection?.installation)
+        let initialGrants = aidenBotSessionFeedGrants(ownerConnection?.installation)
         // G24: a hand-off that arrives while the person is away from this
         // chat (the app went to the background) alerts once, on this phone.
         let instanceID = context.instanceId
@@ -1682,10 +1892,9 @@ struct AidenBotSessionChatView: View {
         self.model = model
         composerSession.draftOwner = model
         composerSession.attachmentOwner = model
-        parts.feedOpenedWith = feedOpenedWith
         // Nothing waits on another: the first snapshot, the stream (with the
         // outbox it sends) and the Bot's detail start together.
-        parts.run(model, for: startKey)
+        parts.run(model, for: startKey, grants: initialGrants)
         await loadSummary()
     }
 
@@ -1877,23 +2086,524 @@ private struct AidenBotSessionSkeletonBubbles: View {
     }
 }
 
+/// Pure layout planner for settled durable Bot transcript rows: computes
+/// centered day/pause dividers (`AidenTranscriptDayDividerPolicy`), grouped
+/// consecutive user bubble corners (`AidenUserBubbleCorners`), and exact row
+/// spacing (4pt between consecutive user bubbles, 12pt otherwise).
+enum AidenBotTranscriptLayout {
+    struct Item: Equatable, Identifiable {
+        let id: String
+        let row: AidenBotTranscriptRow
+        let corners: AidenUserBubbleCorners?
+        let dayDivider: AidenTranscriptDayDividerPolicy.Divider?
+        let topSpacing: CGFloat
+    }
+
+    static func items(
+        for entries: [AidenBotSessionEntry],
+        introStartedAt: Date?,
+        now: Date = .now,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> [Item] {
+        let rows = AidenBotTranscriptRow.rows(for: entries)
+        var dividers: [AidenTranscriptDayDividerPolicy.Divider?] = Array(repeating: nil, count: rows.count)
+        var previousDate = introStartedAt
+        for (index, row) in rows.enumerated() {
+            guard case let .entry(.message(message)) = row,
+                  let date = message.createdAt?.date else { continue }
+            dividers[index] = AidenTranscriptDayDividerPolicy.divider(
+                for: date,
+                after: previousDate,
+                now: now,
+                calendar: calendar,
+                locale: locale
+            )
+            previousDate = date
+        }
+        let members: [AidenUserBubbleCorners.Member?] = rows.enumerated().map { index, row in
+            guard case let .entry(.message(message)) = row, message.role == .user else { return nil }
+            return AidenUserBubbleCorners.Member(
+                isQueued: false,
+                hasAttachmentsAbove: dividers[index] != nil || message.label != nil,
+                endsRun: false
+            )
+        }
+        let cornersPlan = AidenUserBubbleCorners.plan(members)
+        return rows.indices.map { index in
+            let row = rows[index]
+            let corners = cornersPlan[index]
+            let divider = dividers[index]
+            let topSpacing: CGFloat
+            if index == 0 {
+                topSpacing = 0
+            } else if divider != nil {
+                topSpacing = AidenSpacing.xl
+            } else if corners?.joinsAbove == true {
+                topSpacing = AidenUserBubbleCorners.stackSpacing
+            } else {
+                topSpacing = AidenSpacing.m
+            }
+            return Item(
+                id: row.id,
+                row: row,
+                corners: corners,
+                dayDivider: divider,
+                topSpacing: topSpacing
+            )
+        }
+    }
+
+    private static let linkDetector: NSDataDetector? = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue
+    )
+
+    /// Extracts distinct allowed web URLs from message text for zero-network
+    /// link context menu actions (`Open in Safari`, `Copy Link`, `Share…`).
+    static func webLinks(in text: String, limit: Int = 3) -> [URL] {
+        guard text.contains("://"), let detector = linkDetector else {
+            return []
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var seen: Set<String> = []
+        var result: [URL] = []
+        for match in detector.matches(in: text, options: [], range: range) {
+            guard let url = match.url,
+                  AidenLinkPolicy.isWebLink(url),
+                  !AidenLinkPolicy.isUnsafeScheme(url),
+                  seen.insert(url.absoluteString).inserted else { continue }
+            result.append(url)
+            if result.count >= limit { break }
+        }
+        return result
+    }
+}
+
+/// Settled Bot transcript rows wrapped in an `Equatable` view keyed by
+/// `entriesRevision` so streaming partial ticks skip every settled row in O(1).
+private struct AidenBotSettledTranscriptRows: View, Equatable {
+    let model: AidenBotSessionModel
+    let entriesRevision: UInt64
+    let introStartedAt: Date?
+    let botName: String
+    let hasBot: Bool
+    let canWrite: Bool
+    let canQuote: Bool
+    let canRequestConnections: Bool
+    let canRespondToProposals: Bool
+    let supportsBotPeerExchanges: Bool
+    let retryableFailedTurnID: String?
+    let canRetryFailedTurn: Bool
+    let canSwitchModelOnFailedTurn: Bool
+    let isRetryingFailedTurn: Bool
+    let sentConnectionRequests: Set<String>
+    let respondingProposals: Set<String>
+    let respondingBotUX: Set<String>
+    let revealedFooterID: String?
+    let copiedMessageID: String?
+    let onTapMessage: (String) -> Void
+    let onTouchFooter: () -> Void
+    let onCopyMessage: (AidenBotSessionMessage) -> Void
+    let onSelectText: (String) -> Void
+    let onAskAbout: ((String) -> Void)?
+    let onSwitchModel: (() -> Void)?
+    let onOpenMemory: () -> Void
+    let onOpenPeerExchange: (String) -> Void
+    let onRowFrame: (String, CGRect?) -> Void
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model
+            && lhs.entriesRevision == rhs.entriesRevision
+            && lhs.introStartedAt == rhs.introStartedAt
+            && lhs.botName == rhs.botName
+            && lhs.hasBot == rhs.hasBot
+            && lhs.canWrite == rhs.canWrite
+            && lhs.canQuote == rhs.canQuote
+            && lhs.canRequestConnections == rhs.canRequestConnections
+            && lhs.canRespondToProposals == rhs.canRespondToProposals
+            && lhs.supportsBotPeerExchanges == rhs.supportsBotPeerExchanges
+            && lhs.retryableFailedTurnID == rhs.retryableFailedTurnID
+            && lhs.canRetryFailedTurn == rhs.canRetryFailedTurn
+            && lhs.canSwitchModelOnFailedTurn == rhs.canSwitchModelOnFailedTurn
+            && lhs.isRetryingFailedTurn == rhs.isRetryingFailedTurn
+            && lhs.sentConnectionRequests == rhs.sentConnectionRequests
+            && lhs.respondingProposals == rhs.respondingProposals
+            && lhs.respondingBotUX == rhs.respondingBotUX
+            && lhs.revealedFooterID == rhs.revealedFooterID
+            && lhs.copiedMessageID == rhs.copiedMessageID
+            && (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil)
+            && (lhs.onSwitchModel == nil) == (rhs.onSwitchModel == nil)
+    }
+
+    var body: some View {
+        let items = AidenBotTranscriptLayout.items(
+            for: model.entries,
+            introStartedAt: introStartedAt,
+            calendar: calendar,
+            locale: locale
+        )
+        ForEach(items) { item in
+            VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                if let divider = item.dayDivider {
+                    AidenTranscriptDayDivider(divider: divider)
+                }
+                rowView(item)
+            }
+            .padding(.top, item.topSpacing)
+            .id(item.id)
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .named(AidenTranscriptRowSpace.name))
+            } action: { frame in
+                onRowFrame(item.id, frame)
+            }
+            .onDisappear { onRowFrame(item.id, nil) }
+        }
+    }
+
+    @ViewBuilder
+    private func rowView(_ item: AidenBotTranscriptLayout.Item) -> some View {
+        switch item.row {
+        case let .entry(entry):
+            entryView(entry, corners: item.corners ?? .single)
+        case let .memoryUpdated(_, texts):
+            AidenBotMemoryUpdatedCaption(texts: texts, onOpen: onOpenMemory)
+                .disabled(!hasBot)
+        }
+    }
+
+    @ViewBuilder
+    private func entryView(_ entry: AidenBotSessionEntry, corners: AidenUserBubbleCorners) -> some View {
+        switch entry {
+        case let .message(message):
+            if message.role == .user {
+                settledUserRow(message, corners: corners)
+            } else {
+                settledAssistantRow(message)
+            }
+        case let .connectCard(card):
+            if card.status != .dismissed {
+                AidenBotConnectCardView(
+                    card: card,
+                    canRequest: canRequestConnections,
+                    requestSent: sentConnectionRequests.contains(card.pluginId)
+                ) {
+                    Task { await model.requestConnection(pluginId: card.pluginId) }
+                }
+            }
+        case .notice:
+            Text(AidenBotSessionCopy.sessionReset)
+                .font(.footnote)
+                .foregroundStyle(palette.secondary)
+                .frame(maxWidth: .infinity)
+        case let .failedTurn(turn):
+            let isNewestTurn = retryableFailedTurnID == turn.id || model.entries.last?.id == turn.id
+            let canRetryThisTurn = retryableFailedTurnID == turn.id && canRetryFailedTurn
+            AidenBotFailedTurnCard(
+                canRetry: canRetryThisTurn,
+                isBusy: isNewestTurn && isRetryingFailedTurn,
+                onRetry: { Task { await model.retry() } },
+                onSwitchModel: isNewestTurn && canSwitchModelOnFailedTurn ? onSwitchModel : nil
+            )
+        case .memoryUpdate:
+            EmptyView()
+        case let .routineProposal(card):
+            AidenBotRoutineProposalCardView(
+                card: card,
+                canRespond: canRespondToProposals,
+                isBusy: respondingProposals.contains(card.proposalId),
+                onRespond: { decision in
+                    Task { await model.respondToProposal(card.proposalId, decision: decision) }
+                }
+            )
+        case let .settingsChange(change):
+            AidenBotSettingsChangeCardView(
+                change: change,
+                botName: botName,
+                canRespond: canWrite,
+                isBusy: respondingBotUX.contains(change.id),
+                onRespond: { decision in Task { await model.respondToSettingsChange(change, decision: decision) } }
+            )
+        case let .skillProposal(proposal):
+            AidenBotSkillProposalCardView(
+                proposal: proposal,
+                canRespond: canWrite,
+                isBusy: respondingBotUX.contains(proposal.id),
+                onRespond: { decision in Task { await model.respondToSkillProposal(proposal, decision: decision) } }
+            )
+        case let .lesson(lesson):
+            AidenBotLessonCardView(
+                lesson: lesson,
+                canRespond: canWrite,
+                isBusy: respondingBotUX.contains(lesson.id),
+                onRespond: { decision in Task { await model.respondToLesson(lesson, decision: decision) } },
+                onUndo: { Task { await model.removeLesson(lesson) } }
+            )
+        case let .memoryTidy(tidy):
+            AidenBotMemoryTidyLine(
+                tidy: tidy,
+                canUndo: canWrite && !respondingBotUX.contains(tidy.id),
+                onUndo: { Task { await model.undoMemoryTidy(tidy) } }
+            )
+        case let .peer(peer):
+            if supportsBotPeerExchanges {
+                AidenBotPeerTranscriptRow(peer: peer) { onOpenPeerExchange(peer.exchangeId) }
+            }
+        case let .sharedImage(image):
+            // Revision 45: the image the Bot shared, read from the Mac when it is drawn.
+            AidenMessageImageAttachmentsView(
+                attachments: [image.attachment],
+                edge: .leading,
+                loadData: { attachment in await model.sharedImageData(entryId: attachment.id) }
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, 48)
+        }
+    }
+
+    private func selectableText(for message: AidenBotSessionMessage) -> String {
+        message.role == .assistant ? AidenMarkdownDocument.plainText(from: message.text) : message.text
+    }
+
+    private func accessibilityTimestampValue(for message: AidenBotSessionMessage) -> String {
+        guard let date = message.createdAt?.date else { return "" }
+        return AidenMessageTimestamp.accessibilityLabel(for: date, calendar: calendar, locale: locale)
+    }
+
+    @ViewBuilder
+    private func messageContextMenu(for message: AidenBotSessionMessage) -> some View {
+        let trimmed = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            Button {
+                onCopyMessage(message)
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+            }
+            Button {
+                onSelectText(selectableText(for: message))
+            } label: {
+                Label("Select Text", systemImage: "selection.pin.in.out")
+            }
+            if let onAskAbout {
+                Button {
+                    onAskAbout(selectableText(for: message))
+                } label: {
+                    Label("Ask About This", systemImage: "text.bubble")
+                }
+            }
+        }
+        let links = AidenBotTranscriptLayout.webLinks(in: message.text)
+        if let firstLink = links.first {
+            Divider()
+            if links.count == 1 {
+                AidenLinkContextMenuItems(url: firstLink)
+            } else {
+                ForEach(links, id: \.absoluteString) { url in
+                    Menu(url.host() ?? url.absoluteString) {
+                        AidenLinkContextMenuItems(url: url)
+                    }
+                }
+            }
+        }
+    }
+
+    private func settledUserRow(_ message: AidenBotSessionMessage, corners: AidenUserBubbleCorners) -> some View {
+        let canCopy = !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .trailing, spacing: AidenSpacing.xs) {
+                if let label = message.label {
+                    Label(label, systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondary)
+                }
+                AidenUserBubbleWidthLayout {
+                    AidenUserBubbleFoldView(accessibilityText: message.text) {
+                        Text(verbatim: message.text)
+                            .font(.body)
+                            .foregroundStyle(palette.foreground)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.horizontal, AidenSpacing.l)
+                    .padding(.vertical, 11)
+                    .background(palette.softFill, in: corners.shape(radius: 22))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .contextMenu { messageContextMenu(for: message) }
+            .gesture(AidenMessageTap { onTapMessage(message.id) })
+            .accessibilityActions {
+                if canCopy {
+                    Button("Copy message") { onCopyMessage(message) }
+                    Button("Select text") { onSelectText(selectableText(for: message)) }
+                    if let onAskAbout {
+                        Button("Ask about this") { onAskAbout(selectableText(for: message)) }
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("You")
+            .accessibilityValue(accessibilityTimestampValue(for: message))
+
+            if revealedFooterID == message.id {
+                AidenBotMessageFooter(
+                    isUser: true,
+                    date: message.createdAt?.date,
+                    canCopy: canCopy,
+                    onCopy: { onCopyMessage(message) },
+                    onTouch: onTouchFooter
+                )
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private func settledAssistantRow(_ message: AidenBotSessionMessage) -> some View {
+        let canCopy = !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                AidenMarkdownView(content: message.text, isStreaming: false)
+                    .foregroundStyle(palette.foreground)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(message.interrupted ? 0.78 : 1)
+                if message.interrupted {
+                    Label("Interrupted", systemImage: "pause.circle")
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.warningText)
+                        .accessibilityIdentifier("bot.reply.interrupted")
+                }
+            }
+            .contextMenu { messageContextMenu(for: message) }
+            .gesture(AidenMessageTap { onTapMessage(message.id) })
+            .accessibilityActions {
+                if canCopy {
+                    Button("Copy response") { onCopyMessage(message) }
+                    Button("Select text") { onSelectText(selectableText(for: message)) }
+                    if let onAskAbout {
+                        Button("Ask about this") { onAskAbout(selectableText(for: message)) }
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(botName)
+            .accessibilityValue(accessibilityTimestampValue(for: message))
+            .accessibilityHint(message.interrupted ? "This answer was cut off" : "")
+
+            HStack(spacing: AidenSpacing.s) {
+                if canCopy {
+                    AidenReplyCopyGlyph(copied: copiedMessageID == message.id) {
+                        onCopyMessage(message)
+                    }
+                }
+                if revealedFooterID == message.id, let date = message.createdAt?.date {
+                    Text(AidenMessageTimestamp.label(for: date, calendar: calendar, locale: locale))
+                        .font(.caption)
+                        .foregroundStyle(palette.secondary)
+                        .accessibilityLabel(AidenMessageTimestamp.accessibilityLabel(for: date, calendar: calendar, locale: locale))
+                        .transition(.opacity)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .gesture(AidenTranscriptTap(onTap: onTouchFooter))
+        }
+    }
+}
+
+/// Compact timestamp + copy footer shown when tapping a settled user message.
+private struct AidenBotMessageFooter: View {
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
+    let isUser: Bool
+    let date: Date?
+    let canCopy: Bool
+    let onCopy: () -> Void
+    let onTouch: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if isUser { Spacer(minLength: 0) }
+            if let date {
+                Text(AidenMessageTimestamp.label(for: date, calendar: calendar, locale: locale))
+                    .accessibilityLabel(AidenMessageTimestamp.accessibilityLabel(for: date, calendar: calendar, locale: locale))
+            }
+            if canCopy {
+                Button(action: onCopy) {
+                    Image(systemName: "doc.on.doc")
+                        .frame(
+                            minWidth: AidenSettingsTokens.minimumHitSize,
+                            minHeight: AidenSettingsTokens.minimumHitSize
+                        )
+                        .contentShape(Rectangle())
+                }
+                .padding(.vertical, -AidenSpacing.s)
+                .accessibilityLabel(isUser ? "Copy message" : "Copy response")
+            }
+            if !isUser { Spacer(minLength: 0) }
+        }
+        .font(.caption)
+        .foregroundStyle(palette.secondary)
+        .buttonStyle(.borderless)
+        .frame(minHeight: AidenMessageFooter.minimumHeight)
+        .contentShape(Rectangle())
+        .gesture(AidenTranscriptTap(onTap: onTouch))
+    }
+}
+
 /// The status line while a Bot works (spec §12): a native activity mark and the
 /// shared word, plus the elapsed time after 20 seconds. No steps, no Stop.
+/// Gated on `tabPresence.isShowing && scenePhase == .active` so hidden tabs or
+/// backgrounded scenes never fire periodic timer wakes, and immediately shows
+/// `"Stopping…"` with a still mark the moment Stop is tapped.
 struct AidenBotStatusLineView: View {
     let model: AidenBotSessionModel
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.scenePhase) private var scenePhase
     @State private var announcer = AidenBotStatusAnnouncer()
+    @State private var frozenNow = Date()
     @ScaledMetric(relativeTo: .subheadline) private var markSize: CGFloat = 18
+
+    private var isLive: Bool {
+        AidenTurnElapsed.shouldTickLiveTimer(
+            isTabShowing: tabPresence.isShowing,
+            scenePhase: scenePhase
+        )
+    }
+
+    /// True when the person just tapped Stop and the stream is still reachable;
+    /// yields to `"Reconnecting"` if the stream drops mid-stop so reconnect
+    /// status and retry affordances are never masked.
+    static func showsImmediateStopping(model: AidenBotSessionModel) -> Bool {
+        (model.isStopping || model.inFlight.contains(.stop)) && !model.isStreamDown
+    }
+
+    private var isStoppingImmediately: Bool {
+        Self.showsImmediateStopping(model: model)
+    }
 
     var body: some View {
         // Whether the line shows changes with the session, not the clock.
-        let shown = model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000)) != nil
+        let shown = isStoppingImmediately || model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000)) != nil
         Group {
-            // The clock ticks only while the line can show (FR-m1).
-            if model.statusLineTicks {
-                ticking
+            if isStoppingImmediately {
+                stoppingRow
+            } else if model.statusLineTicks {
+                // The clock ticks only while the line can show and the tab/scene are active (FR-m1).
+                if isLive {
+                    ticking
+                } else {
+                    statusRow(at: frozenNow)
+                }
             }
+        }
+        .onChange(of: isLive) { _, active in
+            if !active { frozenNow = Date() }
         }
         .onChange(of: shown) { _, visible in
             // A hidden line starts afresh: its next word is announced at once.
@@ -1901,26 +2611,53 @@ struct AidenBotStatusLineView: View {
         }
     }
 
+    private var stoppingRow: some View {
+        let label = String(localized: "Stopping…")
+        return HStack(spacing: AidenSpacing.s) {
+            AidenActivityMark(mark: .bounce, size: markSize, active: false, color: palette.secondary)
+            Text(label)
+        }
+        .font(.subheadline)
+        .foregroundStyle(palette.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("bot.status.stopping")
+        .onAppear { announce(label) }
+    }
+
     private var ticking: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            if let line = model.statusLine(nowMs: Int(context.date.timeIntervalSince1970 * 1_000)) {
-                HStack(spacing: 8) {
-                    AidenActivityMark(mark: line.display.mark, size: markSize, color: palette.secondary)
-                    Text(line.display.word)
-                    if let elapsed = line.elapsed {
-                        Text("· \(elapsed)").monospacedDigit()
-                    }
+            statusRow(at: context.date)
+        }
+    }
+
+    @ViewBuilder
+    private func statusRow(at date: Date) -> some View {
+        if let line = model.statusLine(nowMs: Int(date.timeIntervalSince1970 * 1_000)) {
+            let isStoppingPhase = line.display.phase == "stopping"
+            let displayWord = isStoppingPhase ? String(localized: "Stopping…") : line.display.word
+            HStack(spacing: AidenSpacing.s) {
+                AidenActivityMark(
+                    mark: line.display.mark,
+                    size: markSize,
+                    active: !isStoppingPhase,
+                    color: palette.secondary
+                )
+                Text(displayWord)
+                if let elapsed = line.elapsed {
+                    Text("· \(elapsed)").monospacedDigit()
                 }
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // The accessible name is the word; the elapsed time is its value.
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(line.display.word)
-                .accessibilityValue(line.elapsed ?? "")
-                .accessibilityAddTraits(.updatesFrequently)
-                .onChange(of: line.display.word, initial: true) { _, word in announce(word) }
             }
+            .font(.subheadline)
+            .foregroundStyle(palette.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // The accessible name is the word; the elapsed time is its value.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(displayWord)
+            .accessibilityValue(line.elapsed ?? "")
+            .accessibilityAddTraits(.updatesFrequently)
+            .onChange(of: displayWord, initial: true) { _, word in announce(word) }
         }
     }
 
@@ -1932,7 +2669,10 @@ struct AidenBotStatusLineView: View {
         } else if let retry = offer.retryAfter {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(retry))
-                if let latest = model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000))?.display.word {
+                let latest: String? = isStoppingImmediately
+                    ? String(localized: "Stopping…")
+                    : model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000))?.display.word
+                if let latest {
                     announce(latest)
                 }
             }
@@ -1950,6 +2690,7 @@ struct AidenBotIssueCardView: View {
     let onAct: (AidenBotIssueAction) -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     private var symbol: String {
         switch issue.kind {
@@ -1962,32 +2703,34 @@ struct AidenBotIssueCardView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol)
-                .font(.title3)
-                .foregroundStyle(palette.foreground)
-                .frame(width: 40, height: 40)
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
+                Image(systemName: symbol)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.warningText)
+                    .accessibilityHidden(true)
                 Text(AidenBotSessionCopy.issueNeedsYou)
-                    .font(.caption.weight(.semibold))
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
                     .foregroundStyle(palette.secondary)
-                Text(issue.title)
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground)
-                if !issue.body.isEmpty {
-                    Text(issue.body)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.secondary)
-                }
-                actions
-                    .padding(.top, 4)
             }
-            Spacer(minLength: 0)
+            Text(issue.title)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+            if !issue.body.isEmpty {
+                Text(issue.body)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            actions
+                .padding(.top, AidenSpacing.xs)
         }
-        .padding(14)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(AidenSpacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
@@ -1996,67 +2739,97 @@ struct AidenBotIssueCardView: View {
         if issue.actions.isEmpty {
             // `open_settings` never crosses the wire: the rest is on the Mac.
             Text(AidenBotSessionCopy.issueOpenOnMac)
-                .font(.subheadline)
+                .aidenType(.control)
                 .foregroundStyle(palette.secondary)
         } else if canAct {
-            HStack(spacing: 10) {
-                ForEach(Array(issue.actions.enumerated()), id: \.offset) { index, action in
-                    Button(AidenBotSessionModel.issueActionTitle(action)) { onAct(action) }
-                        .modifier(AidenBotIssueButtonStyle(isPrimary: index == issue.actions.count - 1))
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AidenSpacing.s) { actionButtons }
+                VStack(alignment: .leading, spacing: AidenSpacing.s) { actionButtons }
             }
             .disabled(isBusy)
         } else {
             Text(AidenBotSessionCopy.finishOnMacReadOnly)
-                .font(.footnote)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
         }
     }
-}
-
-/// The last action is primary: it carries the solid fill; the other stays bordered.
-private struct AidenBotIssueButtonStyle: ViewModifier {
-    let isPrimary: Bool
 
     @ViewBuilder
-    func body(content: Content) -> some View {
-        if isPrimary {
-            content
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
-        } else {
-            content
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
+    private var actionButtons: some View {
+        ForEach(Array(issue.actions.enumerated()), id: \.offset) { index, action in
+            let isPrimary = index == issue.actions.count - 1
+            Button(AidenBotSessionModel.issueActionTitle(action)) {
+                haptics?.play(isPrimary ? .selection : .soft)
+                onAct(action)
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: isPrimary ? .primary : .soft))
         }
     }
 }
 
-/// `I couldn't finish that reply.`, with Retry on the newest failed turn.
+/// `I couldn't finish that reply.`, with 1-tap Retry on the newest failed turn
+/// and Switch model recovery matching Workspace run-error recovery.
 struct AidenBotFailedTurnCard: View {
     let canRetry: Bool
     let isBusy: Bool
     let onRetry: () -> Void
+    var onSwitchModel: (() -> Void)? = nil
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(AidenBotSessionCopy.failedTurn, systemImage: "exclamationmark.circle")
-                .foregroundStyle(palette.foreground)
-            if canRetry {
-                Button(AidenBotSessionCopy.retry, action: onRetry)
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .aidenSolidFillTint()
-                    .disabled(isBusy)
+        VStack(alignment: .leading, spacing: AidenSpacing.m) {
+            Label {
+                Text(AidenBotSessionCopy.failedTurn)
+                    .aidenType(.rowTitle)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(palette.dangerText)
+                    .accessibilityHidden(true)
+            }
+            if canRetry || onSwitchModel != nil {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AidenSpacing.s) { actions }
+                    VStack(alignment: .leading, spacing: AidenSpacing.s) { actions }
+                }
             }
         }
-        .padding(16)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("bot.failedTurn.card")
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if canRetry {
+            Button {
+                haptics?.play(.selection)
+                onRetry()
+            } label: {
+                ZStack {
+                    Text(AidenBotSessionCopy.retry).opacity(isBusy ? 0 : 1)
+                    if isBusy {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+            .disabled(isBusy)
+        }
+        if let onSwitchModel {
+            Button("Switch model") {
+                haptics?.play(.selection)
+                onSwitchModel()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            .disabled(isBusy)
+        }
     }
 }
 
@@ -2067,44 +2840,62 @@ struct AidenBotInterruptedCard: View {
     let canAct: Bool
     let onResume: () -> Void
     let onDismiss: () -> Void
-    var canOpenAdvanced = true
-    var onOpenAdvanced: () -> Void = {}
+    var onReviewAccess: () -> Void = {}
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(AidenBotSessionCopy.interrupted, systemImage: "pause.circle")
-                .foregroundStyle(palette.foreground)
+        VStack(alignment: .leading, spacing: AidenSpacing.m) {
+            Label {
+                Text(AidenBotSessionCopy.interrupted)
+                    .aidenType(.rowTitle)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "pause.circle")
+                    .foregroundStyle(palette.warningText)
+                    .accessibilityHidden(true)
+            }
             if isAccessBlocked {
                 Text(AidenBotSessionCopy.accessChanged)
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 10) {
-                if isAccessBlocked {
-                    if canOpenAdvanced {
-                        Button(AidenBotSessionCopy.openAdvanced, action: onOpenAdvanced)
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
-                            .aidenSolidFillTint()
-                    }
-                } else {
-                    Button(AidenBotSessionCopy.resume, action: onResume)
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .aidenSolidFillTint()
-                }
-                Button(AidenBotSessionCopy.dismiss, action: onDismiss)
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AidenSpacing.s) { actions }
+                VStack(alignment: .leading, spacing: AidenSpacing.s) { actions }
             }
             .disabled(isBusy || !canAct)
         }
-        .padding(16)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if isAccessBlocked {
+            Button(AidenBotSessionCopy.reviewAccess) {
+                haptics?.play(.selection)
+                onReviewAccess()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+        } else {
+            Button(AidenBotSessionCopy.resume) {
+                haptics?.play(.selection)
+                onResume()
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+        }
+        Button(AidenBotSessionCopy.dismiss) {
+            haptics?.play(.soft)
+            onDismiss()
+        }
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
     }
 }
 
@@ -2117,34 +2908,40 @@ struct AidenBotNeedsModelCard: View {
     let onSetUp: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(AidenBotSessionCopy.needsModel, systemImage: "cpu")
-                .font(.headline)
-                .foregroundStyle(palette.foreground)
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            Label {
+                Text(AidenBotSessionCopy.needsModel)
+                    .aidenType(.rowTitle)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.warningText)
+            } icon: {
+                Image(systemName: "cpu")
+                    .foregroundStyle(palette.warningText)
+                    .accessibilityHidden(true)
+            }
             Text(AidenBotSessionCopy.needsModelDetail(botName: botName))
-                .font(.footnote)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if canSetUp {
-                Button(AidenBotSessionCopy.setUp, action: onSetUp)
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .aidenSolidFillTint()
+                Button(AidenBotSessionCopy.setUp) {
+                    haptics?.play(.selection)
+                    onSetUp()
+                }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+                .padding(.top, AidenSpacing.xs)
             } else {
                 Text(AidenBotSessionCopy.needsModelHint)
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
             }
         }
-        .padding(16)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // The footer floats over the transcript: the soft fill sits on the canvas it was drawn on.
-        .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(palette.warning.opacity(0.12))
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 }
@@ -2157,28 +2954,31 @@ struct AidenBotConnectCardView: View {
     let onRequest: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: aidenBotConnectionSymbol(iconId: card.iconId))
-                .font(.title3)
-                .foregroundStyle(palette.foreground)
-                .frame(width: 40, height: 40)
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            Label {
                 Text(AidenBotSessionCopy.connectTitle(card.name))
-                    .font(.headline)
+                    .aidenType(.rowTitle)
+                    .fontWeight(.semibold)
                     .foregroundStyle(palette.foreground)
-                Text(card.reason)
-                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: aidenBotConnectionSymbol(iconId: card.iconId))
                     .foregroundStyle(palette.secondary)
-                status
+                    .accessibilityHidden(true)
             }
-            Spacer(minLength: 0)
+            Text(card.reason)
+                .aidenType(.control)
+                .foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            status
+                .padding(.top, AidenSpacing.xs)
         }
-        .padding(14)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(AidenSpacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
@@ -2187,23 +2987,24 @@ struct AidenBotConnectCardView: View {
         switch card.status {
         case .connected:
             Text(AidenBotSessionCopy.connected)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.success)
+                .aidenType(.control)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.successText)
         case .pending:
             if !canRequest {
                 Text(AidenBotSessionCopy.finishOnMacReadOnly)
-                    .font(.footnote)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
             } else if requestSent {
                 Button(AidenBotSessionCopy.checkYourMac) {}
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                     .disabled(true)
             } else {
-                Button(AidenBotSessionCopy.finishOnMac, action: onRequest)
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .aidenSolidFillTint()
+                Button(AidenBotSessionCopy.finishOnMac) {
+                    haptics?.play(.selection)
+                    onRequest()
+                }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
             }
         case .dismissed:
             EmptyView()
@@ -2220,25 +3021,37 @@ private enum AidenBotComposerCoordinateSpace {
 /// The photos and files on one of the person's own messages before the Mac shows it.
 struct AidenBotAttachmentChips: View {
     let attachments: [AidenAttachmentReference]
+    var sentArrivalTracker: AidenSendArrivalTracker? = nil
     @Environment(\.aidenPalette) private var palette
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(attachments) { attachment in
+                let arrivalKey = "att:\(attachment.id)"
+                let animatesImage = attachment.kind == .image && (sentArrivalTracker?.shouldAnimate(arrivalKey) == true)
                 Label(attachment.name, systemImage: attachment.kind == .image ? "photo" : "doc.text")
                     .font(.caption)
                     .lineLimit(1)
                     .foregroundStyle(palette.secondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(palette.raised, in: Capsule())
+                    .background(palette.softFill, in: Capsule())
+                    .aidenSentImageArrival(active: animatesImage) {
+                        let tracker = sentArrivalTracker
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(320))
+                            tracker?.complete(arrivalKey)
+                        }
+                    }
             }
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-/// The Bot's Steer or Queue control, the height of the composer's other controls.
+/// Compact legacy shim retained only for existing composer surface layout tests;
+/// durable Bot chat directly uses the shared `AidenComposerRunInputPill`.
+@available(*, deprecated, renamed: "AidenComposerRunInputPill")
 struct AidenBotBusyPill<ModeMenu: View>: View {
     @Environment(\.aidenPalette) private var palette
     @AidenComposerActionSize private var actionSize
@@ -2257,15 +3070,15 @@ struct AidenBotBusyPill<ModeMenu: View>: View {
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 14)
                 .frame(minHeight: actionSize)
-                .foregroundStyle(canSubmit ? palette.onFillAccent : palette.secondary)
-                // Inside the glass pill a quiet tint, not a second raised surface.
-                .background(canSubmit ? palette.fillAccent : palette.foreground.opacity(0.08), in: Capsule())
+                .foregroundStyle(canSubmit ? palette.foreground : palette.secondary)
+                .background(palette.softFill, in: Capsule())
         } primaryAction: {
             onSubmit()
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .disabled(!isAvailable)
+        .aidenAnimation(.fade, value: canSubmit)
         .accessibilityLabel(actionLabel)
         .accessibilityHint("Touch and hold to choose Steer or Queue")
     }
@@ -2274,7 +3087,7 @@ struct AidenBotBusyPill<ModeMenu: View>: View {
 /// Who the coordinator counts as showing a Bot chat's machine.
 private final class AidenBotChatOnScreen {}
 
-/// Where a Bot chat's tools go. Profile, Advanced, Files and Delete all read and
+/// Where a Bot chat's tools go. Profile, its settings, Files and Delete all read and
 /// write `machine`, the chat's own.
 @MainActor
 struct AidenBotSessionTools {
@@ -2284,7 +3097,7 @@ struct AidenBotSessionTools {
 
     func profile(
         _ bot: AidenBotSummary,
-        opensMemory: Bool,
+        opensFirst: AidenBotProfilePage? = nil,
         onChanged: @escaping () -> Void,
         onDeleted: @escaping () -> Void,
         onChat: @escaping () -> Void = {},
@@ -2297,13 +3110,14 @@ struct AidenBotSessionTools {
             onChanged: onChanged,
             onDeleted: onDeleted,
             showsDismissButton: false,
-            opensMemory: opensMemory,
+            opensFirst: opensFirst,
             onChat: onChat,
             onVoice: onVoice
         )
     }
 
-    func advanced(
+    func settings(
+        _ page: AidenBotAdvancedPage,
         onSaved: @escaping (AidenBotDetail) -> Void,
         onSaveFailed: @escaping (String) -> Void
     ) -> AidenBotAdvancedView {
@@ -2311,6 +3125,7 @@ struct AidenBotSessionTools {
             coordinator: coordinator,
             machine: machine,
             botID: botID,
+            page: page,
             onSaved: onSaved,
             onSaveFailed: onSaveFailed
         )

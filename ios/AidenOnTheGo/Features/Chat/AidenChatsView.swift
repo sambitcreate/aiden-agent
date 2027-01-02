@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// A workspace's page: its name over the branch it is on, the Files, Git and
-/// Artifacts tiles, the one access switch, and the workspace's chats with the
-/// ones that are running marked.
+/// A workspace's page: its name over the branch it is on, one card with its
+/// files, Git and artifacts, and its chats as plain rows.
 struct AidenWorkspaceChatsView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     @Environment(\.aidenPalette) private var palette
@@ -17,11 +16,11 @@ struct AidenWorkspaceChatsView: View {
     /// its chat as a route on the stack, the same way.
     let onOpenChat: @MainActor (AidenHostObjectID) -> Void
     @State private var model: AidenWorkspaceChatsModel
-    @State private var access: AidenWorkspaceAccessModel
     @State private var openTool: AidenWorkspaceTool?
     @State private var renameChat: AidenChat?
     @State private var renameTitle = ""
     @State private var deleteChat: AidenChat?
+    @State private var pendingDelete: AidenPendingChatDelete?
     @State private var hapticScope = UUID()
     /// Set once the page has been on screen, so coming back to it reads the
     /// chats again: a chat opened from here may have been renamed or forked.
@@ -50,35 +49,42 @@ struct AidenWorkspaceChatsView: View {
             onChatUpdated: onChatUpdated,
             onChatRemoved: onChatRemoved
         ))
-        _access = State(initialValue: AidenWorkspaceAccessModel(saved: workspace.permission))
     }
 
-    private var branch: String? {
-        workspace.git?.branch ?? workspace.branchName
+    /// "feature/mobile on Studio Mac": the computer shows only with a choice of them.
+    private var place: String? {
+        AidenWorkspacePlace.text(
+            branch: workspace.git?.branch ?? workspace.branchName,
+            computer: coordinator.installationStore.installations.count > 1
+                ? coordinator.hosts.connection(for: owner.instanceId)?.installation.name : nil
+        )
     }
 
     var body: some View {
-        AidenLargeTitlePage("\(workspace.name)", subtitle: branch.map { "\($0)" }) {
-            VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                AidenBotActionTiles(tiles)
-                if !workspace.hasFolder {
-                    Text("This workspace has no folder, so it has no files or Git.")
-                        .aidenType(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-                }
+        AidenLargeTitlePage("\(workspace.name)", titleDisplayMode: .large) {
+            if let place {
+                Text(verbatim: place)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                    // Close under the title it belongs to.
+                    .padding(.top, -AidenSpacing.m)
             }
 
-            AidenWorkspaceAccessSection(access: access, isEnabled: canChangeAccess) { permission in
-                await save(permission)
+            AidenGroupedCard(
+                footer: workspace.hasFolder ? nil : "This workspace has no folder, so it has no files or Git."
+            ) {
+                toolRow(.files)
+                toolRow(.git)
+                toolRow(.artifacts)
             }
 
-            AidenSettingsSection("Chats") {
-                chatRows
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                AidenSectionCaption("Chats")
+                chats
             }
         }
         .refreshable { await model.load() }
-        .onChange(of: workspace.permission) { _, permission in access.adopt(permission) }
         // An owned workspace's chats don't follow the selection.
         .task(id: owner.instanceId) { await model.load() }
         .navigationDestination(item: $openTool) { tool in
@@ -99,10 +105,9 @@ struct AidenWorkspaceChatsView: View {
                         onOpenChat(chatID(created.id))
                     }
                 } label: {
-                    Image(systemName: "square.and.pencil")
+                    Label("New chat", systemImage: "square.and.pencil")
                 }
                 .disabled(!model.isConnected || model.isMutating)
-                .accessibilityLabel("New chat")
             }
         }
         .alert("Rename Chat", isPresented: Binding(
@@ -117,18 +122,23 @@ struct AidenWorkspaceChatsView: View {
                 Task { await model.rename(chat, to: renameTitle) }
             }
         }
-        .confirmationDialog("Delete this chat?", isPresented: Binding(
-            get: { deleteChat != nil },
-            set: { if !$0 { deleteChat = nil } }
-        ), titleVisibility: .visible) {
-            Button("Delete Chat", role: .destructive) {
-                guard let chat = deleteChat else { return }
-                deleteChat = nil
-                Task { await model.remove(chat) }
+        .aidenDeleteChatConfirm(pending: Binding(
+            get: { pendingDelete },
+            set: { next in
+                pendingDelete = next
+                if next == nil { deleteChat = nil }
             }
-            Button("Cancel", role: .cancel) { deleteChat = nil }
-        } message: {
-            Text("This permanently removes the chat from Aiden Agent.")
+        )) { target in
+            let chat = deleteChat
+            deleteChat = nil
+            guard let chat, chat.id == target.id.objectId else { return }
+            Task { await model.remove(chat) }
+        }
+        .onChange(of: deleteCandidateValidity) { _, isValid in
+            if !isValid, pendingDelete != nil {
+                pendingDelete = nil
+                deleteChat = nil
+            }
         }
         .alert("Aiden On The Go", isPresented: Binding(
             get: { model.presentedError != nil },
@@ -150,68 +160,77 @@ struct AidenWorkspaceChatsView: View {
         }
     }
 
-    private var tiles: [AidenBotActionTile] {
-        [
-            AidenBotActionTile(id: "files", symbol: "folder", title: "Files",
-                               isEnabled: AidenWorkspaceTool.files.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .files },
-            AidenBotActionTile(id: "git", symbol: "arrow.triangle.branch", title: "Git",
-                               badge: workspace.git?.uncommitted.flatMap { $0 > 0 ? "\($0)" : nil },
-                               isEnabled: AidenWorkspaceTool.git.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .git },
-            AidenBotActionTile(id: "artifacts", symbol: "square.on.square", title: "Artifacts",
-                               isEnabled: AidenWorkspaceTool.artifacts.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .artifacts },
-        ]
+    private func toolRow(_ tool: AidenWorkspaceTool) -> some View {
+        let changes = tool == .git ? workspace.git?.uncommitted ?? 0 : 0
+        return AidenSettingsRow(
+            title: tool.title,
+            accessory: changes > 0 ? .valueChevron("\(changes)") : .chevron
+        ) { openTool = tool }
+            .disabled(!tool.isAvailable(hasFolder: workspace.hasFolder))
+            .accessibilityLabel(Text(tool.title))
+            .accessibilityValue(changes > 0 ? Text("\(changes)") : Text(""))
+            .accessibilityIdentifier(tool.rawValue)
     }
 
-    private var canChangeAccess: Bool {
-        coordinator.holds(owner) && !coordinator.isMutating
-    }
-
-    @ViewBuilder private var chatRows: some View {
-        if model.chats.isEmpty, model.isLoading || !model.hasLoaded {
-            ForEach(0..<3, id: \.self) { index in
-                AidenSkeletonRow(titleWidth: [0.6, 0.45, 0.52][index], showsSubtitle: false)
-            }
-        } else if model.chats.isEmpty {
-            AidenSettingsRow(
-                icon: "bubble.left.and.bubble.right",
-                title: "No chats yet",
-                subtitle: "Start a chat in this workspace to control Aiden Agent."
-            )
-        } else {
-            ForEach(model.chats) { chat in
-                AidenWorkspaceChatRow(chat: chat, state: rowStates[chat.id]) {
-                    // Opened by the shell rather than a value link: a chat
-                    // another tab holds leaves it first.
-                    onOpenChat(chatID(chat.id))
+    @ViewBuilder private var chats: some View {
+        Group {
+            switch model.listing {
+            case .loading:
+                ForEach(0..<3, id: \.self) { index in
+                    AidenSkeletonRow(showsIcon: false, titleWidth: [0.6, 0.45, 0.52][index], showsSubtitle: false)
+                        // The skeleton's own padding is a card row's.
+                        .padding(.horizontal, AidenSettingsTokens.captionHPadding - AidenSettingsTokens.rowHPadding)
+                        .accessibilityHidden(index > 0)
                 }
-                .contextMenu {
-                    Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
-                    Button(role: .destructive) { deleteChat = chat } label: { Label("Delete", systemImage: "trash") }
+            case .failed:
+                AidenLoadFailureLine("Couldn't load these chats.", reason: model.loadFailure) { await model.load() }
+            case .empty:
+                Text("No chats yet")
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                    .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+            case .chats:
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.chats) { chat in
+                        AidenWorkspaceChatRow(chat: chat, state: rowStates[chat.id]) {
+                            // Opened by the shell rather than a value link: a chat
+                            // another tab holds leaves it first.
+                            onOpenChat(chatID(chat.id))
+                        }
+                        .contextMenu {
+                            Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
+                            Divider()
+                            Button(role: .destructive) { beginDelete(chat) } label: { Label("Delete", systemImage: "trash") }
+                                .disabled(!model.isConnected)
+                        }
+                        .transition(.opacity)
+                    }
                 }
             }
         }
-    }
-
-    /// Saves a confirmed access change on the workspace's own machine, behind
-    /// this phone's other changes to the workspace.
-    private func save(_ permission: AidenWorkspacePermission) async -> Bool {
-        let outcome = await coordinator.updateWorkspaceOutcome(workspace, permission: permission, on: owner)
-        if case .success = outcome {
-            coordinator.haptics.play(
-                .success,
-                scope: hapticScope,
-                dedupeKey: "workspace-access:\(workspace.id):\(workspace.revision)"
-            )
-            return true
-        }
-        // A refusal already played its error and left a notice on the
-        // workspace from the owner's save queue, so nothing more here.
-        return false
+        .aidenAnimation(.change, value: model.chats.map(\.id))
+        .aidenAnimation(.fade, value: model.listing)
     }
 
     /// One of this workspace's chats, on its machine.
     private func chatID(_ chatId: String) -> AidenHostObjectID {
         AidenHostObjectID(instanceId: owner.instanceId, deviceId: owner.deviceId, objectId: chatId)
+    }
+
+    private var deleteCandidateValidity: Bool {
+        guard let pending = pendingDelete else { return true }
+        return model.isConnected && model.chats.contains { $0.id == pending.id.objectId }
+    }
+
+    private func beginDelete(_ chat: AidenChat) {
+        deleteChat = chat
+        pendingDelete = AidenPendingChatDelete(
+            id: chatID(chat.id),
+            title: chat.displayTitle,
+            computerName: coordinator.hosts.connection(for: owner.instanceId)?.installation.name
+                ?? String(localized: "this computer")
+        )
     }
 
     private func beginRename(_ chat: AidenChat) {
@@ -220,10 +239,18 @@ struct AidenWorkspaceChatsView: View {
     }
 }
 
-/// The pages a workspace's tiles open.
+/// The pages a workspace's card opens.
 enum AidenWorkspaceTool: String, Hashable, Identifiable {
     case files, git, artifacts
     var id: String { rawValue }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .files: "Files"
+        case .git: "Git"
+        case .artifacts: "Artifacts"
+        }
+    }
 
     /// Files and Git read the workspace's folder. Artifacts are saved pages
     /// the Mac serves by workspace, so a workspace without a folder still
@@ -236,77 +263,43 @@ enum AidenWorkspaceTool: String, Hashable, Identifiable {
     }
 }
 
-/// A chat on the workspace page: the working spinner (the kit's working mark,
-/// as in the Inbox) while it runs, a soft "Needs you" chip while it waits on
-/// the person, else how long ago it changed. Rename and Delete sit in the
-/// row's context menu: the page scrolls as one card stack, not a `List`, so
-/// rows have no swipe actions.
+/// Where a workspace is, in one line.
+enum AidenWorkspacePlace {
+    /// "main on Studio Mac", or the one of them there is.
+    static func text(branch: String?, computer: String?) -> String? {
+        let branch = branch?.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch (branch?.isEmpty == false ? branch : nil, computer) {
+        case (let branch?, let computer?): return String(localized: "\(branch) on \(computer)")
+        case (let branch?, nil): return branch
+        case (nil, let computer): return computer
+        }
+    }
+}
+
+/// A chat on the workspace page: its name, what it waits for or that it's
+/// working, and when it last changed. Rename and Delete sit in the row's
+/// context menu: the page scrolls as one stack, not a `List`, so rows have no
+/// swipe actions.
 private struct AidenWorkspaceChatRow: View {
     let chat: AidenChat
     let state: AidenChatRowState?
     let action: () -> Void
 
-    @Environment(\.aidenPalette) private var palette
-
     var body: some View {
-        let isFork = chat.forkedFrom != nil
-        // A forked chat keeps the fork glyph the old list's title carried.
-        AidenSettingsRow(icon: isFork ? "arrow.triangle.branch" : "bubble.left", title: "\(chat.displayTitle)", action: action) {
-            switch AidenWorkspaceChatRowStates.mark(for: state) {
-            case .working:
-                AidenListRowMark(mark: .working)
-            case .needsYou:
-                AidenStatusChip("Needs you", tone: .warning)
-            case .time:
-                TimelineView(.periodic(from: .now, by: 30)) { context in
-                    Text(AidenInboxDuration.text(since: chat.updatedAt, now: context.date))
-                        .aidenType(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(palette.secondary)
-                }
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            Button(action: action) {
+                AidenTextRow(
+                    title: chat.displayTitle,
+                    status: AidenWorkspaceChatRowStates.status(for: state),
+                    time: AidenRowTime.text(for: chat.updatedAt, now: context.date),
+                    spokenTime: AidenRowTime.spoken(for: chat.updatedAt, now: context.date),
+                    marks: chat.forkedFrom == nil ? [] : [.fork]
+                )
             }
+            .buttonStyle(AidenTextRowButtonStyle())
         }
-        .accessibilityLabel(isFork ? Text("Fork, \(chat.displayTitle)") : Text(verbatim: chat.displayTitle))
-        .accessibilityValue(Text(state.map { $0 == .idle ? "" : $0.accessibilityLabel } ?? ""))
-    }
-}
-
-/// The access switch and what the chosen access lets Aiden do.
-private struct AidenWorkspaceAccessSection: View {
-    let access: AidenWorkspaceAccessModel
-    let isEnabled: Bool
-    let save: (AidenWorkspacePermission) async -> Bool
-
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.s) {
-            AidenSectionCaption("Access")
-            AidenPillSegmentedControl(
-                selection: Binding(get: { access.displayed }, set: { access.request($0) }),
-                options: AidenWorkspaceAccessModel.options,
-                accessibilityLabel: "Access"
-            ) { "\($0.shortTitle)" }
-            .disabled(!isEnabled || access.isSaving)
-            Text(access.displayed.detail)
-                .aidenType(.footnote)
-                .foregroundStyle(palette.secondary)
-                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-                .fixedSize(horizontal: false, vertical: true)
-                .contentTransition(.opacity)
-        }
-        .confirmationDialog(
-            access.pending.map { "Change access to \($0.title)?" } ?? "",
-            isPresented: Binding(get: { access.pending != nil }, set: { if !$0 { access.cancel() } }),
-            titleVisibility: .visible,
-            presenting: access.pending
-        ) { permission in
-            Button("Change to \(permission.title)") {
-                Task { await access.confirm(permission, update: save) }
-            }
-            Button("Cancel", role: .cancel) { access.cancel() }
-        } message: { permission in
-            Text(permission.detail)
-        }
+        // The page's margin is wider than the row's own, so the words line up
+        // with the heading over them.
+        .padding(.horizontal, AidenSettingsTokens.captionHPadding - AidenSpacing.s)
     }
 }

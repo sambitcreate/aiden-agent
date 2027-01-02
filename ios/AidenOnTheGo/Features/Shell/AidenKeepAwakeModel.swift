@@ -9,6 +9,192 @@ protocol AidenKeepAwakeTransport: Sendable {
 
 extension AidenRemoteClient: AidenKeepAwakeTransport {}
 
+/// What is known of one computer's keep-awake setting. Every read, save and
+/// change of computer takes the next token, so a token also says what came
+/// first: an answer from before the last save or computer is dropped.
+struct AidenKeepAwakeMachine: Equatable, Sendable {
+    typealias Token = UInt64
+
+    enum State: Equatable, Sendable {
+        /// Nothing is known, and nothing is being asked.
+        case unread
+        /// Its first read is out. The token is the newest read's.
+        case loading(Token)
+        /// It has no route, or never answered: there is no switch to show.
+        case unavailable
+        case ready(AidenKeepAwakeStatus, note: String?)
+        /// The switch already shows `to`; `from` is what the computer last held.
+        case saving(from: AidenKeepAwakeStatus, to: Bool, Token)
+    }
+
+    enum Event: Equatable, Sendable {
+        case computerChanged(Token)
+        case readBegan(Token)
+        /// What this phone saved, for a computer that hasn't answered yet.
+        case foundSavedCopy(Token, AidenKeepAwakeStatus)
+        case read(Token, AidenKeepAwakeStatus)
+        case readFailed(Token)
+        case readStopped(Token)
+        case readFoundNoRoute(Token)
+        /// The computer can't be asked.
+        case outOfReach
+        case flipped(Bool, Token)
+        case flippedOutOfReach(Bool)
+        case saved(Token, AidenKeepAwakeStatus)
+        /// The computer turned the change down, so it kept what it had.
+        case saveRefused(Token)
+        /// The save's own answer says nothing of what the computer holds, so it
+        /// was read again. `fresh` is nil when that failed too.
+        case saveReread(Token, fresh: AidenKeepAwakeStatus?, note: String?)
+        case saveFoundNoRoute(Token)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case save(Bool, over: AidenKeepAwakeStatus, Token)
+        case keepCopy(AidenKeepAwakeStatus)
+        case dropCopy
+    }
+
+    private(set) var state: State = .unread
+    private var fence: Token = 0
+
+    var status: AidenKeepAwakeStatus? {
+        switch state {
+        case .unread, .loading, .unavailable: nil
+        case .ready(let status, _), .saving(let status, _, _): status
+        }
+    }
+
+    var pendingEnabled: Bool? {
+        if case .saving(_, let enabled, _) = state { return enabled }
+        return nil
+    }
+
+    var note: String? {
+        if case .ready(_, let note) = state { return note }
+        return nil
+    }
+
+    var isLoading: Bool {
+        if case .loading = state { return true }
+        return false
+    }
+
+    var isUnavailable: Bool {
+        switch state {
+        case .unavailable: true
+        case .ready(let status, _): !status.supported
+        case .unread, .loading, .saving: false
+        }
+    }
+
+    /// Whether what was asked at `token` still says something of this computer.
+    func isCurrent(_ token: Token) -> Bool { token > fence }
+
+    func isSaving(_ token: Token) -> Bool {
+        if case .saving(_, _, token) = state { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.unread, .computerChanged(let token)), (.loading, .computerChanged(let token)),
+             (.unavailable, .computerChanged(let token)), (.ready, .computerChanged(let token)),
+             (.saving, .computerChanged(let token)):
+            fence = token
+            state = .unread
+            return []
+
+        case (.unread, .readBegan(let token)), (.loading, .readBegan(let token)):
+            state = .loading(token)
+            return []
+        // The row stays as it is until the read says otherwise.
+        case (.unavailable, .readBegan), (.ready, .readBegan):
+            return []
+        // The computer may answer it before it takes the save.
+        case (.saving, .readBegan(let token)):
+            fence = token
+            return []
+
+        case (.unread, .foundSavedCopy(let token, let status)), (.loading, .foundSavedCopy(let token, let status)),
+             (.unavailable, .foundSavedCopy(let token, let status)):
+            if token > fence { state = .ready(status, note: nil) }
+            return []
+        case (.ready, .foundSavedCopy), (.saving, .foundSavedCopy):
+            return []
+
+        case (.unread, .read(let token, let status)), (.loading, .read(let token, let status)),
+             (.unavailable, .read(let token, let status)), (.ready, .read(let token, let status)):
+            guard token > fence else { return [] }
+            state = .ready(status, note: nil)
+            return [.keepCopy(status)]
+        case (.unread, .readFoundNoRoute(let token)), (.loading, .readFoundNoRoute(let token)),
+             (.unavailable, .readFoundNoRoute(let token)), (.ready, .readFoundNoRoute(let token)):
+            guard token > fence else { return [] }
+            state = .unavailable
+            return [.dropCopy]
+        // A read that lands during a save may be from before it.
+        case (.saving, .read), (.saving, .readFoundNoRoute):
+            return []
+
+        case (.unread, .readFailed(let token)), (.loading, .readFailed(let token)):
+            if token > fence { state = .unavailable }
+            return []
+        case (.loading(let newest), .readStopped(let token)):
+            if token == newest { state = .unread }
+            return []
+        // A failed read keeps the value on screen, and a stopped one says nothing.
+        case (.unavailable, .readFailed), (.ready, .readFailed), (.saving, .readFailed),
+             (.unread, .readStopped), (.unavailable, .readStopped), (.ready, .readStopped), (.saving, .readStopped):
+            return []
+
+        case (.unread, .outOfReach), (.loading, .outOfReach):
+            state = .unavailable
+            return []
+        case (.unavailable, .outOfReach), (.ready, .outOfReach), (.saving, .outOfReach):
+            return []
+
+        case (.ready(let status, _), .flipped(let enabled, let token)):
+            guard status.supported, status.enabled != enabled else { return [] }
+            fence = token
+            state = .saving(from: status, to: enabled, token)
+            return [.save(enabled, over: status, token)]
+        case (.ready(let status, _), .flippedOutOfReach(let enabled)):
+            guard status.supported, status.enabled != enabled else { return [] }
+            state = .ready(status, note: AidenKeepAwakeModel.notConnected)
+            return []
+        case (.unread, .flipped), (.loading, .flipped), (.unavailable, .flipped), (.saving, .flipped),
+             (.unread, .flippedOutOfReach), (.loading, .flippedOutOfReach), (.unavailable, .flippedOutOfReach),
+             (.saving, .flippedOutOfReach):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+
+        case (.saving(_, _, let current), .saved(let token, let status)):
+            guard token == current else { return [] }
+            state = .ready(status, note: nil)
+            return [.keepCopy(status)]
+        case (.saving(let before, _, let current), .saveRefused(let token)):
+            guard token == current else { return [] }
+            state = .ready(before, note: AidenKeepAwakeModel.couldNotSave)
+            return []
+        case (.saving(let before, _, let current), .saveReread(let token, let fresh, let note)):
+            guard token == current else { return [] }
+            state = .ready(fresh ?? before, note: note)
+            return fresh.map { [.keepCopy($0)] } ?? []
+        case (.saving(_, _, let current), .saveFoundNoRoute(let token)):
+            guard token == current else { return [] }
+            state = .unavailable
+            return [.dropCopy]
+        // The save was for the computer this page showed before.
+        case (.unread, .saved), (.unread, .saveRefused), (.unread, .saveReread), (.unread, .saveFoundNoRoute),
+             (.loading, .saved), (.loading, .saveRefused), (.loading, .saveReread), (.loading, .saveFoundNoRoute),
+             (.unavailable, .saved), (.unavailable, .saveRefused), (.unavailable, .saveReread), (.unavailable, .saveFoundNoRoute),
+             (.ready, .saved), (.ready, .saveRefused), (.ready, .saveReread), (.ready, .saveFoundNoRoute):
+            return []
+        }
+    }
+}
+
 /// The Computer page's keep-awake switch (concept 22). It belongs to one
 /// computer at a time: another computer starts from the loading switch. A
 /// flip shows at once and is saved on a task the page doesn't own, so going
@@ -33,23 +219,21 @@ final class AidenKeepAwakeModel {
     @ObservationIgnored private var deviceId: String?
     @ObservationIgnored private let snapshotCache: AidenReadSnapshotCache?
     @ObservationIgnored private var hasComputer = false
-    /// Bumped when the computer changes: an answer for the old one is dropped.
-    @ObservationIgnored private var computerGeneration = 0
-    /// Bumped by each write: a read that started before it is older than the write.
-    @ObservationIgnored private var writeGeneration = 0
-    /// Bumped by each read, so only the newest read settles `isLoading`.
-    @ObservationIgnored private var readGeneration = 0
-    @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var machine = AidenKeepAwakeMachine()
+    @ObservationIgnored private var lastToken: AidenKeepAwakeMachine.Token = 0
+    @ObservationIgnored private var saveSlot = AidenTaskSlot<AidenKeepAwakeMachine.Token>()
+
+    var saveTask: Task<Void, Never>? { saveSlot.task }
 
     init(snapshotCache: AidenReadSnapshotCache? = nil) {
         self.snapshotCache = snapshotCache
     }
 
-    static let couldNotSave = String(localized: "Couldn't change keep-awake. Try again.")
+    nonisolated static let couldNotSave = String(localized: "Couldn't change keep-awake. Try again.")
     static let changedElsewhere = String(localized: "Keep-awake changed on the computer. It shows the computer's setting now.")
     /// A conflict whose follow-up read failed: the switch may not match the computer.
     static let changedElsewhereUnread = String(localized: "Keep-awake changed on the computer. Open this page again to see it.")
-    static let notConnected = String(localized: "Connect to this computer to change keep-awake.")
+    nonisolated static let notConnected = String(localized: "Connect to this computer to change keep-awake.")
 
     /// What the switch shows: the value being saved, else the computer's, else nil while loading.
     var isOn: Bool? { pendingEnabled ?? status?.enabled }
@@ -76,48 +260,38 @@ final class AidenKeepAwakeModel {
         transport: (any AidenKeepAwakeTransport)?
     ) async {
         adopt(computerId, deviceId: deviceId)
-        let computer = computerGeneration
-        let writes = writeGeneration
-        if status == nil, let snapshotCache, let computerId, let deviceId,
+        // Taken first, so a save made while the saved copy is read back is newer.
+        let token = nextToken()
+        if machine.status == nil, let snapshotCache, let computerId, let deviceId,
            let cached = await snapshotCache.load(
                AidenKeepAwakeStatus.self,
                key: AidenReadSnapshotKey.keepAwake,
                instanceId: computerId,
                deviceId: deviceId
-           ),
-           computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil {
-            status = cached.payload
-            isUnavailable = !cached.payload.supported
+           ) {
+            tell(.foundSavedCopy(token, cached.payload))
         }
+        // The page moved to another computer, or a save went out, meanwhile.
+        guard machine.isCurrent(token) else { return }
         guard let transport else {
-            if status == nil { isUnavailable = true }
-            isLoading = false
+            tell(.outOfReach)
             return
         }
-        readGeneration += 1
-        let read = readGeneration
-        let requestFence = computerId.flatMap { snapshotCache?.currentFence(for: $0) }
-        if status == nil { isLoading = true }
-        defer { if computer == computerGeneration, read == readGeneration { isLoading = false } }
+        let read = nextToken()
+        let copyFence = computerId.flatMap { snapshotCache?.currentFence(for: $0) }
+        tell(.readBegan(read))
         do {
             let loaded = try await transport.keepAwake()
-            guard computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil else { return }
-            status = loaded
-            isUnavailable = !loaded.supported
-            persistSnapshot(loaded, computerId: computerId, deviceId: deviceId, expectedFence: requestFence)
+            tell(.read(read, loaded), copyFence: copyFence)
         } catch {
-            guard computer == computerGeneration, !(error is CancellationError), !Task.isCancelled else { return }
-            // No route here (an older host or `aiden serve`): leave the row out.
-            if Self.isMissingRoute(error) {
-                status = nil
-                isUnavailable = true
-                removeSnapshot(computerId: computerId, deviceId: deviceId)
-                return
+            if error is CancellationError || Task.isCancelled {
+                tell(.readStopped(read))
+            } else if Self.isMissingRoute(error) {
+                // An older host or `aiden serve`: leave the row out.
+                tell(.readFoundNoRoute(read))
+            } else {
+                tell(.readFailed(read))
             }
-            // A failed re-read keeps the value already on screen; a first
-            // read that fails leaves the row out rather than offer a switch
-            // with no value.
-            if status == nil { isUnavailable = true }
         }
     }
 
@@ -125,80 +299,88 @@ final class AidenKeepAwakeModel {
     /// nothing was sent (no value yet, a save already running, no change).
     @discardableResult
     func setEnabled(_ enabled: Bool, transport: (any AidenKeepAwakeTransport)?) -> Task<Void, Never>? {
-        guard let current = status, current.supported, pendingEnabled == nil, current.enabled != enabled else { return nil }
         guard let transport else {
-            errorMessage = Self.notConnected
+            tell(.flippedOutOfReach(enabled))
             return nil
         }
-        pendingEnabled = enabled
-        errorMessage = nil
-        writeGeneration += 1
-        let computer = computerGeneration
-        // Not tied to the page: going Back must not cancel a change the
-        // switch already shows.
-        let task = Task { @MainActor in
-            await self.save(enabled, over: current, computer: computer, transport: transport)
+        var started: Task<Void, Never>?
+        for effect in handle(.flipped(enabled, nextToken())) {
+            guard case .save(let enabled, let current, let token) = effect else { continue }
+            // Not tied to the page: going Back must not cancel a change the
+            // switch already shows.
+            started = saveSlot.start(token) {
+                await self.save(enabled, over: current, token: token, transport: transport)
+            }
         }
-        saveTask = task
-        return task
+        return started
+    }
+
+    private func nextToken() -> AidenKeepAwakeMachine.Token {
+        lastToken += 1
+        return lastToken
+    }
+
+    private func handle(_ event: AidenKeepAwakeMachine.Event) -> [AidenKeepAwakeMachine.Effect] {
+        let effects = machine.handle(event)
+        if status != machine.status { status = machine.status }
+        if pendingEnabled != machine.pendingEnabled { pendingEnabled = machine.pendingEnabled }
+        if errorMessage != machine.note { errorMessage = machine.note }
+        if isLoading != machine.isLoading { isLoading = machine.isLoading }
+        if isUnavailable != machine.isUnavailable { isUnavailable = machine.isUnavailable }
+        return effects
+    }
+
+    /// `copyFence` is where the computer's saved copies stood when it was asked.
+    private func tell(_ event: AidenKeepAwakeMachine.Event, copyFence: UInt64? = nil) {
+        for effect in handle(event) {
+            switch effect {
+            case .keepCopy(let status):
+                persistSnapshot(status, computerId: computerId, deviceId: deviceId, expectedFence: copyFence)
+            case .dropCopy:
+                removeSnapshot(computerId: computerId, deviceId: deviceId)
+            case .save:
+                break
+            }
+        }
     }
 
     private func save(
         _ enabled: Bool,
         over current: AidenKeepAwakeStatus,
-        computer: Int,
+        token: AidenKeepAwakeMachine.Token,
         transport: any AidenKeepAwakeTransport
     ) async {
-        defer { if computer == computerGeneration { saveTask = nil } }
-        let requestFence = computerId.flatMap { snapshotCache?.currentFence(for: $0) }
+        defer { saveSlot.finish(token) }
+        let copyFence = computerId.flatMap { snapshotCache?.currentFence(for: $0) }
         do {
             let saved = try await transport.updateKeepAwake(revision: current.revision, enabled: enabled)
-            guard computer == computerGeneration else { return }
-            status = saved
-            pendingEnabled = nil
-            persistSnapshot(saved, computerId: computerId, deviceId: deviceId, expectedFence: requestFence)
+            tell(.saved(token, saved), copyFence: copyFence)
         } catch let error as AidenRemoteClientError where error.isRevisionConflict {
             // Changed on the computer since this page read it: show what the
             // computer holds now and say so, rather than overwrite it.
-            let fresh = await reread(computer: computer, transport: transport)
-            guard computer == computerGeneration else { return }
-            settle(fresh: fresh, over: current, message: fresh == nil ? Self.changedElsewhereUnread : Self.changedElsewhere)
-            if let fresh { persistSnapshot(fresh, computerId: computerId, deviceId: deviceId, expectedFence: requestFence) }
+            let fresh = await reread(for: token, transport: transport)
+            let note = fresh == nil ? Self.changedElsewhereUnread : Self.changedElsewhere
+            tell(.saveReread(token, fresh: fresh, note: note), copyFence: copyFence)
         } catch where Self.isMissingRoute(error) {
-            guard computer == computerGeneration else { return }
-            pendingEnabled = nil
-            status = nil
-            isUnavailable = true
-            removeSnapshot(computerId: computerId, deviceId: deviceId)
+            tell(.saveFoundNoRoute(token))
         } catch where Self.isRefusal(error) {
-            // The computer answered no: it kept what it had.
-            guard computer == computerGeneration else { return }
-            pendingEnabled = nil
-            status = current
-            errorMessage = Self.couldNotSave
+            tell(.saveRefused(token))
         } catch {
             // No answer (a timeout, a dropped connection, a stop): the write
             // may have landed. Ask the computer rather than guess, and say it
             // failed only when the computer doesn't hold the new value.
-            let fresh = await reread(computer: computer, transport: transport)
-            guard computer == computerGeneration else { return }
-            settle(fresh: fresh, over: current, message: fresh?.enabled == enabled ? nil : Self.couldNotSave)
-            if let fresh { persistSnapshot(fresh, computerId: computerId, deviceId: deviceId, expectedFence: requestFence) }
+            let fresh = await reread(for: token, transport: transport)
+            let note = fresh?.enabled == enabled ? nil : Self.couldNotSave
+            tell(.saveReread(token, fresh: fresh, note: note), copyFence: copyFence)
         }
     }
 
-    private func reread(computer: Int, transport: any AidenKeepAwakeTransport) async -> AidenKeepAwakeStatus? {
-        guard computer == computerGeneration else { return nil }
+    private func reread(
+        for token: AidenKeepAwakeMachine.Token,
+        transport: any AidenKeepAwakeTransport
+    ) async -> AidenKeepAwakeStatus? {
+        guard machine.isSaving(token) else { return nil }
         return try? await transport.keepAwake()
-    }
-
-    /// Shows what the computer holds, or the value from before the flip when
-    /// it couldn't be read.
-    private func settle(fresh: AidenKeepAwakeStatus?, over current: AidenKeepAwakeStatus, message: String?) {
-        status = fresh ?? current
-        isUnavailable = fresh.map { !$0.supported } ?? false
-        pendingEnabled = nil
-        errorMessage = message
     }
 
     /// The computer answered with a status: it read the write and refused it.
@@ -222,13 +404,9 @@ final class AidenKeepAwakeModel {
         hasComputer = true
         computerId = id
         self.deviceId = deviceId
-        computerGeneration += 1
-        status = nil
-        pendingEnabled = nil
-        errorMessage = nil
-        isLoading = false
-        isUnavailable = false
-        saveTask = nil
+        tell(.computerChanged(nextToken()))
+        // The save goes on over the computer it was made for.
+        saveSlot = AidenTaskSlot()
     }
 
     private func persistSnapshot(

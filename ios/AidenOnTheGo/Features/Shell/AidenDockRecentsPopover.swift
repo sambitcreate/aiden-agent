@@ -20,54 +20,55 @@ struct AidenDockHost: View {
     var scrubCoordinator: AidenDockScrubCoordinator? = nil
     /// Fired when horizontal scrubbing across the dock crosses into a different tab slot.
     var onScrubHoverChanged: (() -> Void)? = nil
+    /// Fired once when tapping the chosen tab opens its recents popover.
+    var onOpenRecents: (() -> Void)? = nil
     let recents: (AidenAppTab) -> AidenDockRecentsList
     /// A row was chosen in the tab's recents.
     let onOpen: (AidenAppTab, AidenAppRoute) -> Void
     /// Runs once the recents have gone, so what it presents has a clear screen.
     let onFooter: (AidenDockRecentsList.Footer) -> Void
 
-    @State private var open: AidenDockRecentsList?
+    /// The open list, and what its footer starts.
+    @State private var list = AidenSheetHandoff<AidenDockRecentsList, AidenDockRecentsList.Footer>()
     @State private var memo = Memo()
 
     /// What the host remembers without redrawing for it.
     private final class Memo {
         /// The dock's frame in the window, kept for the copy drawn over the scrim.
         var dockFrame = CGRect.zero
-        var pendingFooter: AidenDockRecentsList.Footer?
     }
 
     var body: some View {
         AidenDock(
             selection: selection,
             needsYouCount: needsYouCount,
-            chosenTabHint: isAtRoot ? Self.opensHint(for: selection) : nil,
+            chosenTabHint: opensRecents(selection.barTab) ? Self.opensHint(for: selection) : nil,
             scrubCoordinator: scrubCoordinator,
             onScrubHoverChanged: onScrubHoverChanged,
             onSelect: tapped
         )
         .equatable()
         // The copy over the scrim stands in for it while the recents are open.
-        .accessibilityHidden(open != nil)
+        .accessibilityHidden(list.shown != nil)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [memo] in memo.dockFrame = $0 }
         .padding(.bottom, AidenSpacing.xs)
-        .fullScreenCover(item: $open, onDismiss: runPendingFooter) { list in
+        .fullScreenCover(item: Binding(get: { list.shown }, set: { if $0 == nil { close() } }), onDismiss: {
+            for case .open(let footer) in list.handle(.left) { onFooter(footer) }
+        }) { list in
             AidenDockRecentsCover(
                 list: list,
                 needsYouCount: needsYouCount,
                 dockFrame: memo.dockFrame,
                 scrubCoordinator: scrubCoordinator,
                 onScrubHoverChanged: onScrubHoverChanged,
-                onClose: { open = nil },
+                onClose: { close() },
                 onOpen: { route in
-                    open = nil
+                    close()
                     onOpen(list.tab, route)
                 },
-                onFooter: { footer in
-                    memo.pendingFooter = footer
-                    open = nil
-                },
+                onFooter: { close(then: $0) },
                 onSelect: { tab in
-                    open = nil
+                    close()
                     onSelect(tab)
                 }
             )
@@ -75,35 +76,36 @@ struct AidenDockHost: View {
         }
         // The popover runs its own entrance; the cover comes and goes
         // without the system's slide.
-        .transaction(value: open?.tab) { $0.disablesAnimations = true }
-        .onChange(of: selection) { open = nil }
+        .transaction(value: list.shown?.tab) { $0.disablesAnimations = true }
+        .onChange(of: selection) { close() }
         .onChange(of: isAtRoot) { _, atRoot in
-            if !atRoot { open = nil }
+            if !atRoot { close() }
         }
     }
 
-    /// A tap on the chosen tab opens its recents: on Chats, those of the
-    /// filter showing, All or Inbox.
+    /// From the Inbox, a tap on Chats goes back to Home instead.
+    private func opensRecents(_ tab: AidenAppTab) -> Bool { tab == selection && isAtRoot }
+
     private func tapped(_ tab: AidenAppTab) {
-        if tab == selection.barTab, isAtRoot {
-            open = recents(selection)
+        if opensRecents(tab) {
+            guard list.shown == nil else { return }
+            onOpenRecents?()
+            _ = list.handle(.opened(recents(selection)))
         } else {
             onSelect(tab)
         }
     }
 
-    private func runPendingFooter() {
-        guard let footer = memo.pendingFooter else { return }
-        memo.pendingFooter = nil
-        onFooter(footer)
+    /// Writes only with a list open: every tab change asks for this.
+    private func close(then footer: AidenDockRecentsList.Footer? = nil) {
+        if list.shown != nil { _ = list.handle(.closed(then: footer)) }
     }
 
     static func opensHint(for tab: AidenAppTab) -> String {
         switch tab {
-        case .chats: String(localized: "Tap again to show recent chats.")
+        case .chats, .inbox: String(localized: "Tap again to show recent chats.")
         case .bots: String(localized: "Tap again to show recent Bots.")
         case .workspaces: String(localized: "Tap again to show recent workspaces.")
-        case .inbox: String(localized: "Tap again to show the latest in your Inbox.")
         }
     }
 }
@@ -127,7 +129,9 @@ private struct AidenDockRecentsCover: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
-    @State private var isShown = false
+    @State private var isOpen = false
+    /// Bumped on every open/close transition so a rapid second tap reverses cleanly.
+    @State private var change = 0
 
     /// How much of the page shows through the scrim (the concept: 22%).
     private static let scrimOpacity = 0.78
@@ -140,7 +144,7 @@ private struct AidenDockRecentsCover: View {
             let dock = dockFrame(in: window, safeBottom: proxy.safeAreaInsets.bottom)
             ZStack {
                 palette.canvas
-                    .opacity(isShown ? Self.scrimOpacity : 0)
+                    .opacity(isOpen ? Self.scrimOpacity : 0)
                     .contentShape(Rectangle())
                     .onTapGesture(perform: close)
                     .accessibilityElement()
@@ -150,8 +154,8 @@ private struct AidenDockRecentsCover: View {
                     .accessibilitySortPriority(0)
 
                 AidenDockRecentsPopover(list: list, onOpen: onOpen, onFooter: onFooter)
-                    .scaleEffect(isShown || reduceMotion ? 1 : 0.92, anchor: scaleAnchor)
-                    .opacity(isShown ? 1 : 0)
+                    .scaleEffect(isOpen || reduceMotion ? 1 : 0.92, anchor: scaleAnchor)
+                    .opacity(isOpen ? 1 : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
                     .padding(.horizontal, AidenSpacing.l)
                     .padding(.top, proxy.safeAreaInsets.top + AidenSpacing.s)
@@ -168,6 +172,7 @@ private struct AidenDockRecentsCover: View {
                         if tab == list.tab.barTab { close() } else { onSelect(tab) }
                     }
                 )
+                .equatable()
                 .frame(width: dock.width, height: dock.height)
                 .position(x: dock.midX - window.minX, y: dock.midY - window.minY)
                 .accessibilitySortPriority(1)
@@ -175,9 +180,7 @@ private struct AidenDockRecentsCover: View {
         }
         .ignoresSafeArea()
         .accessibilityAction(.escape, close)
-        .onAppear {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.84)) { isShown = true }
-        }
+        .onAppear { setOpen(true) }
     }
 
     /// The real dock's frame, or where a dock sits when none was measured.
@@ -208,13 +211,22 @@ private struct AidenDockRecentsCover: View {
         return fromLeft ? .bottomLeading : .bottomTrailing
     }
 
-    private func close() {
-        guard isShown, !reduceMotion else { return onClose() }
-        withAnimation(.easeOut(duration: 0.14)) {
-            isShown = false
-        } completion: {
-            onClose()
+    private func setOpen(_ open: Bool) {
+        change &+= 1
+        let token = change
+        if open {
+            withAidenMotion(.change, reduceMotion: reduceMotion) { isOpen = true }
+        } else {
+            withAnimation(AidenMotion.change.animation(reduceMotion: reduceMotion)) {
+                isOpen = false
+            } completion: {
+                if change == token { onClose() }
+            }
         }
+    }
+
+    private func close() {
+        setOpen(false)
     }
 }
 
@@ -270,30 +282,15 @@ struct AidenDockRecentsPopover: View {
                 .accessibilityIdentifier("aiden.dockRecents.row.\(index)")
             }
             if let footer = list.footer {
-                Rectangle()
-                    .fill(AidenSettingsTokens.separator(palette))
-                    .frame(height: 0.5)
-                    .padding(.horizontal, AidenSpacing.l)
-                    .accessibilityHidden(true)
                 Button {
                     onFooter(footer)
                 } label: {
-                    HStack(spacing: AidenSpacing.m) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(palette.raised)
-                            .frame(width: 22, height: 22)
-                            .background(palette.foreground, in: Circle())
-                            .frame(width: AidenDockRecentRow.iconColumn)
-                        Text(footer.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.foreground)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, AidenSpacing.l)
-                    .padding(.vertical, AidenSpacing.m)
-                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-                    .contentShape(Rectangle())
+                    Text(footer.title)
+                        .aidenType(.rowTitle)
+                        .foregroundStyle(palette.foreground)
+                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                        .padding(.horizontal, AidenSpacing.l)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(AidenDockRecentButtonStyle())
                 .accessibilityIdentifier("aiden.dockRecents.footer")
@@ -309,58 +306,52 @@ private struct AidenDockRecentRow: View {
     static let iconColumn: CGFloat = 24
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: AidenSpacing.m) {
-            icon
-                .frame(width: Self.iconColumn)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(row.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                if let subtitle = row.subtitle {
-                    Text(subtitle)
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
-                }
+            if case .bot(let avatar) = row.icon {
+                AidenBotSemanticAvatarView(avatar: avatar, name: row.title, size: Self.iconColumn)
+                    .frame(width: Self.iconColumn)
+                    .accessibilityHidden(true)
             }
-            Spacer(minLength: AidenSpacing.s)
-            status
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title)
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                detailLine
+            }
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, AidenSpacing.l)
-        .padding(.vertical, 10)
+        .padding(.vertical, AidenSpacing.s)
         .frame(minHeight: AidenSettingsTokens.minimumHitSize)
         .contentShape(Rectangle())
     }
 
     @ViewBuilder
-    private var icon: some View {
-        switch row.icon {
-        case .symbol(let name):
-            Image(systemName: name)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(palette.foreground)
-        case .bot(let avatar):
-            AidenBotSemanticAvatarView(avatar: avatar, name: row.title, size: Self.iconColumn)
-        }
-    }
-
-    @ViewBuilder
-    private var status: some View {
+    private var detailLine: some View {
         switch row.status {
-        case .none:
-            EmptyView()
         case .running:
-            AidenWorkingIndicator(size: 18, tint: palette.foreground, accessibilityLabel: String(localized: "Working"))
+            if row.subtitleIsStatus, let subtitle = row.subtitle {
+                AidenStatusText("\(subtitle)", tone: .working)
+            } else {
+                AidenStatusText("Working", tone: .working, detail: row.subtitle)
+            }
         case .needsYou:
-            Circle()
-                .fill(palette.danger)
-                .frame(width: 8, height: 8)
-                .accessibilityElement()
-                .accessibilityLabel(Text("Needs you"))
+            if row.subtitleIsStatus, let subtitle = row.subtitle {
+                AidenStatusText("\(subtitle)", tone: .warning)
+            } else {
+                AidenStatusText("Needs you", tone: .warning, detail: row.subtitle)
+            }
+        case .none:
+            if let subtitle = row.subtitle {
+                Text(subtitle)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            }
         }
     }
 }
@@ -389,7 +380,7 @@ extension AidenDockRecents {
     ) -> AidenDockRecentsList {
         let inbox = store.inbox
         switch tab {
-        case .chats:
+        case .chats, .inbox:
             return chats(
                 snapshots: Array(store.snapshots.values),
                 hiddenMachines: store.hiddenMachines,
@@ -406,8 +397,6 @@ extension AidenDockRecents {
                 running: Set(inbox.running.map(\.id)),
                 canStart: canStart
             )
-        case .inbox:
-            return self.inbox(inbox)
         }
     }
 

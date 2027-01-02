@@ -136,7 +136,7 @@ struct AidenWorkspacesTabView: View {
     }
 }
 
-/// Offline and connecting, on a plain surface. A failure the person has to act
+/// Offline and connecting, as words on the canvas. A failure the person has to act
 /// on is `AidenConnectionRecoveryView`'s, so this stays out of its way.
 struct AidenConnectionNotice: View {
     let coordinator: AidenRemoteCoordinator
@@ -149,21 +149,26 @@ struct AidenConnectionNotice: View {
             if coordinator.connectionIssue != nil {
                 EmptyView()
             } else if case .offline(let message) = coordinator.connectionState {
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi.slash")
+                HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.m) {
                     Text(message)
-                        .font(.footnote)
                         .lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button("Retry") {
+                        .foregroundStyle(palette.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
                         Task { await coordinator.connectActiveInstallation() }
+                    } label: {
+                        Text("Retry")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.foreground)
+                            .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
+                            .contentShape(Rectangle())
                     }
-                    .font(.footnote.bold())
+                    .buttonStyle(AidenPressStyle(scale: 1))
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(palette.raised)
-                .accessibilityElement(children: .combine)
+                .aidenType(.footnote)
+                .padding(.horizontal, AidenSpacing.xl)
+                .background(palette.canvas)
+                .accessibilityElement(children: .contain)
             } else if showsConnecting {
                 // Shown only on the single-machine list, whose one machine is the selected one.
                 AidenConnectingHint(installationName: coordinator.installationStore.activeInstallation?.name)
@@ -259,35 +264,14 @@ struct AidenWorkspaceRouteView: View {
 /// A quiet one-line connection status in place of a modal overlay.
 struct AidenConnectingHint: View {
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.aidenTabPresence) private var tabPresence
     let installationName: String?
-    @State private var dimmed = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(palette.accent)
-                .frame(width: 7, height: 7)
-                .opacity(dimmed ? 0.35 : 1)
-            Text(installationName.map { "Connecting to \($0)…" } ?? String(localized: "Connecting to Aiden Agent…"))
-                .lineLimit(1)
-        }
-        .font(.footnote.weight(.medium))
-        .foregroundStyle(palette.secondary)
-        .frame(maxWidth: .infinity, minHeight: 28)
-        .accessibilityElement(children: .combine)
-        // The pulse runs only while its tab shows: a repeating animation in
-        // a tab kept built but hidden would never let the app come to rest.
-        .onChange(of: tabPresence.isShowing, initial: true) { _, isShowing in
-            guard !reduceMotion else { return }
-            if isShowing {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
-            } else {
-                var still = Transaction()
-                still.disablesAnimations = true
-                withTransaction(still) { dimmed = false }
-            }
-        }
+        Text(installationName.map { "Connecting to \($0)…" } ?? String(localized: "Connecting to Aiden Agent…"))
+            .aidenType(.footnote)
+            .foregroundStyle(palette.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, AidenSpacing.xl)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
     }
 }

@@ -11,9 +11,6 @@ struct AidenSkeletonRow: View {
     var showsSubtitle = true
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.aidenLowPowerMode) private var lowPowerMode
-    @State private var dimmed = false
 
     init(showsIcon: Bool = true, titleWidth: CGFloat = 0.55, showsSubtitle: Bool = true) {
         self.showsIcon = showsIcon
@@ -22,7 +19,6 @@ struct AidenSkeletonRow: View {
     }
 
     var body: some View {
-        let still = reduceMotion || lowPowerMode
         HStack(spacing: AidenSpacing.m) {
             if showsIcon {
                 Circle()
@@ -42,14 +38,7 @@ struct AidenSkeletonRow: View {
         }
         .padding(.horizontal, AidenSettingsTokens.rowHPadding)
         .frame(height: AidenSettingsTokens.rowMinHeight)
-        .opacity(still ? 1 : (dimmed ? 0.55 : 1))
-        .task(id: still) {
-            guard !still else {
-                dimmed = false
-                return
-            }
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
-        }
+        .aidenSkeletonPulse(isActive: true)
         .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: showsIcon ? AidenSettingsTokens.iconColumnWidth : nil))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading")
@@ -59,6 +48,37 @@ struct AidenSkeletonRow: View {
 
     /// The tint every skeleton shape uses, so loading outlines match.
     static func fill(_ palette: AidenPalette) -> Color { palette.foreground.opacity(0.08) }
+
+    /// Shared repeating placeholder pulse, stopped cleanly without animation
+    /// when inactive or under Reduce Motion / Low Power Mode.
+    static let pulseAnimation: Animation = .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
+}
+
+private struct AidenSkeletonPulseModifier: ViewModifier {
+    let isActive: Bool
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.aidenLowPowerMode) private var lowPowerMode
+    @State private var dimmed = false
+
+    private var shouldPulse: Bool { isActive && !(reduceMotion || lowPowerMode) }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shouldPulse && dimmed ? 0.55 : 1)
+            .task(id: shouldPulse) {
+                guard shouldPulse else {
+                    withAnimation(nil) { dimmed = false }
+                    return
+                }
+                withAnimation(AidenSkeletonRow.pulseAnimation) { dimmed = true }
+            }
+    }
+}
+
+extension View {
+    func aidenSkeletonPulse(isActive: Bool) -> some View {
+        modifier(AidenSkeletonPulseModifier(isActive: isActive))
+    }
 }
 
 #Preview("Skeleton rows") {

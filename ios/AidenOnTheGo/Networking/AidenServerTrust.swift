@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-enum AidenServerTrustError: Error, Equatable {
+enum AidenServerTrustError: Error, Equatable, LocalizedError {
     case missingLeafCertificate
     case invalidAnchorCertificate
     case missingPublicKey
@@ -11,6 +11,18 @@ enum AidenServerTrustError: Error, Equatable {
     case trustConfigurationFailed(OSStatus)
     case hostnameOrCertificateInvalid
     case publicKeyPinMismatch
+
+    var errorDescription: String? {
+        switch self {
+        case .publicKeyPinMismatch:
+            String(localized: "The computer that answered isn't the one that made this code. Make a new code on your computer and try again.")
+        case .hostnameOrCertificateInvalid:
+            String(localized: "That computer's certificate couldn't be confirmed. Check the date and time on both devices, then make a new code.")
+        case .missingLeafCertificate, .invalidAnchorCertificate, .missingPublicKey, .unsupportedPublicKey,
+             .invalidPublicKeyRepresentation, .trustConfigurationFailed:
+            String(localized: "That computer's certificate can't be used. Update Aiden on it, then make a new code.")
+        }
+    }
 }
 
 enum AidenServerTrustPolicy: Equatable, Sendable {

@@ -46,116 +46,80 @@ final class AidenWorkspaceHomeTests: XCTestCase {
         XCTAssertTrue(states.isEmpty)
     }
 
-    func testRowMarks() {
-        XCTAssertEqual(AidenWorkspaceChatRowStates.mark(for: .working), .working)
-        XCTAssertEqual(AidenWorkspaceChatRowStates.mark(for: .needsApproval), .needsYou)
-        XCTAssertEqual(AidenWorkspaceChatRowStates.mark(for: .needsInput), .needsYou)
-        // A chat the summaries don't mention shows its time, like an idle one.
-        XCTAssertEqual(AidenWorkspaceChatRowStates.mark(for: nil), .time)
-        XCTAssertEqual(AidenWorkspaceChatRowStates.mark(for: .idle), .time)
+    func testARowSaysWhatItWaitsForAndNothingWhenIdle() {
+        typealias States = AidenWorkspaceChatRowStates
+        XCTAssertEqual(States.status(for: .working), AidenRowStatus("Working", tone: .working))
+        XCTAssertEqual(States.status(for: .needsApproval), AidenRowStatus("Needs approval", tone: .warning))
+        XCTAssertEqual(States.status(for: .needsInput), AidenRowStatus("Has a question", tone: .warning))
+        XCTAssertNil(States.status(for: nil), "A chat the summaries don't mention is idle")
+        XCTAssertNil(States.status(for: .idle))
     }
 
-    // MARK: Access switch
+    // MARK: Where it is
 
-    func testAChoiceWaitsForConfirmation() {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        access.request(.full)
-        XCTAssertEqual(access.pending, .full)
-        XCTAssertEqual(access.displayed, .ask, "Nothing changes before the person confirms")
-
-        access.cancel()
-        XCTAssertNil(access.pending)
-        XCTAssertEqual(access.displayed, .ask)
+    func testAWorkspaceSaysItsBranchAndItsComputer() {
+        XCTAssertEqual(AidenWorkspacePlace.text(branch: "feature/mobile", computer: "Studio Mac"), "feature/mobile on Studio Mac")
+        // With one computer paired there is nothing to tell apart.
+        XCTAssertEqual(AidenWorkspacePlace.text(branch: "feature/mobile", computer: nil), "feature/mobile")
+        XCTAssertEqual(AidenWorkspacePlace.text(branch: nil, computer: "Studio Mac"), "Studio Mac")
+        XCTAssertEqual(AidenWorkspacePlace.text(branch: " ", computer: "Studio Mac"), "Studio Mac")
+        XCTAssertNil(AidenWorkspacePlace.text(branch: nil, computer: nil))
     }
 
-    func testPickingTheShownChoiceAsksNothing() {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        access.request(.ask)
-        XCTAssertNil(access.pending)
+    // MARK: What Aiden may do here
+
+    private func workspace(_ permission: AidenWorkspacePermission = .ask, name: String = "App", revision: String = "r1") -> AidenWorkspace {
+        AidenWorkspace(
+            id: "app", name: name, permission: permission, hasFolder: true, isManagedWorktree: false,
+            branchName: nil, repositoryName: nil, git: nil, createdAt: .distantPast, updatedAt: .distantPast, revision: revision
+        )
     }
 
-    func testAConfirmedChoiceShowsWhileItSavesAndStaysOnceTaken() async {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        access.request(.full)
-        var shownWhileSaving: AidenWorkspacePermission?
-        var sent: AidenWorkspacePermission?
-        let accepted = await access.confirm(.full) { permission in
-            sent = permission
-            shownWhileSaving = access.displayed
-            XCTAssertTrue(access.isSaving)
-            return true
-        }
-        XCTAssertEqual(accepted, true)
-        XCTAssertEqual(sent, .full)
-        XCTAssertEqual(shownWhileSaving, .full)
-        XCTAssertEqual(access.saved, .full)
-        XCTAssertEqual(access.displayed, .full)
-        XCTAssertFalse(access.isSaving)
+    private func draft(_ workspace: AidenWorkspace) -> AidenWorkspaceSettingsDraft {
+        AidenWorkspaceSettingsDraft(
+            workspace: workspace,
+            id: AidenHostObjectID(instanceId: "studio", deviceId: "phone", objectId: workspace.id),
+            context: AidenRemoteRequestContext(instanceId: "studio", deviceId: "phone", generation: 1),
+            confirmed: workspace
+        )
     }
 
-    func testARefusedChoiceFallsBack() async {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        access.request(.none)
-        let accepted = await access.confirm(.none) { _ in false }
-        XCTAssertEqual(accepted, false)
-        XCTAssertEqual(access.displayed, .ask)
-        XCTAssertEqual(access.saved, .ask)
+    func testSavingAnotherAccessAsksFirstAndANoKeepsEveryEdit() throws {
+        let draft = draft(workspace())
+        draft.name = "Mobile"
+        draft.permission = .full
+
+        XCTAssertTrue(draft.askAboutAccess())
+        XCTAssertTrue(draft.isAskingAboutAccess)
+        draft.cancelAccess()
+
+        XCTAssertFalse(draft.isAskingAboutAccess)
+        XCTAssertFalse(draft.confirmAccess(), "A question that was turned down can't be answered yes later")
+        XCTAssertEqual(draft.permission, .full)
+        XCTAssertEqual(draft.name, "Mobile")
+
+        XCTAssertTrue(draft.askAboutAccess())
+        XCTAssertTrue(draft.confirmAccess())
+        XCTAssertFalse(draft.confirmAccess(), "One yes is one save")
     }
 
-    func testAChoiceMadeWhileSavingIsIgnored() async {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        access.request(.full)
-        await access.confirm(.full) { _ in
-            access.request(.none)
-            XCTAssertNil(access.pending, "The switch never runs ahead of the Mac")
-            return true
-        }
-        XCTAssertEqual(access.displayed, .full)
+    func testSavingOnlyANameAsksNothing() throws {
+        let draft = draft(workspace())
+        draft.name = "Mobile"
+        XCTAssertFalse(draft.askAboutAccess())
+        XCTAssertFalse(draft.isAskingAboutAccess)
     }
 
-    func testConfirmingTheSavedChoiceSavesNothing() async {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        var calls = 0
-        let result = await access.confirm(.ask) { _ in calls += 1; return true }
-        XCTAssertNil(result)
-        XCTAssertEqual(calls, 0)
-    }
+    func testAnAccessChangeTheComputerAlreadyMadeClosesItsQuestion() throws {
+        let draft = draft(workspace())
+        draft.permission = .full
+        XCTAssertTrue(draft.askAboutAccess())
 
-    /// The dialog clears its pending choice as it closes, before its confirm
-    /// button's action runs; the presented choice must still save.
-    func testAChoiceConfirmedAsTheDialogClosesStillSaves() async {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        access.request(.full)
-        access.cancel()
-        var sent: AidenWorkspacePermission?
-        let accepted = await access.confirm(.full) { permission in sent = permission; return true }
-        XCTAssertEqual(accepted, true)
-        XCTAssertEqual(sent, .full)
-        XCTAssertEqual(access.displayed, .full)
-        XCTAssertNil(access.pending)
-    }
+        draft.follow(workspace(AidenWorkspacePermission.none, revision: "r2"))
+        XCTAssertTrue(draft.isAskingAboutAccess, "A choice that still changes access keeps its question")
 
-    func testAChangeFromTheMacMovesTheSwitchAndClosesAMootConfirmation() {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        access.request(.full)
-        access.adopt(.full)
-        XCTAssertEqual(access.displayed, .full)
-        XCTAssertNil(access.pending, "Confirming Full would now change nothing")
-
-        access.request(.none)
-        access.adopt(.ask)
-        XCTAssertEqual(access.displayed, .ask)
-        XCTAssertEqual(access.pending, AidenWorkspacePermission.none, "A choice that still changes access keeps its dialog")
-    }
-
-    func testAChangeFromTheMacWaitsForAChoiceThatIsSaving() async {
-        let access = AidenWorkspaceAccessModel(saved: .ask)
-        access.request(.full)
-        await access.confirm(.full) { _ in
-            access.adopt(.none)
-            XCTAssertEqual(access.displayed, .full, "The saving choice holds the switch")
-            return true
-        }
-        XCTAssertEqual(access.displayed, .full)
+        draft.follow(workspace(.full, revision: "r3"))
+        XCTAssertFalse(draft.isAskingAboutAccess)
+        XCTAssertFalse(draft.confirmAccess())
     }
 }
