@@ -2,7 +2,7 @@
 // contract that matters most — that unattended runs carry the [SILENT] rule and
 // attended ones do not — is unit-testable.
 
-import { aidenAppGuidance } from "../aiden-app-knowledge.js";
+import { aidenAppGuidance, formatAidenReportProblemGuidance } from "../aiden-app-knowledge.js";
 import { RESPONSE_FORMAT_GUIDANCE } from "../response-format-guidance.js";
 import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
@@ -47,7 +47,9 @@ function attendedToolHandbook(input: AssistantPromptInput): string[] {
     // The same tool-aware app guidance as project chats: what the dock can
     // read, change, and must send to Settings. The app control policy comes
     // from aiden_get_state, not from this prompt.
-    instructions.push(aidenAppGuidance(tools));
+    instructions.push(aidenAppGuidance(tools, { reportProblemOnDemand: false }));
+  } else if (tools.has("aiden_report_problem")) {
+    instructions.push(formatAidenReportProblemGuidance({ onDemand: false }));
   }
   if (tools.has("list_projects")) {
     instructions.push(

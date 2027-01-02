@@ -820,3 +820,37 @@ test("unmounting an open menu does not pull focus back to returnFocusRef on its 
   await wait(20);
   assert.equal(document.activeElement === nextInput, true);
 });
+
+test("programmatic clone request pre-populates the Git URL input and previews destination", async () => {
+  const repoUrl = "https://github.com/sambitcreate/aiden-agent.git";
+  handlers["workspaces:clonePreview"] = (url) => ({
+    ok: true,
+    url: String(url),
+    repoName: "aiden-agent",
+    destination: "/Users/me/projects/aiden-agent",
+  });
+
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(<Harness workspaces={MANY} activeWorkspaceId="api" />);
+  });
+  await act(async () => {
+    view.rerender(
+      <Harness
+        workspaces={MANY}
+        activeWorkspaceId="api"
+        request={{ nonce: 1, view: "clone", initialUrl: repoUrl }}
+      />,
+    );
+  });
+  await wait(300);
+
+  const urlInput = screen.getByLabelText("Git URL or owner/repo") as HTMLInputElement;
+  const destinationInput = screen.getByLabelText("Destination") as HTMLInputElement;
+  assert.equal(urlInput.value, repoUrl);
+  assert.equal(destinationInput.value, "/Users/me/projects/aiden-agent");
+  assert.equal(
+    calls.some((call) => call.channel === "workspaces:clonePreview" && call.args[0] === repoUrl),
+    true,
+  );
+});

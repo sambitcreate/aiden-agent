@@ -24,6 +24,10 @@ import { createAidenProposeSkillTool } from "./skill-propose-tool.js";
 import { createAidenProposeAutomationTool } from "./automation-propose-tool.js";
 import { createAidenVoiceTool } from "./voice-control-tool.js";
 import { createAidenSystemProposalsTool, COMMAND_BY_ID } from "./system-proposals-tool.js";
+import {
+  AIDEN_REPORT_PROBLEM_TOOL_NAME,
+  createAidenReportProblemTool,
+} from "./report-problem-tool.js";
 import { applyKeybindingMutation, effectiveBindings } from "../../renderer/shared/keybindings.js";
 import { isAuxiliaryWindow } from "../windows/auxiliary-windows.js";
 import type { AppProposalRef } from "../../renderer/shared/app-proposals.js";
@@ -5769,6 +5773,109 @@ async function prepareGeneration(
       });
       if (windowless) windowOnlyToolNames.add(systemProposalsTool.name);
       tools.push(systemProposalsTool);
+    }
+    if (!options.excludeToolNames?.has(AIDEN_REPORT_PROBLEM_TOOL_NAME)) {
+      const reportProblemTool = createAidenReportProblemTool({
+        mode: "proposal",
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        context: {
+          appVersion: app.getVersion(),
+          buildMode: isPackagedRuntime() ? "production" : "development",
+          surface: assistantMode ? "desktop-assistant" : "desktop-chat",
+          homeDir: homedir(),
+          ...(workspace?.folderPath ? { workspacePath: workspace.folderPath } : {}),
+          ...(params.providerId ? { providerId: params.providerId } : {}),
+          ...(params.model ? { modelId: params.model } : {}),
+          isTainted: () => leadRunTaint.tainted(),
+          readRecentDiagnostics: async (toolSignal) => {
+            if (toolSignal?.aborted) return [];
+            try {
+              const [
+                { open },
+                { diagnosticJournalPath },
+                { exportableDiagnosticFields },
+                { isRecord },
+              ] = await Promise.all([
+                import("node:fs/promises"),
+                import("./diagnostic-journal.js"),
+                import("./diagnostics-contract.js"),
+                import("../shared/guards.js"),
+              ]);
+              const journalPath = diagnosticJournalPath();
+              if (!journalPath || toolSignal?.aborted) return [];
+              const handle = await open(journalPath, "r");
+              let text = "";
+              try {
+                const stats = await handle.stat();
+                const maxReadBytes = 64 * 1024;
+                const readBytes = Math.min(stats.size, maxReadBytes);
+                if (readBytes <= 0) return [];
+                const buffer = Buffer.alloc(readBytes);
+                const start = Math.max(0, stats.size - readBytes);
+                const { bytesRead } = await handle.read(buffer, 0, readBytes, start);
+                text = buffer.toString("utf8", 0, bytesRead);
+                if (start > 0) {
+                  const firstNewline = text.indexOf("\n");
+                  text = firstNewline >= 0 ? text.slice(firstNewline + 1) : "";
+                }
+              } finally {
+                await handle.close();
+              }
+              const entries: import("./report-problem-core.js").ProblemReportDiagnosticEntry[] = [];
+              for (const line of text.split(/\r?\n/u)) {
+                if (!line.trim()) continue;
+                let parsed: unknown;
+                try {
+                  parsed = JSON.parse(line);
+                } catch {
+                  continue;
+                }
+                if (!isRecord(parsed)) continue;
+                const level = typeof parsed.level === "string" ? parsed.level : "";
+                if (level !== "warn" && level !== "error" && level !== "fatal") continue;
+                const at = typeof parsed.at === "string" ? parsed.at : "";
+                const area = typeof parsed.area === "string" ? parsed.area : "";
+                const event = typeof parsed.event === "string" ? parsed.event : "";
+                if (!at || !area || !event) continue;
+                const rawFields = isRecord(parsed.fields)
+                  ? (parsed.fields as import("./diagnostics-contract.js").DiagnosticSafeFields)
+                  : undefined;
+                const safeFields = exportableDiagnosticFields(rawFields);
+                entries.push({
+                  at,
+                  level,
+                  area,
+                  event,
+                  ...(typeof parsed.outcome === "string" ? { outcome: parsed.outcome } : {}),
+                  ...(typeof parsed.code === "string" ? { code: parsed.code } : {}),
+                  ...(safeFields ? { fields: safeFields } : {}),
+                });
+              }
+              return entries.slice(-8);
+            } catch {
+              return [];
+            }
+          },
+        },
+        checkGitHubAuth: async () => {
+          const [{ checkAidenGitHubIssueAuth }, { GitHubCredentialSource }] = await Promise.all([
+            import("./report-problem-submit.js"),
+            import("./github/github-credentials.js"),
+          ]);
+          return checkAidenGitHubIssueAuth(new GitHubCredentialSource());
+        },
+        hasLocalAidenWorkspace: async (toolSignal) => {
+          const { findLocalAidenWorkspaceMain } =
+            await import("./problem-report-fix-workspace-main.js");
+          return Boolean(await findLocalAidenWorkspaceMain(toolSignal));
+        },
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+      });
+      if (windowless) windowOnlyToolNames.add(reportProblemTool.name);
+      tools.push(reportProblemTool);
     }
     // Wave 3.3: Native workspace-scoped Git & GitHub Pull Request tools (`aiden_git`, `pull_request`).
     if (workspace?.folderPath && permission !== "none" && workspace.permission !== "none") {

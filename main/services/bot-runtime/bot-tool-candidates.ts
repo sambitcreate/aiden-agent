@@ -29,8 +29,14 @@ import {
   sharedImageEntry,
 } from "./bot-images.js";
 import type { BotToolCandidate } from "./bot-tool-assembly.js";
-import { BOT_CONNECT_CARD_ENTRY_KIND } from "./live-projection.js";
+import { BOT_APP_PROPOSAL_ENTRY_KIND, BOT_CONNECT_CARD_ENTRY_KIND } from "./live-projection.js";
 import type { BotToolCall } from "./tool-adapter.js";
+import type { AppProposalRef, AppProposalView } from "../../../renderer/shared/app-proposals.js";
+import type { CreateAppProposalInput } from "../app-proposals/service.js";
+import {
+  createAidenReportProblemTool,
+  type AidenReportProblemContext,
+} from "../report-problem-tool.js";
 
 /**
  * Whether the chat shows a card for `pluginId` still waiting: the newest such
@@ -385,6 +391,77 @@ export function proposeSkillCandidate(
     }),
     replay: "unsafe",
     bind: (call) => build((kind, data) => call.appendEntry(kind, data as JsonValue)),
+  };
+}
+
+export interface ReportProblemBotCandidateDeps {
+  chatId: string;
+  context: Omit<AidenReportProblemContext, "isTainted">;
+  isAttended(call: BotToolCall): Promise<boolean>;
+  readOutside(call: BotToolCall): Promise<boolean>;
+  checkGitHubAuth(signal?: AbortSignal): Promise<{ authenticated: boolean; reason?: string }>;
+  hasLocalAidenWorkspace?(signal?: AbortSignal): Promise<boolean>;
+  createProposal(
+    input: CreateAppProposalInput,
+  ): Promise<{ view: AppProposalView; ref: AppProposalRef }>;
+}
+
+/**
+ * The Bot's `aiden_report_problem` tool:
+ * - On person-attended desktop Bot turns: stages a digest-pinned 1-click App Proposal card
+ *   (`system.report_problem`, host-only) and appends an `aiden.bot-app-proposal` entry.
+ * - On unattended routine turns: runs in strict `draft_only` mode (zero cards, zero network/browser calls).
+ * - Non-owner ingress (intro, peer, botMessage, chatBridge, retiredIngress) is blocked by `bot-tool-policy.ts`.
+ */
+export function reportProblemCandidate(deps: ReportProblemBotCandidateDeps): BotToolCandidate {
+  const schema = createAidenReportProblemTool({
+    mode: "draft_only",
+    context: deps.context,
+  });
+  return {
+    tool: schema,
+    replay: "unsafe",
+    bind: (call) => ({
+      ...schema,
+      async execute(toolCallId, params, signal, onUpdate) {
+        const [attended, tainted] = await Promise.all([
+          deps.isAttended(call),
+          deps.readOutside(call).catch(() => false),
+        ]);
+        const context: AidenReportProblemContext = {
+          ...deps.context,
+          isTainted: () => tainted,
+        };
+        if (!attended) {
+          return createAidenReportProblemTool({
+            mode: "draft_only",
+            context,
+          }).execute(toolCallId, params, signal, onUpdate);
+        }
+        const presented: AppProposalRef[] = [];
+        const proposalTool = createAidenReportProblemTool({
+          mode: "proposal",
+          chatId: deps.chatId,
+          context,
+          checkGitHubAuth: deps.checkGitHubAuth,
+          ...(deps.hasLocalAidenWorkspace
+            ? { hasLocalAidenWorkspace: deps.hasLocalAidenWorkspace }
+            : {}),
+          createProposal: deps.createProposal,
+          present: (ref) => {
+            presented.push(ref);
+          },
+        });
+        const result = await proposalTool.execute(toolCallId, params, signal, onUpdate);
+        for (const ref of presented) {
+          await call.appendEntry(BOT_APP_PROPOSAL_ENTRY_KIND, {
+            chatId: deps.chatId,
+            proposal: ref,
+          } as unknown as JsonValue);
+        }
+        return result;
+      },
+    }),
   };
 }
 

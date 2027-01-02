@@ -5,6 +5,7 @@
 import { asString } from "../shared/guards.js";
 import {
   APP_PROPOSAL_WIRE_BOUNDS,
+  PROBLEM_REPORT_PROPOSAL_KIND,
   isWireSafeProposalSecretKey,
   parseAppProposalRefs,
   type AppProposalDecisionInput,
@@ -98,8 +99,14 @@ export function registerAppProposalHandlersWithDeps(deps: {
   ipc: AppProposalHandlerIpc;
   chats: AppProposalHandlerChats;
   proposals: AppProposalHandlerService;
+  /** Verifies that a durable Bot session explicitly emitted `proposalId` for `expectedChatId`. */
+  hasBotProposalRef?: (
+    botId: string,
+    proposalId: string,
+    expectedChatId?: string,
+  ) => Promise<boolean>;
 }): void {
-  const { ipc, chats, proposals } = deps;
+  const { ipc, chats, proposals, hasBotProposalRef } = deps;
 
   async function assertOwnedProposal(
     event: Electron.IpcMainInvokeEvent,
@@ -115,14 +122,27 @@ export function registerAppProposalHandlersWithDeps(deps: {
       throw new Error("This proposal does not belong to the active chat.");
     }
     const chat = await chats.getWithImageReferences(chatId);
-    if (!chat || chat.botId || owner.isDestroyed()) {
+    if (!chat || owner.isDestroyed()) {
       throw new Error("This proposal is unavailable.");
     }
-    const referenced = chat.messages.some((message) =>
-      parseAppProposalRefs(message.appProposals)?.some((ref) => ref.id === proposalId),
-    );
-    if (!referenced) {
-      throw new Error("This proposal does not belong to the active chat.");
+    if (chat.botId) {
+      // Fail-closed Bot boundary: ONLY `system.report_problem` proposals backed by a
+      // verified durable Bot session entry are permitted on Bot chats. Every other
+      // proposal kind (and missing/evicted proposals) stays strictly rejected.
+      if (!existing || existing.kind !== PROBLEM_REPORT_PROPOSAL_KIND || !hasBotProposalRef) {
+        throw new Error("This proposal is unavailable.");
+      }
+      const verified = await hasBotProposalRef(chat.botId, proposalId, chatId);
+      if (!verified) {
+        throw new Error("This proposal does not belong to the active chat.");
+      }
+    } else {
+      const referenced = chat.messages.some((message) =>
+        parseAppProposalRefs(message.appProposals)?.some((ref) => ref.id === proposalId),
+      );
+      if (!referenced) {
+        throw new Error("This proposal does not belong to the active chat.");
+      }
     }
     if (
       existing &&

@@ -1369,3 +1369,164 @@ appProposalService.registerHandler("system.update_restart", async ({ payload, is
   }
   return { outcomeMessage: "Restarting Aiden safely to finish installing the update." };
 });
+
+appProposalService.registerHandler(
+  "system.report_problem",
+  async ({ proposal, payload, isCurrent, remote }) => {
+    if (!isCurrent()) throw new Error("Proposal owner is no longer active.");
+    if (remote) {
+      throw new Error("Problem reports must be confirmed on your desktop computer.");
+    }
+    const [
+      { realpathSync },
+      { shell },
+      { externalUrl },
+      { configStore },
+      { githubApi },
+      {
+        buildPrefilledGitHubIssueUrl,
+        parseProblemReportProposalPayload,
+        sanitizeProblemReportSingleLine,
+        validateAidenGitHubUrl,
+      },
+      { submitProblemReportToGitHub },
+      { buildFixWorkspaceDraftPrompt },
+      { findLocalAidenWorkspaceMain, openProblemReportFixWorkspaceMain },
+    ] = await Promise.all([
+      import("node:fs"),
+      import("../../platform.js"),
+      import("../browser/core.js"),
+      import("../config-store.js"),
+      import("../github/github-runtime-main.js"),
+      import("../report-problem-core.js"),
+      import("../report-problem-submit.js"),
+      import("../problem-report-fix-workspace.js"),
+      import("../problem-report-fix-workspace-main.js"),
+    ]);
+
+    let workspacePath: string | undefined;
+    let extraRedactPaths: string[] | undefined;
+    if (proposal.workspaceId) {
+      const ws = await configStore.getWorkspace(proposal.workspaceId).catch(() => undefined);
+      if (ws?.folderPath) {
+        workspacePath = ws.folderPath;
+        try {
+          const real = realpathSync(ws.folderPath);
+          if (real && real !== ws.folderPath) {
+            extraRedactPaths = [real];
+          }
+        } catch {
+          // Workspace folder may have been moved or removed since proposal creation.
+        }
+      }
+    }
+    const sanitizeOptions = {
+      ...(workspacePath ? { workspacePath } : {}),
+      ...(extraRedactPaths ? { extraRedactPaths } : {}),
+    };
+
+    const parsed = parseProblemReportProposalPayload(payload, sanitizeOptions);
+    const wantsFixWorkspace =
+      parsed.action === "file_and_fix" || parsed.action === "open_browser_and_fix";
+    const wantsApiSubmit = parsed.action === "file_issue" || parsed.action === "file_and_fix";
+
+    let issueUrl: string | undefined;
+    let fallbackUrl: string | undefined;
+    let outcomeMessage: string;
+    let externalLink: { label: string; url: string };
+
+    if (wantsApiSubmit) {
+      const submitted = await submitProblemReportToGitHub(parsed, {
+        api: githubApi,
+        sanitizeOptions,
+      });
+      if (submitted.status === "filed") {
+        issueUrl = submitted.issueUrl;
+        outcomeMessage = `Filed issue #${submitted.issueNumber} on sambitcreate/aiden-agent.`;
+        externalLink = {
+          label: `View issue #${submitted.issueNumber}`,
+          url: submitted.issueUrl,
+        };
+      } else {
+        const safeFallback = validateAidenGitHubUrl(submitted.fallbackUrl);
+        if (!safeFallback) {
+          throw new Error(submitted.message);
+        }
+        fallbackUrl = safeFallback;
+        await shell.openExternal(externalUrl(safeFallback));
+        outcomeMessage = `${submitted.message} Opened a pre-filled GitHub issue form in your browser.`;
+        externalLink = {
+          label: "Open pre-filled GitHub form",
+          url: safeFallback,
+        };
+      }
+    } else {
+      const prefilled = buildPrefilledGitHubIssueUrl({
+        title: parsed.title,
+        body: parsed.body,
+        labels: parsed.labels,
+      });
+      const safeFallback = validateAidenGitHubUrl(prefilled.url);
+      if (!safeFallback) {
+        throw new Error("Could not build a safe GitHub issue URL.");
+      }
+      fallbackUrl = safeFallback;
+      await shell.openExternal(externalUrl(safeFallback));
+      outcomeMessage = "Opened a pre-filled GitHub issue form in your browser.";
+      externalLink = {
+        label: "Open pre-filled GitHub form",
+        url: safeFallback,
+      };
+    }
+
+    let resolvedWorkspaceId: string | undefined;
+    let draftText = buildFixWorkspaceDraftPrompt({
+      title: parsed.title,
+      summary: parsed.summary,
+      redactedBody: parsed.body,
+      ...(issueUrl ? { issueUrl } : {}),
+      ...(fallbackUrl ? { fallbackUrl } : {}),
+    });
+
+    if (wantsFixWorkspace) {
+      // If issue filing or browser open already succeeded, catch handoff failures so the
+      // proposal still settles as approved and the user never double-files the issue.
+      try {
+        const handoff = await openProblemReportFixWorkspaceMain({
+          title: parsed.title,
+          summary: parsed.summary,
+          redactedBody: parsed.body,
+          ...(issueUrl ? { issueUrl } : {}),
+          ...(fallbackUrl ? { fallbackUrl } : {}),
+          allowClone: true,
+        });
+        resolvedWorkspaceId = handoff.workspaceId;
+        draftText = handoff.draftText;
+        const sourceNote =
+          handoff.source === "cloned"
+            ? `Cloned sambitcreate/aiden-agent into "${handoff.workspaceName}" (Ask mode) and opened a fix draft chat.`
+            : `Opened a fix draft chat in "${handoff.workspaceName}".`;
+        outcomeMessage = `${outcomeMessage} ${sourceNote}`;
+      } catch (error) {
+        const rawReason = error instanceof Error ? error.message : "Could not open fix workspace.";
+        const reason =
+          sanitizeProblemReportSingleLine(rawReason, { ...sanitizeOptions, maxLength: 240 }) ||
+          "Could not open fix workspace.";
+        outcomeMessage = `${outcomeMessage} Fix workspace handoff skipped: ${reason}`;
+      }
+    } else {
+      const existing = await findLocalAidenWorkspaceMain().catch(() => undefined);
+      resolvedWorkspaceId = existing?.id;
+    }
+
+    return {
+      outcomeMessage,
+      externalLink,
+      workspaceHandoff: {
+        label: "Open fix workspace",
+        initialText: draftText,
+        ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
+      },
+    };
+  },
+);

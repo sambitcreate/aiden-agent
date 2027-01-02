@@ -48,6 +48,12 @@ import type { BotRecapStep } from "./bot-activity-steps";
 import { BotMessageActions } from "./bot-message-actions";
 import { botTranscriptRows, type BotTranscriptRow } from "./bot-transcript-rows";
 
+const LazyAppProposalCard = React.lazy(() =>
+  import("../../components/app-proposal-card").then((module) => ({
+    default: module.AppProposalCard,
+  })),
+);
+
 export const BOT_INTERRUPTED_TEXT = "I got interrupted while working on this.";
 
 /** "I couldn't finish that reply." with Retry, which resends the message as a new submission. */
@@ -336,6 +342,15 @@ function areBotTranscriptRowsEqual(a: BotTranscriptRow, b: BotTranscriptRow): bo
         a.at === b.at &&
         a.unverifiedTools === b.unverifiedTools
       );
+    case "app_proposal":
+      return (
+        b.kind === "app_proposal" &&
+        a.chatId === b.chatId &&
+        a.proposal.id === b.proposal.id &&
+        a.proposal.kind === b.proposal.kind &&
+        a.proposal.title === b.proposal.title &&
+        a.proposal.summary === b.proposal.summary
+      );
   }
 }
 
@@ -353,6 +368,7 @@ interface BotTranscriptRowItemProps {
   connectLabel: string | undefined;
   wakeUpIsPending: boolean | undefined;
   settledContained: boolean;
+  allowAppProposals: boolean;
   onShowFolded: (id: string) => void;
   onRemoveQueued: ((submissionId: string, button: HTMLButtonElement) => void) | undefined;
   onConnect: (pluginId: string) => void;
@@ -406,6 +422,7 @@ function areBotTranscriptRowPropsEqual(
     prev.connectLabel === next.connectLabel &&
     prev.wakeUpIsPending === next.wakeUpIsPending &&
     prev.settledContained === next.settledContained &&
+    prev.allowAppProposals === next.allowAppProposals &&
     prev.onShowFolded === next.onShowFolded &&
     prev.onRemoveQueued === next.onRemoveQueued &&
     prev.onConnect === next.onConnect &&
@@ -442,6 +459,7 @@ const BotTranscriptRowItem = React.memo(function BotTranscriptRowItem({
   connectLabel,
   wakeUpIsPending,
   settledContained,
+  allowAppProposals,
   onShowFolded,
   onRemoveQueued,
   onConnect,
@@ -780,6 +798,15 @@ const BotTranscriptRowItem = React.memo(function BotTranscriptRowItem({
         />
       );
       break;
+    case "app_proposal":
+      content = allowAppProposals ? (
+        <React.Suspense fallback={null}>
+          <LazyAppProposalCard proposalRef={row.proposal} chatId={row.chatId} />
+        </React.Suspense>
+      ) : (
+        <ReceiptLine text={row.proposal.fallback} />
+      );
+      break;
   }
   if (!content) return null;
   if (settledContained) {
@@ -886,6 +913,7 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
   onCancelWakeUp,
   connectLabel,
   connecting,
+  allowAppProposals = false,
 }: {
   name: string;
   entries: readonly BotTranscriptEntry[];
@@ -947,6 +975,8 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
   connectLabel?: string;
   /** A connection request is being sent. */
   connecting?: boolean;
+  /** Main-window Bot chat enables interactive App Proposal cards; mini-chat and paired views show fallback text. */
+  allowAppProposals?: boolean;
 }) {
   const rows = React.useMemo(
     () => botTranscriptRows(entries, partial, { running, level, queued }),
@@ -1023,6 +1053,7 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
         connectLabel={connectLabel}
         wakeUpIsPending={row.kind === "wake_up" ? wakeUpPending?.(row.wakeUpId) : undefined}
         settledContained={settledContained}
+        allowAppProposals={allowAppProposals}
         onShowFolded={setChosenSuggestion}
         onRemoveQueued={onRemoveQueued}
         onConnect={onConnect}

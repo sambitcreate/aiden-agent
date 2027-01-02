@@ -11,8 +11,13 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { getSupportedThinkingLevels, type AssistantMessage } from "@earendil-works/pi-ai";
-import type { AgentSessionEvent, SessionHeader } from "@earendil-works/pi-coding-agent";
+import {
+  ModelRegistry,
+  type AgentSessionEvent,
+  type SessionHeader,
+} from "@earendil-works/pi-coding-agent";
 import type { ChatGenerationOwner } from "../../../main/services/chat-generation-owner.js";
+import { replaceSecretGroup } from "../../../main/shared/redaction.js";
 import {
   agentsInstructionNoticeMessage,
   createAgentsInstructionNoticeLog,
@@ -63,7 +68,7 @@ export interface OneShotResult {
 const CHAT_ID = "run";
 const OWNER_ID = "aiden-run";
 
-async function checkModel(request: OneShotRequest): Promise<void> {
+async function checkModel(request: OneShotRequest): Promise<{ apiKey?: string }> {
   const { providerId, model: modelId, thinking } = request;
   const runtime = await createCliModelRuntime(request.agentDir);
   const model = runtime.getModel(providerId, modelId);
@@ -71,13 +76,16 @@ async function checkModel(request: OneShotRequest): Promise<void> {
     throw new Error(
       `The model ${providerId}/${modelId} is not set up. See \`aiden provider list\`.`,
     );
-  if (thinking === undefined) return;
-  // Pi would quietly move an unsupported level to a near one, and the run would not be the one asked for.
-  const supported: readonly string[] = getSupportedThinkingLevels(model);
-  if (!supported.includes(thinking))
-    throw new Error(
-      `${providerId}/${modelId} does not support --thinking ${thinking}. Supported: ${supported.join(", ")}.`,
-    );
+  if (thinking !== undefined) {
+    // Pi would quietly move an unsupported level to a near one, and the run would not be the one asked for.
+    const supported: readonly string[] = getSupportedThinkingLevels(model);
+    if (!supported.includes(thinking))
+      throw new Error(
+        `${providerId}/${modelId} does not support --thinking ${thinking}. Supported: ${supported.join(", ")}.`,
+      );
+  }
+  const auth = await new ModelRegistry(runtime).getApiKeyAndHeaders(model).catch(() => undefined);
+  return { apiKey: auth?.ok ? auth.apiKey : undefined };
 }
 
 /** The run's state folder, and how to let go of it. */
@@ -128,8 +136,23 @@ export async function runOneShot(request: OneShotRequest): Promise<OneShotResult
   const cleanups: (() => unknown)[] = [];
   try {
     signal.throwIfAborted();
+    const requestedCwd = resolve(request.cwd);
     const folderPath = realpathSync(request.cwd);
-    await checkModel(request);
+    const extraRedactPaths: string[] = [];
+    if (requestedCwd !== folderPath) extraRedactPaths.push(requestedCwd);
+    const envPwd = process.env.PWD?.trim();
+    if (envPwd && envPwd !== folderPath && !extraRedactPaths.includes(envPwd)) {
+      try {
+        if (realpathSync(envPwd) === folderPath) extraRedactPaths.push(envPwd);
+      } catch {
+        // Ignore stale or inaccessible PWD values.
+      }
+    }
+    const { apiKey } = await checkModel(request);
+    if (apiKey) {
+      replaceSecretGroup("aiden-run-api-key", [apiKey]);
+      cleanups.unshift(() => replaceSecretGroup("aiden-run-api-key", []));
+    }
     signal.throwIfAborted();
 
     const state = openState(request.stateDir, folderPath);
@@ -148,7 +171,10 @@ export async function runOneShot(request: OneShotRequest): Promise<OneShotResult
     cleanups.unshift(() => stopCliHooks(hooks));
     signal.throwIfAborted();
 
-    const chats = createDaemonChats(agentDir, { stateDir: state.dir });
+    const chats = createDaemonChats(agentDir, {
+      stateDir: state.dir,
+      ...(extraRedactPaths.length > 0 ? { extraRedactPaths } : {}),
+    });
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= chats.stop());
     const abort = () => void stop().catch(() => {});

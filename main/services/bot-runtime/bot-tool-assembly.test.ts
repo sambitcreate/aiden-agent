@@ -44,7 +44,7 @@ import {
 import { createBotHandoffs, recordRuleHandoffEntry, ruleHandoffRequest } from "./bot-handoffs.js";
 import { createBotRegistry, type BotExtensionDeps, type BotRegistry } from "./bot-extension.js";
 import { BOT_SHARED_IMAGE_ENTRY_KIND, botImageReference } from "./bot-images.js";
-import { createBotToolAssembly } from "./bot-tool-assembly.js";
+import { botHistoryToolTaints, createBotToolAssembly } from "./bot-tool-assembly.js";
 import { composioServiceToolDescriptor } from "../composio-service-tool.js";
 import { botMcpLiveToolGrantFacts } from "../bot-tool-authority.js";
 import { composioSourceConnection } from "../bot-routine-events/connector-source-admission.js";
@@ -61,9 +61,14 @@ import {
   ToolApprovalRuleBook,
   type ToolApprovalRuleStore,
 } from "../tool-approval-rules.js";
-import { shareImageCandidate, visionCandidate } from "./bot-tool-candidates.js";
+import {
+  reportProblemCandidate,
+  shareImageCandidate,
+  visionCandidate,
+} from "./bot-tool-candidates.js";
 import { createBotHarnessHost, type BotHarnessHost } from "./harness-host.js";
-import { projectBotTranscript } from "./live-projection.js";
+import { BOT_APP_PROPOSAL_ENTRY_KIND, projectBotTranscript } from "./live-projection.js";
+import { AppProposalService, type StoredAppProposal } from "../app-proposals/service.js";
 import {
   planReplayDeps,
   type PlanReplayArgs,
@@ -4959,4 +4964,106 @@ test("Auto fails closed when the host can't say what the run read or what the ow
     assert.ok(decision.allowed && decision.approval && !decision.approval.preapproved, name);
   }
   assert.equal(calls.length, 0);
+});
+
+test("aiden_report_problem does not taint Bot history and reportProblemCandidate stages a proposal on attended turns vs draft_only on routine turns", async () => {
+  assert.equal(botHistoryToolTaints("aiden_report_problem"), false);
+
+  let stored: StoredAppProposal[] = [];
+  const proposals = new AppProposalService({
+    load: async () => stored,
+    save: async (next) => {
+      stored = next;
+    },
+    onChanged: () => {},
+  });
+
+  const appended: Array<{ kind: string; data: unknown }> = [];
+  let attended = true;
+  let tainted = true;
+  let authChecks = 0;
+
+  const candidate = reportProblemCandidate({
+    chatId: "bot-chat-1",
+    context: {
+      appVersion: "0.75.0",
+      buildMode: "production",
+      surface: "desktop-bot",
+      homeDir: "/Users/alice",
+    },
+    isAttended: async () => attended,
+    readOutside: async () => tainted,
+    checkGitHubAuth: async () => {
+      authChecks += 1;
+      return { authenticated: true };
+    },
+    createProposal: (input) => proposals.create(input),
+  });
+
+  assert.equal(candidate.replay, "unsafe");
+  const mockCall = {
+    callId: "call-rp-1",
+    entries: async () => [],
+    submissions: async () => [],
+    appendEntry: async (kind: string, data: unknown) => {
+      appended.push({ kind, data });
+    },
+  } as unknown as Parameters<NonNullable<typeof candidate.bind>>[0];
+
+  const bound = candidate.bind!(mockCall);
+
+  // Attended turn -> stages AppProposal card + appends durable aiden.bot-app-proposal entry + marks taint warning.
+  const attendedResult = await bound.execute(
+    "call-rp-1",
+    {
+      title: "Bot tool broken",
+      category: "broken_tool",
+      summary:
+        "Built-in tool failed at /Users/alice/work with ghp_1234567890abcdefghij1234567890abcd",
+    },
+    new AbortController().signal,
+  );
+  assert.equal(authChecks, 1);
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0]?.kind, BOT_APP_PROPOSAL_ENTRY_KIND);
+  const appendedData = appended[0]?.data as {
+    chatId: string;
+    proposal: { id: string; kind: string };
+  };
+  assert.equal(appendedData.chatId, "bot-chat-1");
+  assert.equal(appendedData.proposal.kind, "system.report_problem");
+  const savedView = await proposals.get(appendedData.proposal.id);
+  assert.ok(savedView);
+  assert.equal(savedView.remoteSupported, false);
+  assert.ok(
+    savedView.warnings?.some((w) => /external|untrusted|outside/iu.test(w)),
+    "expected dynamic taint warning on staged proposal",
+  );
+  const attendedText = attendedResult.content
+    .map((p) => (p.type === "text" ? p.text : ""))
+    .join("\n");
+  assert.doesNotMatch(attendedText, /ghp_1234567890abcdefghij1234567890abcd/u);
+
+  // Unattended routine turn -> draft_only mode: no proposal created, no entry appended, no auth check.
+  attended = false;
+  tainted = false;
+  const routineResult = await bound.execute(
+    "call-rp-2",
+    {
+      title: "Routine encountered Aiden bug",
+      category: "bug",
+      summary: "Background routine hit an internal error in /Users/alice/bot.",
+    },
+    new AbortController().signal,
+  );
+  assert.equal(authChecks, 1, "routine draft_only must not check GitHub auth");
+  assert.equal(appended.length, 1, "routine draft_only must not append a proposal entry");
+  const routinePayload = JSON.parse(
+    routineResult.content.map((p) => (p.type === "text" ? p.text : "")).join("\n"),
+  );
+  assert.equal(routinePayload.status, "draft_ready");
+  assert.match(
+    routinePayload.prefilledIssueUrl,
+    /^https:\/\/github\.com\/sambitcreate\/aiden-agent\/issues\/new\?/u,
+  );
 });

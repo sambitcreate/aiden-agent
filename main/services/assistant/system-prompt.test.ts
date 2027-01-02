@@ -201,3 +201,110 @@ test("an unattended MCP automation must use approved tools and report only verif
     assert.doesNotMatch(unrelated, /MCP servers the user approved/u);
   }
 });
+
+test("includes surface-accurate aiden_report_problem guidance only when the tool is available", async () => {
+  const withoutTool = buildAssistantSystemPrompt(base);
+  assert.doesNotMatch(withoutTool, /aiden_report_problem/u);
+
+  // Aiden Assistant declares tools directly without load_tools.
+  const withToolAndHelp = buildAssistantSystemPrompt({
+    ...base,
+    availableTools: [...base.availableTools, "aiden_report_problem"],
+  });
+  assert.match(withToolAndHelp, /aiden_report_problem/u);
+  assert.match(withToolAndHelp, /genuine Aiden defect/u);
+  assert.match(withToolAndHelp, /proactively call aiden_report_problem/u);
+  assert.doesNotMatch(withToolAndHelp, /load and call aiden_report_problem/u);
+  assert.match(withToolAndHelp, /never submits anything on its own/u);
+
+  const withToolOnly = buildAssistantSystemPrompt({
+    ...base,
+    availableTools: ["aiden_report_problem"],
+  });
+  assert.match(withToolOnly, /aiden_report_problem/u);
+  assert.match(withToolOnly, /proactively call aiden_report_problem/u);
+  assert.doesNotMatch(withToolOnly, /load and call aiden_report_problem/u);
+
+  const { buildSystemPrompt } = await import("../chat-system-prompt.js");
+  const chatWithoutTool = await buildSystemPrompt(
+    "/tmp/project",
+    "main",
+    "ask",
+    false,
+    false,
+    undefined,
+    new Set(["aiden_help"]),
+  );
+  assert.doesNotMatch(chatWithoutTool, /aiden_report_problem/u);
+
+  // Workspace coding chats use on-demand loading via load_tools.
+  const chatWithToolOnly = await buildSystemPrompt(
+    "/tmp/project",
+    "main",
+    "ask",
+    false,
+    false,
+    undefined,
+    new Set(["aiden_report_problem"]),
+  );
+  assert.match(chatWithToolOnly, /aiden_report_problem/u);
+  assert.match(chatWithToolOnly, /proactively load and call aiden_report_problem/u);
+
+  const chatWithHelpAndTool = await buildSystemPrompt(
+    "/tmp/project",
+    "main",
+    "ask",
+    false,
+    false,
+    undefined,
+    new Set(["aiden_help", "aiden_report_problem"]),
+  );
+  assert.match(chatWithHelpAndTool, /aiden_report_problem/u);
+  assert.equal(
+    chatWithHelpAndTool.match(/proactively load and call aiden_report_problem/gu)?.length,
+    1,
+  );
+
+  // Folderless and `none`-access chats declare tools directly without load_tools.
+  const folderlessChat = await buildSystemPrompt(
+    undefined,
+    undefined,
+    "none",
+    false,
+    false,
+    undefined,
+    new Set(["aiden_report_problem"]),
+  );
+  assert.match(folderlessChat, /proactively call aiden_report_problem/u);
+  assert.doesNotMatch(folderlessChat, /load and call aiden_report_problem/u);
+
+  const noneAccessChat = await buildSystemPrompt(
+    "/tmp/project",
+    "main",
+    "none",
+    false,
+    false,
+    undefined,
+    new Set(["aiden_help", "aiden_report_problem"]),
+  );
+  assert.match(noneAccessChat, /proactively call aiden_report_problem/u);
+  assert.doesNotMatch(noneAccessChat, /load and call aiden_report_problem/u);
+
+  // Desktop Bots declare tools directly and carry Bot turn-type semantics.
+  const botChat = await buildSystemPrompt(
+    "/tmp/bot-home",
+    undefined,
+    "full",
+    false,
+    false,
+    undefined,
+    new Set(["read_file", "aiden_report_problem"]),
+    false,
+    { bot: true },
+  );
+  assert.match(botChat, /proactively call aiden_report_problem/u);
+  assert.doesNotMatch(botChat, /load and call aiden_report_problem/u);
+  assert.match(botChat, /attended owner chats/u);
+  assert.match(botChat, /routine turns/u);
+  assert.match(botChat, /peer, bridged, Bot-message, or self-introduction turns/u);
+});

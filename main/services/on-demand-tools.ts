@@ -69,6 +69,7 @@ export const ON_DEMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "aiden_propose_automation",
   "aiden_voice",
   "aiden_system_proposals",
+  "aiden_report_problem",
   "terminal_panel",
   "create_images_studio",
   "vcc_recall",

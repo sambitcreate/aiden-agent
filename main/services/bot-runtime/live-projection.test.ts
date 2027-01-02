@@ -33,9 +33,11 @@ import {
   type BotSessionServiceDeps,
 } from "./bot-session-service.js";
 import {
+  BOT_APP_PROPOSAL_ENTRY_KIND,
   BOT_CONNECT_CARD_ENTRY_KIND,
   createBotLiveProjection,
   createBotTranscriptCheckpoint,
+  createHasBotProposalRef,
   createQueuedInputClassifier,
   liveBotActivity,
   livePartialText,
@@ -5534,4 +5536,80 @@ test("slow local IPC subscriber exceeding maxPendingBytes collapses to a single 
     resolveClosed();
     await projection.close();
   }
+});
+
+test("projectBotTranscript projects aiden.bot-app-proposal entries, skips malformed ones, and createHasBotProposalRef verifies durable entries fail-closed", async () => {
+  const validRef = {
+    version: 1 as const,
+    id: "prop_bot_1",
+    kind: "system.report_problem" as const,
+    title: "Report broken Bot tool",
+    summary: "Built-in tool threw on startup.",
+    fallback: "Report broken Bot tool — review on desktop.",
+  };
+
+  const entries = [
+    {
+      id: 1,
+      kind: BOT_APP_PROPOSAL_ENTRY_KIND,
+      data: { chatId: "bot-chat-42", proposal: validRef },
+    },
+    {
+      id: 2,
+      kind: BOT_APP_PROPOSAL_ENTRY_KIND,
+      data: { chatId: "", proposal: validRef },
+    },
+    {
+      id: 3,
+      kind: BOT_APP_PROPOSAL_ENTRY_KIND,
+      data: { chatId: "bot-chat-42", proposal: { id: "bad" } },
+    },
+  ];
+
+  const projected = projectBotTranscript(entries as never);
+  assert.deepEqual(projected, [
+    {
+      id: "1",
+      type: "app_proposal",
+      chatId: "bot-chat-42",
+      proposal: validRef,
+    },
+  ]);
+
+  const rows = botTranscriptRows(projected, null, { running: false, level: "summary", queued: [] });
+  assert.deepEqual(rows, [
+    {
+      kind: "app_proposal",
+      id: "1",
+      chatId: "bot-chat-42",
+      proposal: validRef,
+    },
+  ]);
+
+  // Verify paginated durable lookup & fail-closed behavior.
+  const hasRef = createHasBotProposalRef(async (botId) => {
+    if (botId === "bot-error") throw new Error("storage unavailable");
+    return {
+      entries: async (_opts: unknown, _limit: number, cursor?: string) => {
+        if (!cursor) {
+          return { items: [{ id: 10, kind: "aiden.other", data: {} }], next: "page-2" };
+        }
+        return {
+          items: [
+            {
+              id: 1,
+              kind: BOT_APP_PROPOSAL_ENTRY_KIND,
+              data: { chatId: "bot-chat-42", proposal: validRef },
+            },
+          ],
+          next: undefined,
+        };
+      },
+    } as never;
+  });
+
+  assert.equal(await hasRef("bot-1", "prop_bot_1", "bot-chat-42"), true);
+  assert.equal(await hasRef("bot-1", "prop_bot_1", "wrong-chat"), false);
+  assert.equal(await hasRef("bot-1", "prop_missing", "bot-chat-42"), false);
+  assert.equal(await hasRef("bot-error", "prop_bot_1", "bot-chat-42"), false);
 });

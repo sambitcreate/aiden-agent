@@ -123,6 +123,7 @@ aiden run --provider <id> --model <id> --thinking high < task.md
 - **It leaves your profile alone.** Providers, credentials, MCP servers, web search and settings are read from the profile, and a refreshed sign-in is saved there. The chat, its journal and its usage go to a temporary folder that is deleted at the end, so `usage.json` doesn't count the run.
 - **Your hooks still guard it.** Hooks you approved run as they do on the server. Nobody can answer, so an ask is a refusal, and if approved hooks can't be loaded the run fails before the model is asked.
 - **Memory is off.** Nothing is recalled or saved, and the memory store is never opened.
+- **Problem reports are draft-only.** `aiden_report_problem` is available in `aiden serve`, `aiden run`, and CLI Bots, and stays strictly headless: it redacts secrets, home/workspace paths, emails, and private IPs, returns the formatted report with safe environment diagnostics, a bounded pre-filled `sambitcreate/aiden-agent` GitHub issue URL, and a `gh issue create` hint, and makes no network, browser, or `gh` calls.
 - **No usage or crash data is sent**, even by a build that could.
 
 | Option                        | Effect                                                                                                                                                                                                                                       |

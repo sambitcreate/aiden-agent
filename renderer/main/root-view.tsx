@@ -425,19 +425,25 @@ function RootContent() {
   }, [appendReconciliationRequired, navigationBlockedReason, openNewChatIn, queryClient]);
   // Clone repository… from New chat in…: the draft being viewed (or a new one
   // in the active workspace) opens its workspace menu in the Clone view.
-  const cloneRepositoryForNewChat = React.useCallback(async () => {
-    const viewedChatId = chatIdFromPath(pathname);
-    if (viewedChatId && draftWorkspaceMenu(viewedChatId)) {
-      requestDraftWorkspaceMenu(viewedChatId, "clone");
-      return;
-    }
-    if (!activeId) {
-      toast.info("Choose a workspace before starting a chat.");
-      return;
-    }
-    const chatId = await openNewChatIn(activeId);
-    if (chatId) requestDraftWorkspaceMenu(chatId, "clone");
-  }, [activeId, openNewChatIn, pathname]);
+  const cloneRepositoryForNewChat = React.useCallback(
+    async (options?: { url?: string; initialText?: string }) => {
+      const initialUrl = options?.url?.trim() || undefined;
+      const initialText = options?.initialText?.trim() || undefined;
+      const menuOptions = initialUrl ? { initialUrl } : undefined;
+      const viewedChatId = chatIdFromPath(pathname);
+      if (!initialText && viewedChatId && draftWorkspaceMenu(viewedChatId)) {
+        requestDraftWorkspaceMenu(viewedChatId, "clone", menuOptions);
+        return;
+      }
+      if (!activeId) {
+        toast.info("Choose a workspace before starting a chat.");
+        return;
+      }
+      const chatId = await openNewChatIn(activeId, initialText);
+      if (chatId) requestDraftWorkspaceMenu(chatId, "clone", menuOptions);
+    },
+    [activeId, openNewChatIn, pathname],
+  );
   const newChatActions = React.useMemo<NewChatActions>(
     () => ({
       openNewChatIn: async (workspaceId, options) => {

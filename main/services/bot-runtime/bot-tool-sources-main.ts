@@ -77,6 +77,7 @@ import {
   eventRoutinesToolSource,
   routinesCandidate,
   proposeSkillCandidate,
+  reportProblemCandidate,
   routineTaskIdOfCall,
   shareImageCandidate,
   suggestConnectionCandidate,
@@ -90,7 +91,7 @@ import { botHandoffs } from "./bot-handoffs-main.js";
 import { signInCandidate } from "./bot-sign-in-tool.js";
 import { wakeUpCandidate } from "../bot-wake-ups/wake-up-candidate.js";
 import { createBotToolFacts, type BotToolFactsWithSkills } from "./bot-tool-facts.js";
-import { SUBAGENT_TOOL } from "./bot-tool-policy.js";
+import { botTurnAttended, SUBAGENT_TOOL } from "./bot-tool-policy.js";
 import { isBrowserToolName } from "../browser-tools.js";
 import { botBrowser } from "./bot-browser-main.js";
 import { BOT_BROWSER_GATEWAY_TOOL } from "./bot-tool-disclosure.js";
@@ -757,6 +758,114 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
         }),
         replay: "safe",
       });
+      const botChatId = await deps.canonicalChatId(botId);
+      tools.push(
+        reportProblemCandidate({
+          chatId: botChatId,
+          context: {
+            appVersion: app.getVersion(),
+            buildMode: app.isPackaged ? "production" : "development",
+            surface: "desktop-bot",
+            homeDir: os.homedir(),
+            workspacePath: authority.workingDirectory,
+            providerId: authority.provider.sourceProviderId,
+            modelId: authority.provider.sourceModelId,
+            readRecentDiagnostics: async (toolSignal) => {
+              if (toolSignal?.aborted) return [];
+              try {
+                const [
+                  { open },
+                  { diagnosticJournalPath },
+                  { exportableDiagnosticFields },
+                  { isRecord },
+                ] = await Promise.all([
+                  import("node:fs/promises"),
+                  import("../diagnostic-journal.js"),
+                  import("../diagnostics-contract.js"),
+                  import("../../shared/guards.js"),
+                ]);
+                const journalPath = diagnosticJournalPath();
+                if (!journalPath || toolSignal?.aborted) return [];
+                const handle = await open(journalPath, "r");
+                let text = "";
+                try {
+                  const stats = await handle.stat();
+                  const readBytes = Math.min(stats.size, 64 * 1024);
+                  if (readBytes <= 0) return [];
+                  const buffer = Buffer.alloc(readBytes);
+                  const start = Math.max(0, stats.size - readBytes);
+                  const { bytesRead } = await handle.read(buffer, 0, readBytes, start);
+                  text = buffer.toString("utf8", 0, bytesRead);
+                  if (start > 0) {
+                    const firstNewline = text.indexOf("\n");
+                    text = firstNewline >= 0 ? text.slice(firstNewline + 1) : "";
+                  }
+                } finally {
+                  await handle.close();
+                }
+                const entries: import("../report-problem-core.js").ProblemReportDiagnosticEntry[] =
+                  [];
+                for (const line of text.split(/\r?\n/u)) {
+                  if (!line.trim()) continue;
+                  let parsed: unknown;
+                  try {
+                    parsed = JSON.parse(line);
+                  } catch {
+                    continue;
+                  }
+                  if (!isRecord(parsed)) continue;
+                  const level = typeof parsed.level === "string" ? parsed.level : "";
+                  if (level !== "warn" && level !== "error" && level !== "fatal") continue;
+                  const at = typeof parsed.at === "string" ? parsed.at : "";
+                  const area = typeof parsed.area === "string" ? parsed.area : "";
+                  const event = typeof parsed.event === "string" ? parsed.event : "";
+                  if (!at || !area || !event) continue;
+                  const rawFields = isRecord(parsed.fields)
+                    ? (parsed.fields as import("../diagnostics-contract.js").DiagnosticSafeFields)
+                    : undefined;
+                  const safeFields = exportableDiagnosticFields(rawFields);
+                  entries.push({
+                    at,
+                    level,
+                    area,
+                    event,
+                    ...(typeof parsed.outcome === "string" ? { outcome: parsed.outcome } : {}),
+                    ...(typeof parsed.code === "string" ? { code: parsed.code } : {}),
+                    ...(safeFields ? { fields: safeFields } : {}),
+                  });
+                }
+                return entries.slice(-8);
+              } catch {
+                return [];
+              }
+            },
+          },
+          isAttended: async (call) => {
+            const requestIds =
+              (call.runRequestIds ? await call.runRequestIds() : undefined) ??
+              botExecutionScope(botId)?.requestIds ??
+              [];
+            return botTurnAttended(requestIds);
+          },
+          readOutside: (call) => updateBotReadOutside(call),
+          checkGitHubAuth: async () => {
+            const [{ checkAidenGitHubIssueAuth }, { GitHubCredentialSource }] = await Promise.all([
+              import("../report-problem-submit.js"),
+              import("../github/github-credentials.js"),
+            ]);
+            return checkAidenGitHubIssueAuth(new GitHubCredentialSource());
+          },
+          hasLocalAidenWorkspace: async (toolSignal) => {
+            const { findLocalAidenWorkspaceMain } =
+              await import("../problem-report-fix-workspace-main.js");
+            return Boolean(await findLocalAidenWorkspaceMain(toolSignal));
+          },
+          createProposal: async (input) => {
+            const { appProposalService } = await import("../app-proposals/service-main.js");
+            return appProposalService.create(input);
+          },
+        }),
+      );
       tools.push({
         tool: createBotListRulesTool(async () => {
           const [rules, settings, mcpMap, skillSet] = await Promise.all([

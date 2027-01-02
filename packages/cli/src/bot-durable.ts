@@ -96,6 +96,11 @@ import {
   type BotRoutineService,
 } from "../../../main/services/scheduled-bot-routines.js";
 import { routineApprovedReadCallAllowed } from "../../../renderer/shared/bot-routine-read-scope.js";
+import { AIDEN_REPORT_PROBLEM_TOOL_NAME } from "../../../main/services/report-problem-core.js";
+import {
+  CLI_BOT_REPORT_PROBLEM_GUIDANCE,
+  createCliReportProblemTool,
+} from "./extensions/report-problem.ts";
 
 export interface CliDurableBotPorts {
   application: ReturnType<typeof createBotApplicationService>;
@@ -386,6 +391,7 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
             await ports.instructions(lease),
             `Working directory: ${lease.authority.workingDirectory}. Use only the offered tools within their granted locations.`,
             botRoutineGuidance(offered),
+            CLI_BOT_REPORT_PROBLEM_GUIDANCE,
           ];
         }),
       imageInput: async (botId) => imageInputs.get(botId) ?? false,
@@ -518,6 +524,35 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
               ).catch(() => false)),
           }),
           botRecallToolEntry(),
+          (() => {
+            const schema = createCliReportProblemTool({ surface: "cli-bot" });
+            return {
+              tool: schema,
+              replay: "unsafe" as const,
+              bind: (call: BotToolCall) => ({
+                ...schema,
+                async execute(toolCallId, params, signal, onUpdate) {
+                  const tainted = await updateBotReadOutside(call).catch(() => false);
+                  const meta = await admitted(bot.id, async (lease) => ({
+                    providerId: lease.authority.provider.sourceProviderId,
+                    modelId: lease.authority.provider.sourceModelId,
+                    workspacePath: lease.authority.workingDirectory,
+                  })).catch(() => ({
+                    providerId: undefined,
+                    modelId: undefined,
+                    workspacePath: undefined,
+                  }));
+                  return createCliReportProblemTool({
+                    surface: "cli-bot",
+                    ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
+                    ...(meta.providerId ? { providerId: meta.providerId } : {}),
+                    ...(meta.modelId ? { modelId: meta.modelId } : {}),
+                    isTainted: () => tainted,
+                  }).execute(toolCallId, params, signal, onUpdate);
+                },
+              }),
+            };
+          })(),
           ...(messageBot ? [{ ...messageBot, replay: "safe" as const }] : []),
         ];
       },
@@ -528,7 +563,8 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
           if (
             name === ROUTINE_NOTES_TOOL_NAME ||
             name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME ||
-            name === BOT_AWAIT_EVENT_TOOL_NAME
+            name === BOT_AWAIT_EVENT_TOOL_NAME ||
+            name === AIDEN_REPORT_PROBLEM_TOOL_NAME
           ) {
             return botIngressAllowsTool(name, call?.requestIds ?? [])
               ? { allowed: true }

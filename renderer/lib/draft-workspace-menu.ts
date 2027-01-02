@@ -5,11 +5,16 @@
 
 export type DraftWorkspaceMenuView = "list" | "clone";
 
+export interface DraftWorkspaceMenuOptions {
+  /** Optional Git repository URL to pre-fill when opening the Clone view. */
+  initialUrl?: string;
+}
+
 export interface DraftWorkspaceMenuHandle {
   /** Pick a folder with the native dialog and move this draft there. */
   openFolder: () => Promise<void>;
   /** Open the draft's workspace menu, in its list or its Clone view. */
-  openMenu: (view: DraftWorkspaceMenuView) => void;
+  openMenu: (view: DraftWorkspaceMenuView, options?: DraftWorkspaceMenuOptions) => void;
 }
 
 /** A request for a pane that has not mounted is kept only this long. */
@@ -18,7 +23,12 @@ export const PENDING_DRAFT_WORKSPACE_MENU_MS = 3_000;
 const handles = new Map<string, DraftWorkspaceMenuHandle>();
 // At most one request waits for a pane: a newer request replaces it, and it
 // expires so a pane that never mounts (failed navigation) leaves nothing behind.
-let pending: { chatId: string; view: DraftWorkspaceMenuView; at: number } | null = null;
+let pending: {
+  chatId: string;
+  view: DraftWorkspaceMenuView;
+  options?: DraftWorkspaceMenuOptions;
+  at: number;
+} | null = null;
 
 export function registerDraftWorkspaceMenu(
   chatId: string,
@@ -28,9 +38,9 @@ export function registerDraftWorkspaceMenu(
   handles.set(chatId, handle);
   if (pending && now - pending.at > PENDING_DRAFT_WORKSPACE_MENU_MS) pending = null;
   if (pending?.chatId === chatId) {
-    const { view } = pending;
+    const { view, options } = pending;
     pending = null;
-    handle.openMenu(view);
+    handle.openMenu(view, options);
   }
   return () => {
     if (handles.get(chatId) === handle) handles.delete(chatId);
@@ -48,15 +58,18 @@ export function draftWorkspaceMenu(
 export function requestDraftWorkspaceMenu(
   chatId: string,
   view: DraftWorkspaceMenuView,
-  now = Date.now(),
+  nowOrOptions?: number | DraftWorkspaceMenuOptions,
+  maybeOptions?: DraftWorkspaceMenuOptions,
 ): void {
+  const now = typeof nowOrOptions === "number" ? nowOrOptions : Date.now();
+  const options = typeof nowOrOptions === "object" ? nowOrOptions : maybeOptions;
   const handle = handles.get(chatId);
   if (handle) {
     pending = null;
-    handle.openMenu(view);
+    handle.openMenu(view, options);
     return;
   }
-  pending = { chatId, view, at: now };
+  pending = { chatId, view, ...(options ? { options } : {}), at: now };
 }
 
 /** The chat id in a `/chat/<id>` path (the pane a draft is shown in), if any. */

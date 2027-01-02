@@ -63,3 +63,29 @@ test("only /chat/<id> paths name a chat", () => {
     ["abc", "a b", undefined, undefined, undefined],
   );
 });
+
+test("requestDraftWorkspaceMenu forwards optional initialUrl immediately and across mount", () => {
+  const received: Array<{ view: DraftWorkspaceMenuView; initialUrl?: string }> = [];
+  const handle = {
+    openFolder: async () => undefined,
+    openMenu: (view: DraftWorkspaceMenuView, options?: { initialUrl?: string }) => {
+      received.push({ view, initialUrl: options?.initialUrl });
+    },
+  };
+
+  const release = registerDraftWorkspaceMenu("mounted-url", handle);
+  requestDraftWorkspaceMenu("mounted-url", "clone", {
+    initialUrl: "https://github.com/sambitcreate/aiden-agent.git",
+  });
+  release();
+
+  requestDraftWorkspaceMenu("later-url", "clone", 50_000, {
+    initialUrl: "https://github.com/sambitcreate/aiden-agent.git",
+  });
+  registerDraftWorkspaceMenu("later-url", handle, 50_200)();
+
+  assert.deepEqual(received, [
+    { view: "clone", initialUrl: "https://github.com/sambitcreate/aiden-agent.git" },
+    { view: "clone", initialUrl: "https://github.com/sambitcreate/aiden-agent.git" },
+  ]);
+});

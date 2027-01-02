@@ -22,7 +22,7 @@ export interface NewChatActions {
   /** Register a folder as a workspace with the native picker, then open a draft there. */
   openFolderForNewChat: () => Promise<void>;
   /** Open the workspace menu's Clone view on the draft being viewed, or on a new draft. */
-  cloneRepositoryForNewChat: () => Promise<void>;
+  cloneRepositoryForNewChat: (options?: { url?: string; initialText?: string }) => Promise<void>;
 }
 
 const NewChatActionsContext = React.createContext<NewChatActions | null>(null);

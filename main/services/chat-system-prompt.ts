@@ -1,4 +1,4 @@
-import { aidenAppGuidance } from "./aiden-app-knowledge.js";
+import { aidenAppGuidance, formatAidenReportProblemGuidance } from "./aiden-app-knowledge.js";
 // System prompt assembly for chat generations and for ambient context
 // estimates (context meter). Kept free of llm-client so services that only
 // need the static prompt do not import the generation pipeline.
@@ -40,10 +40,17 @@ export async function buildSystemPromptWithSections(
   availableToolNames?: ReadonlySet<string>,
   /** The folder is the hidden one behind a "No workspace" chat, not a user project. */
   noWorkspace = false,
+  options?: { bot?: boolean },
 ): Promise<ChatSystemPromptWithSections> {
+  const bot = options?.bot === true;
+  const reportProblemOnDemand = !bot && permission !== "none" && Boolean(folderPath);
   const base =
     PI_CHAT_SYSTEM_PROMPT +
-    (availableToolNames?.has("aiden_help") ? `\n\n${aidenAppGuidance(availableToolNames)}` : "");
+    (availableToolNames?.has("aiden_help")
+      ? `\n\n${aidenAppGuidance(availableToolNames, { reportProblemOnDemand, bot })}`
+      : availableToolNames?.has("aiden_report_problem")
+        ? `\n\n${formatAidenReportProblemGuidance({ onDemand: reportProblemOnDemand, bot })}`
+        : "");
   const skillsText =
     skillsAvailable && skillSnapshot
       ? formatAvailableSkills(skillSnapshot, availableToolNames, permission !== "none")

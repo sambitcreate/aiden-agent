@@ -9,7 +9,10 @@ import {
   parseAppControlPanels,
   REMOTE_APP_CONTROL_TOPICS,
 } from "../../renderer/shared/app-controls.js";
-import { parseAppProposalRefs } from "../../renderer/shared/app-proposals.js";
+import {
+  parseAppProposalRefs,
+  REMOTE_APP_PROPOSAL_KINDS,
+} from "../../renderer/shared/app-proposals.js";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { ASSISTANT_WORKSPACE_ID } from "../../renderer/shared/assistant.js";
 import { CHILD_CHATS_TOOL_NAME } from "../../renderer/shared/child-chats.js";
@@ -905,13 +908,25 @@ function projectVisibleMessagePair(
   const appPanels = phonePanels?.length ? phonePanels : undefined;
   const textOnlyPanels =
     allPanels?.filter((panel) => !REMOTE_APP_CONTROL_TOPICS.has(panel.topic)) ?? [];
-  const proposalRefs =
+  const allProposals =
     !chat.botId && message.role === "assistant"
       ? parseAppProposalRefs(message.appProposals)
       : undefined;
-  const appProposals = proposalRefs?.length ? proposalRefs : undefined;
+  // Phones understand only the rev-75 proposal kinds; newer desktop-only cards reach them as text.
+  const phoneProposals = allProposals?.filter((proposal) =>
+    REMOTE_APP_PROPOSAL_KINDS.has(proposal.kind),
+  );
+  const appProposals = phoneProposals?.length ? phoneProposals : undefined;
+  const textOnlyProposals =
+    allProposals?.filter((proposal) => !REMOTE_APP_PROPOSAL_KINDS.has(proposal.kind)) ?? [];
   const text = boundedUnicodeScalarPrefix(
-    [baseText, ...textOnlyPanels.map((panel) => panel.fallback)].filter(Boolean).join("\n\n"),
+    [
+      baseText,
+      ...textOnlyPanels.map((panel) => panel.fallback),
+      ...textOnlyProposals.map((proposal) => proposal.fallback),
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
     200_000,
   );
   // A stored timeline can be valid for the full assistant message while

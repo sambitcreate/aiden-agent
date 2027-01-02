@@ -54,6 +54,7 @@ import { useAppCapabilities } from "../lib/app-capabilities";
 export interface WorkspaceMenuRequest {
   nonce: number;
   view: DraftWorkspaceMenuView;
+  initialUrl?: string;
 }
 
 interface WorkspacePickerProps {
@@ -93,7 +94,12 @@ export function WorkspacePicker({
   returnFocusRef,
 }: WorkspacePickerProps) {
   const [open, setOpen] = React.useState(false);
-  const [view, setView] = React.useState<DraftWorkspaceMenuView>("list");
+  const [menuState, setMenuState] = React.useState<{
+    view: DraftWorkspaceMenuView;
+    initialUrl?: string;
+    cloneNonce?: number;
+  }>({ view: "list" });
+  const view = menuState.view;
   const [pending, setPending] = React.useState<string | null>(null);
   const [cloning, setCloning] = React.useState(false);
   const blockedReasonId = React.useId();
@@ -118,13 +124,18 @@ export function WorkspacePicker({
       toast.info(blockedReason ?? busyReason);
       return;
     }
-    setView(openRequest.view);
+    setMenuState({
+      view: openRequest.view,
+      ...(openRequest.view === "clone" && openRequest.initialUrl
+        ? { initialUrl: openRequest.initialUrl, cloneNonce: openRequest.nonce }
+        : {}),
+    });
     setOpen(true);
   }, [blockedReason, busyReason, openRequest]);
 
   const close = React.useCallback(() => {
     setOpen(false);
-    setView("list");
+    setMenuState({ view: "list" });
   }, []);
 
   const perform = async (key: string, action: () => Promise<void>) => {
@@ -183,7 +194,7 @@ export function WorkspacePicker({
             // Esc stops a running clone first, then steps back to the list.
             event.preventDefault();
             if (cloning) cloneRef.current?.cancel();
-            else setView("list");
+            else setMenuState({ view: "list" });
           }}
           onCloseAutoFocus={(event) => {
             if (!mountedRef.current) {
@@ -200,8 +211,10 @@ export function WorkspacePicker({
             // Cloning fetches from a URL onto this computer: the person's to start, never Aiden Live's.
             <LiveGuard guard="you">
               <CloneView
+                key={menuState.cloneNonce ?? "manual"}
+                initialUrl={menuState.initialUrl}
                 ref={cloneRef}
-                onBack={() => setView("list")}
+                onBack={() => setMenuState({ view: "list" })}
                 onCloningChange={setCloning}
                 onCloned={async (workspace) => {
                   try {
@@ -239,7 +252,7 @@ export function WorkspacePicker({
               onOpenFolder={
                 onOpenFolder ? () => void perform("open-folder", onOpenFolder) : undefined
               }
-              onClone={() => setView("clone")}
+              onClone={() => setMenuState({ view: "clone" })}
               onScratch={() => void perform("scratch", onCreateScratchWorkspace)}
               noWorkspaceActive={noWorkspaceActive}
               onNoWorkspace={
@@ -539,11 +552,13 @@ type ClonePreviewState =
   | { state: "invalid"; url: string; reason: string };
 
 function CloneView({
+  initialUrl,
   onBack,
   onCloningChange,
   onCloned,
   ref,
 }: {
+  initialUrl?: string;
   onBack: () => void;
   onCloningChange: (cloning: boolean) => void;
   onCloned: (workspace: Workspace) => Promise<void>;
@@ -555,7 +570,7 @@ function CloneView({
   const destinationId = React.useId();
   const helpId = React.useId();
   const invalidId = React.useId();
-  const [url, setUrl] = React.useState("");
+  const [url, setUrl] = React.useState(() => initialUrl ?? "");
   const [destination, setDestination] = React.useState("");
   const [destinationEdited, setDestinationEdited] = React.useState(false);
   const [preview, setPreview] = React.useState<ClonePreviewState>({ state: "idle" });
