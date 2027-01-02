@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { rankPaletteResults, paletteResult } from "./command-palette-results";
 import {
   assistantSettingsPages,
   availableSettingsDestinations,
@@ -20,6 +21,7 @@ import {
   SETTINGS_SECTIONS,
   settingsTabFor,
   settingsTabLabel,
+  type SettingsSection,
 } from "./settings-section.js";
 
 const APPLE_SILICON = {
@@ -227,7 +229,9 @@ test("accepts known settings deep links and rejects arbitrary search values", ()
   assert.equal(parseSettingsSection("assistant"), undefined);
   assert.equal(parseSettingsSection("remoteAccess"), "remoteAccess");
   assert.equal(parseSettingsSection("memory"), "memory");
-  assert.equal(parseSettingsSection("experiments"), "experiments");
+  assert.equal(parseSettingsSection("chatBubbles"), "chatBubbles");
+  assert.equal(parseSettingsSection("experiments"), "chatBubbles");
+  assert.deepEqual(parseSettingsSearch({ section: "experiments" }), { section: "chatBubbles" });
   assert.equal(parseSettingsSection("about"), "about");
   assert.equal(parseSettingsSection("unknown"), undefined);
   assert.equal(parseSettingsSection(["agentSlider"]), undefined);
@@ -421,12 +425,12 @@ test("old deep links reach their merged page", () => {
   assert.equal(pageFor("tts").title, "Voice & Speech");
   assert.equal(pageFor("remoteAccess").title, "Connections");
   assert.equal(pageFor("links").title, "Preferences");
-  assert.equal(pageFor("experiments").title, "Preferences");
+  assert.equal(pageFor("chatBubbles").title, "Preferences");
   assert.equal(pageFor("about").title, "Storage & About");
 });
 
-test("links and experiments open Preferences as anchors on the page, not tabs", () => {
-  for (const anchor of ["links", "experiments"] as const) {
+test("links and chatBubbles open Preferences as anchors on the page, not tabs", () => {
+  for (const anchor of ["links", "chatBubbles"] as const) {
     assert.equal(pageFor(anchor).id, "preferences", anchor);
     assert.deepEqual(pageFor(anchor).tabs, ["appearance", "shortcut"], anchor);
     assert.equal(isSettingsAnchor(anchor), true, anchor);
@@ -517,7 +521,11 @@ test("the assistant names pages as people see them, and none this host hides", (
   assert.ok(
     pages.includes("Connections (Control this device, Control other devices, Apps using Aiden)"),
   );
-  assert.ok(pages.includes("Preferences (Appearance, Keyboard shortcuts, Links, Experiments)"));
+  assert.ok(pages.includes("Preferences (Appearance, Keyboard shortcuts, Links, Chat bubbles)"));
+  assert.equal(
+    pages.some((entry) => entry.includes("Experiments")),
+    false,
+  );
   assert.ok(pages.includes("Storage & About (Storage, About)"));
   assert.ok(pages.includes("Memory"));
   assert.ok(
@@ -616,14 +624,14 @@ test("Bots lives under Automation & Devices, collapses to Bots on Linux, and hid
   }
   assert.ok(
     searchSidebar("chat bubbles", LINUX).some(
-      (row) => row.page === "preferences" && row.target === "experiments",
+      (row) => row.page === "preferences" && row.target === "chatBubbles",
     ),
-    "chat bubbles finds Experiments under Preferences",
+    "chat bubbles finds Chat bubbles under Preferences",
   );
-  for (const term of ["experimental", "turn cards", "labs"]) {
+  for (const term of ["experimental", "experiments", "turn cards", "labs"]) {
     assert.deepEqual(
       searchSidebar(term, LINUX),
-      [{ page: "preferences", target: "experiments" }],
+      [{ page: "preferences", target: "chatBubbles" }],
       term,
     );
   }
@@ -693,7 +701,7 @@ test("settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and 
 
   // Anchors include their page title and anchor label.
   assert.equal(settingsPathLabel("links"), "Settings → Preferences → Links");
-  assert.equal(settingsPathLabel("experiments"), "Settings → Preferences → Experiments");
+  assert.equal(settingsPathLabel("chatBubbles"), "Settings → Preferences → Chat bubbles");
   assert.equal(settingsPathLabel("botBubbles"), "Settings → Devices & Bots → Bot bubbles");
 
   // Optional trailing subpage segments append cleanly and ignore blank segments.
@@ -775,4 +783,84 @@ test("matchingSettingsSections returns all matching tabs and anchors in priority
       );
     }
   }
+});
+
+test("all 36 audited settings control queries match their target section in sidebar search and Command Palette", () => {
+  const auditedQueries: ReadonlyArray<[string, SettingsSection]> = [
+    // shortcut
+    ["composer submit", "shortcut"],
+    ["send message", "shortcut"],
+    ["return", "shortcut"],
+    ["enter", "shortcut"],
+    ["newline", "shortcut"],
+    ["shift+enter", "shortcut"],
+    ["alternate busy send", "shortcut"],
+    // appearance
+    ["work details", "appearance"],
+    ["send behavior while busy", "appearance"],
+    ["steer", "appearance"],
+    ["queue", "appearance"],
+    ["inline visuals", "appearance"],
+    ["charts", "appearance"],
+    ["diagrams", "appearance"],
+    ["chat details", "appearance"],
+    ["collapse", "appearance"],
+    ["tool activity", "appearance"],
+    ["context usage", "appearance"],
+    ["token meter", "appearance"],
+    ["window", "appearance"],
+    ["system title bar", "appearance"],
+    ["sidebar", "appearance"],
+    ["inbox", "appearance"],
+    ["dock badge", "appearance"],
+    // limits
+    ["prompt cache", "limits"],
+    ["cache lifetime", "limits"],
+    // voice
+    ["vocabulary", "voice"],
+    ["custom words", "voice"],
+    ["dictionary", "voice"],
+    ["replacements", "voice"],
+    ["dictation history", "voice"],
+    ["recordings", "voice"],
+    // scheduledTasks
+    ["timezone", "scheduledTasks"],
+    ["default timezone", "scheduledTasks"],
+    ["default permission", "scheduledTasks"],
+    // notifications
+    ["quiet hours", "notifications"],
+    ["daily limit", "notifications"],
+  ];
+
+  const pages = availableSettingsPages(APPLE_SILICON);
+  const paletteItems = availableSettingsDestinations(APPLE_SILICON).map((destination) => {
+    const pageTitle = pages.find((page) => page.id === pageFor(destination.id).id)?.title ?? "";
+    return {
+      destination,
+      pageTitle,
+      result: paletteResult(
+        `settings:${destination.id}`,
+        destination.paletteTitle ?? settingsTabLabel(destination.id),
+        [destination.title, ...destination.keywords, pageTitle],
+      ),
+    };
+  });
+
+  for (const [query, expectedSection] of auditedQueries) {
+    const sidebarMatches = pages.flatMap((page) => matchingSettingsSections(page, query));
+    assert.ok(
+      sidebarMatches.includes(expectedSection),
+      `sidebar search for "${query}" should include "${expectedSection}" (got: ${sidebarMatches.join(", ")})`,
+    );
+
+    const paletteMatches = rankPaletteResults(paletteItems, query).map((row) => row.destination.id);
+    assert.ok(
+      paletteMatches.includes(expectedSection),
+      `Command Palette search for "${query}" should include "${expectedSection}" (got: ${paletteMatches.join(", ")})`,
+    );
+  }
+
+  const chatBubblesPalette = rankPaletteResults(paletteItems, "chat bubbles");
+  assert.equal(chatBubblesPalette[0]?.result.title, "Chat bubbles");
+  assert.equal(chatBubblesPalette[0]?.pageTitle, "Preferences");
 });

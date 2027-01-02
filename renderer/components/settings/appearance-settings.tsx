@@ -487,13 +487,13 @@ export function AppearanceSettings() {
 
   const mountedRef = React.useRef(true);
   const anchor = React.useContext(SettingsAnchorContext);
-  const experimentsScrollRequest = anchor?.section === "experiments" ? anchor.request : null;
+  const chatBubblesScrollRequest = anchor?.section === "chatBubbles" ? anchor.request : null;
   const chatBubblesRowRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
-    if (experimentsScrollRequest === null || !chatBubblesRowRef.current) return;
+    if (chatBubblesScrollRequest === null || !chatBubblesRowRef.current) return;
     return glideIntoView(chatBubblesRowRef.current, { animate: !prefersReducedMotion() });
-  }, [experimentsScrollRequest]);
+  }, [chatBubblesScrollRequest]);
 
   React.useEffect(() => {
     mountedRef.current = true;

@@ -2047,5 +2047,281 @@
     "file": "renderer/quick-chat/floating-composer.tsx",
     "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
     "max": 1
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/about-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/aiden-live-voice-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/aiden-mcp-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/approval-mode-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/approval-rules-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/bot-bubbles-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 1
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/bot-computers-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 11
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/builtin-provider-editor.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 1
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/compaction-budget-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/computer-use-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/context-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 1
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/custom-model-options.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/diagnostics-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/dictation-linux-paste-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/dictation-shortcut-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/gemini-live-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/hooks-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/limits-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 4
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/live-voice-approval-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/local-voice-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 8
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/mcp-connector-detail.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/mcp-mac-app-setup.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/mcp-oauth-client-fields.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/mcp-oauth-metadata-field.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 1
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/mcp-preset-setup.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 6
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/mcp-provider-auth-fields.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/mcp-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 7
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/provider-editor.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 6
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/providers-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/quick-chat-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 1
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/remote-access-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 8
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/remote-connection-requests-field.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 1
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/scheduled-tasks-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/simulator-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 4
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/simulator-ssh-hosts.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 2
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/skills-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 4
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/storage-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/subagent-agent-detail-sheet.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 5
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/subagent-agents-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/subagent-models-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 4
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/subagent-watchdog-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 6
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/tts-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 9
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/voice-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 3
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/web-page-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 4
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/web-search-key-pool.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 1
+  },
+  {
+    "rule": "settings-search-coverage",
+    "file": "renderer/components/settings/web-search-settings.tsx",
+    "reason": "Legacy settings label not yet indexed in SETTINGS_DESTINATIONS; add keywords when updating this surface.",
+    "max": 7
   }
 ]

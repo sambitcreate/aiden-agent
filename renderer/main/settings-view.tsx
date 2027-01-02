@@ -113,7 +113,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   appearance: AppearanceSettings,
   notifications: NotificationsSettingsPage,
   storage: StorageSettingsPage,
-  experiments: AppearanceSettings,
+  chatBubbles: AppearanceSettings,
   about: AboutSettings,
 };
 
@@ -155,7 +155,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
 
 // Live may flip switches only where they change how Aiden looks; every other
 // switch or checkbox is the user's (main's guard rule treats them as "you").
-const LIVE_SAFE_TOGGLE_SECTIONS = new Set<SettingsSection>(["appearance", "links", "experiments"]);
+const LIVE_SAFE_TOGGLE_SECTIONS = new Set<SettingsSection>(["appearance", "links", "chatBubbles"]);
 
 function SettingsLiveGuard({
   section,

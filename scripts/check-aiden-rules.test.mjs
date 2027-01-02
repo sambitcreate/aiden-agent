@@ -948,3 +948,62 @@ test("settings-description-length flags static descriptions over 120 chars and h
   ]);
   assert.match(allowlistedOverBudget[0].message, /allowlist budget is 1/u);
 });
+
+test("settings-search-coverage flags unindexed Field, FieldSet, and SettingsDisclosure labels and honors allowlist budgets", () => {
+  const files = {
+    "renderer/shared/settings-destinations.ts": [
+      "export const SETTINGS_DESTINATIONS = [",
+      '  { id: "appearance", title: "Appearance", keywords: ["inline visuals", "chat details", "window"] },',
+      "];",
+    ].join("\n"),
+    "renderer/shared/settings-descriptions.ts":
+      'export const SETTINGS_DESCRIPTIONS = { appearance: "Pick a theme and chat bubbles." };',
+    "renderer/components/settings/example-settings.tsx": [
+      "export const Example = () => (<>",
+      '  <FieldSet title="Window">',
+      '    <Field label="Inline visuals" />',
+      "    <Field label={<span><span>Chat bubbles</span></span>} />",
+      '    <Field label="Unindexed warp drive" />',
+      "  </FieldSet>",
+      '  <FieldSet title="Secret lab">',
+      '    <SettingsDisclosure title="Quantum controls" />',
+      "  </FieldSet>",
+      "</>);",
+    ].join("\n"),
+    "renderer/components/settings/example-settings.test.tsx":
+      'export const T = () => <Field label="Unindexed test only" />;',
+  };
+
+  const unallowlisted = check(files);
+  assert.deepEqual(summary(unallowlisted), [
+    "renderer/components/settings/example-settings.tsx:5 settings-search-coverage",
+    "renderer/components/settings/example-settings.tsx:7 settings-search-coverage",
+    "renderer/components/settings/example-settings.tsx:8 settings-search-coverage",
+  ]);
+  assert.match(unallowlisted[0].message, /Unindexed warp drive/u);
+
+  const allowlistedExact = check(files, [
+    {
+      rule: "settings-search-coverage",
+      file: "renderer/components/settings/example-settings.tsx",
+      reason: "Approved exception for test",
+      max: 3,
+    },
+  ]);
+  assert.deepEqual(allowlistedExact, []);
+
+  const allowlistedOverBudget = check(files, [
+    {
+      rule: "settings-search-coverage",
+      file: "renderer/components/settings/example-settings.tsx",
+      reason: "Budget too small",
+      max: 2,
+    },
+  ]);
+  assert.deepEqual(summary(allowlistedOverBudget), [
+    "renderer/components/settings/example-settings.tsx:5 settings-search-coverage",
+    "renderer/components/settings/example-settings.tsx:7 settings-search-coverage",
+    "renderer/components/settings/example-settings.tsx:8 settings-search-coverage",
+  ]);
+  assert.match(allowlistedOverBudget[0].message, /allowlist budget is 2/u);
+});

@@ -295,7 +295,7 @@ function installChatBubblesAppearanceIpc(options?: {
   };
 }
 
-function renderAppearance(anchor: { section: "experiments"; request: number } | null = null) {
+function renderAppearance(anchor: { section: "chatBubbles"; request: number } | null = null) {
   return render(
     <TooltipProvider>
       <QueryClientProvider client={createBotTestQueryClient()}>
@@ -489,14 +489,14 @@ function anchorScrollport(middle: number) {
   };
 }
 
-test("opening the experiments anchor glides the Chat bubbles row into view, or jumps under Reduce Motion", async () => {
+test("opening the chatBubbles anchor glides the Chat bubbles row into view, or jumps under Reduce Motion", async () => {
   installChatBubblesAppearanceIpc();
   const frames = manualFrames();
   const { port, restore } = anchorScrollport(520);
   const anchored = (
     <TooltipProvider>
       <QueryClientProvider client={createBotTestQueryClient()}>
-        <SettingsAnchorContext.Provider value={{ section: "experiments", request: 1 }}>
+        <SettingsAnchorContext.Provider value={{ section: "chatBubbles", request: 1 }}>
           <AppearanceSettings />
         </SettingsAnchorContext.Provider>
       </QueryClientProvider>
