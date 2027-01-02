@@ -472,19 +472,16 @@ struct AidenDock: View, Equatable {
         }
         // In a tab bar the tab's value is whether it's chosen, so the Chats
         // tab's count rides in its name ("Chats, 3 chats need you"); Voice Control
-        // still answers to the bare name.
-        .accessibilityLabel(Text(accessibilityName(of: tab)))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityHint(Text(isSelected ? chosenTabHint ?? "" : ""))
-        .accessibilityInputLabels([Text(tab.title)])
-        .accessibilityShowsLargeContentViewer {
-            if tab.usesCustomDockSymbol {
-                Label(tab.title, image: tab.dockSymbol)
-            } else {
-                Label(tab.title, systemImage: tab.dockSymbol)
-            }
+        // still answers to the bare name. A representation keeps the drawn
+        // glyphs out of the tree: on iOS 26 each button's image otherwise shows
+        // up as a nested button beside the tab.
+        .accessibilityRepresentation {
+            Button(accessibilityName(of: tab)) { handleTap(tab) }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityHint(Text(isSelected ? chosenTabHint ?? "" : ""))
+                .accessibilityInputLabels([Text(tab.title)])
+                .accessibilityIdentifier("aiden.dock.\(tab.rawValue)")
         }
-        .accessibilityIdentifier("aiden.dock.\(tab.rawValue)")
     }
 
     /// Both icon states live inside the Button's own label so SwiftUI collapses

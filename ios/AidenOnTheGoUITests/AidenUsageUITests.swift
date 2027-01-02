@@ -54,17 +54,21 @@ final class AidenUsageUITests: XCTestCase {
         let app = openUsage()
         XCTAssertTrue(scopeButton(in: app).waitForExistence(timeout: 10), "No computer dropdown")
         assertScope("All computers", in: app)
-        XCTAssertTrue(app.staticTexts["Computers"].waitForExistence(timeout: 10), "All computers lists each computer")
+        let computers = app.staticTexts["Computers"]
+        for _ in 0..<5 where !computers.exists { app.swipeUp() }
+        XCTAssertTrue(computers.waitForExistence(timeout: 10), "All computers lists each computer")
         AidenStateMatrix.capture("24-usage", in: self)
+        for _ in 0..<5 where !scopeButton(in: app).isHittable { app.swipeDown() }
 
         pick("Laptop", in: app)
         assertScope("Laptop", in: app)
-        XCTAssertTrue(app.staticTexts["Computers"].waitForNonExistence(timeout: 5), "One computer has no Computers list")
+        XCTAssertTrue(computers.waitForNonExistence(timeout: 5), "One computer has no Computers list")
         AidenStateMatrix.capture("24-usage-machine", in: self)
 
         pick("All computers", in: app)
         assertScope("All computers", in: app)
-        XCTAssertTrue(app.staticTexts["Computers"].waitForExistence(timeout: 5), "Back on All computers, the list returns")
+        for _ in 0..<5 where !computers.exists { app.swipeUp() }
+        XCTAssertTrue(computers.waitForExistence(timeout: 5), "Back on All computers, the list returns")
     }
 
     func testAComputersRowNarrowsInPlaceSoTheDropdownReturnsToAll() throws {

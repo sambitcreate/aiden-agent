@@ -233,7 +233,7 @@ final class AidenShellUITests: XCTestCase {
             "Home's slice covers the drawer's search"
         )
         let drawerCompose = app.buttons.matching(NSPredicate(format: "label == %@", "New chat")).allElementsBoundByIndex
-            .first { $0.frame.minX > search.frame.maxX && abs($0.frame.midY - search.frame.midY) < 24 }
+            .first { $0.frame.maxX < search.frame.minX && abs($0.frame.midY - search.frame.midY) < 24 }
         let compose = try XCTUnwrap(drawerCompose, "No compose beside the drawer's search")
         XCTAssertLessThanOrEqual(compose.frame.maxX, slice.frame.minX + 1, "Home's slice covers the drawer's compose")
         XCTAssertTrue(compose.isHittable, "The drawer's compose is out of reach")
@@ -1578,7 +1578,7 @@ final class AidenShellUITests: XCTestCase {
 
         row.tap()
         XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "The chat did not open")
-        XCTAssertFalse(tabBar.isHittable, "The tab bar stayed over the chat")
+        XCTAssertTrue(tabBar.waitForNonExistence(timeout: 5), "The tab bar stayed over the chat")
 
         goBack(in: app)
         XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Back did not reach the Inbox")

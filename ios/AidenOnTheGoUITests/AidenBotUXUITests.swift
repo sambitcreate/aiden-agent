@@ -100,9 +100,10 @@ final class AidenBotUXUITests: XCTestCase {
             shoot("bot-advanced-messaging")
             let disable = app.buttons["Disable a Tool"].firstMatch
             if disable.waitForExistence(timeout: 3) {
-                // Shoot only once the menu's tools are on screen.
-                // The row spans the width but only its label opens the menu.
-                app.staticTexts["Disable a Tool"].firstMatch.tap()
+                // Shoot only once the menu's tools are on screen. The row spans
+                // the width but only its label opens the menu.
+                let label = app.staticTexts["Disable a Tool"].firstMatch
+                label.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 XCTAssertTrue(app.descendants(matching: .any)["Mail"].firstMatch.waitForExistence(timeout: 5),
                               "Disable a Tool did not open its menu")
                 shoot("bot-advanced-disable-tool")

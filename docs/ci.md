@@ -184,27 +184,35 @@ release. Runner capacity can still cause queueing.
   and `linux-build` already populate that exact key in the same workflow run,
   while `unit` and `linux` keep read-write `actions/cache` so pull requests stay warm.
 - The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
-  form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
-  the standalone `ios-27` workflow in `.github/workflows/ios-xcode27-nightly.yml`,
-  which runs on a daily schedule, `workflow_dispatch`, and `main` pushes touching
+  form-fill (`test:form-fill:native`) Swift package tests. The `ios` job
+  resolves Swift packages into a cached directory keyed on `Package.resolved`,
+  builds for testing once for the generic device and once for the simulator,
+  lets `xcodebuild` boot the selected iPhone simulator (a separate
+  `simctl bootstatus -b` step made the shell UI smoke miss its New chat button),
+  runs unit `test-without-building` against the shared DerivedData on one
+  simulator with parallel clones off, and packages the simulator `.xctestrun`
+  and `Debug-iphonesimulator` products into a one-day `ios-sim-build.tar`
+  artifact (`ios-sim-build-<run_id>-<run_attempt>`). Once `ios` succeeds,
+  `jobs.ios-ui` fans out across 4 parallel `macos-26` shards (bounded to fit
+  within the plan's 5 concurrent macOS slots) using
+  `scripts/ci-ios-ui-shards.mjs` to execute all 133 compiled UI test methods
+  across all 16 `XCTestCase` classes via `xcodebuild test-without-building
+-xctestrun` with `-parallel-testing-enabled NO` (`manualIosUiTests` is empty).
+  Failed shards print `xcrun xcresulttool` failure summaries and upload
+  shard-scoped `ios-ui-results-<run_id>-<run_attempt>-<shard>` bundles. The
+  standalone `ios-27` workflow in `.github/workflows/ios-xcode27-nightly.yml`
+  runs on a daily schedule, `workflow_dispatch`, and `main` pushes touching
   `ios/**` or `protocol/**`—failing red without `continue-on-error: true` so
   Xcode 27 regressions alert maintainers while keeping pull requests off scarce
-  hosted macOS slots)
-  resolves Swift packages into a cached directory
-  keyed on `Package.resolved`, builds for testing once for the generic device
-  and once for the simulator, lets `xcodebuild` boot the selected iPhone
-  simulator (a separate `simctl bootstatus -b` step made the shell UI smoke
-  miss its New chat button), runs unit `test-without-building` against
-  the shared DerivedData on one simulator with parallel clones off, and then runs the
-  selected simulator UI suites (`AidenShellUITests` launch/search smokes plus the
-  offline `AidenSandboxedHTMLUITests`, `AidenWorkspaceHTMLUITests`, and
-  `AidenAgentSliderUITests` classes). `AidenBotUXUITests` and every other
-  `AidenShellUITests` scenario method stay in `manualIosUiTests` so `jobs.ios`
-  stays within its 50-minute budget. Both `ios` and `ios-27` emit named
-  `[phase]` timings (`build (device)`, `build (simulator)`, `test (unit)`,
-  `test (shell UI)`) so a stall shows which phase hung. iOS-only changes also run shipping and
-  TestFlight policies in that job; full desktop runs execute them through the
-  preserved regression lane.
+  hosted macOS slots—and keeps its 5-target smoke subset. Both `ios` and
+  `ios-27` emit named `[phase]` timings (`build (device)`, `build (simulator)`,
+  `test (unit)`, plus `test (shell UI)` on `ios-27`), and `ios-ui` emits
+  `test (UI shard <shard>/<total>)` so a stall shows which phase hung. iOS-only
+  changes also run shipping and TestFlight policies in `jobs.ios`; full desktop
+  runs execute them through the preserved regression lane. Locally, inspect or
+  run an iOS UI shard with `node scripts/ci-ios-ui-shards.mjs --list` or
+  `node scripts/ci-ios-ui-shards.mjs 1/4 --args` passed to
+  `xcodebuild test-without-building -xctestrun <path> -parallel-testing-enabled NO`.
 - Eight desktop lanes use `scripts/ci-test-registry.json`: `core-git`,
   `runtime-subagents`, `runtime-bots`, `renderer-components`, `renderer-ui`,
   `renderer-other`, `cli-unit` (running only the preserved `cli-package` suite),
@@ -267,14 +275,16 @@ release. Runner capacity can still cause queueing.
   - **iOS UI tests (`ios/AidenOnTheGoUITests/*.swift`)**: every `XCTestCase`
     subclass (direct, or through another parsed test class in any file;
     including cross-file `extension` methods) and zero-argument
-    `func test*()` method must be selected identically in `jobs.ios` (in `ci.yml`)
-    and `jobs.ios-27` (in `ios-xcode27-nightly.yml`) via
-    `-only-testing:AidenOnTheGoUITests/...` flags (with `jobs.ios` and both UI test
-    steps remaining blocking) or listed in
-    `manualIosUiTests` with a reason. The scanner skips string interpolation
-    (`\(…)`, nested strings included), and a `func test*()` in a class that
-    inherits something it cannot tie to `XCTestCase`, or in an extension of an
-    undeclared type, fails the check instead of being dropped.
+    `func test*()` method must be covered by the blocking `jobs.ios-ui` matrix
+    (in `ci.yml`, validated through `scripts/ci-ios-ui-shards.mjs` with
+    consecutive 1-based `strategy.matrix.shard`, `-xctestrun`, and
+    `-parallel-testing-enabled NO`) or listed in `manualIosUiTests` with a
+    reason (currently empty), while `jobs.ios-27` (in
+    `ios-xcode27-nightly.yml`) retains a validated smoke subset. The scanner
+    skips string interpolation (`\(…)`, nested strings included), and a
+    `func test*()` in a class that inherits something it cannot tie to
+    `XCTestCase`, or in an extension of an undeclared type, fails the check
+    instead of being dropped.
   - **Headless CLI (`packages/cli/tests/*.test.mjs`)**: every CLI test file on
     disk (excluding `fixtures/`) must appear in `packages/cli/package.json`
     `scripts.test`, and any workflow job packing `./packages/cli`
@@ -535,10 +545,11 @@ Named `[phase]` timings identify where a slow or stalled run stopped:
 - Headless server chart rendering (`packages/cli/tests/server-visuals.test.mjs`,
   via `renderServerVisualImage`'s `onPhase` hook): `browser launch`, `page ready`,
   `screenshot`, and `close`.
-- iOS build and simulator jobs (`ios` in `.github/workflows/ci.yml` and `ios-27`
-  in `.github/workflows/ios-xcode27-nightly.yml`):
-  `build (device)`, `build (simulator)`, `test (unit)`, and `test (shell UI)`;
-  `xcodebuild` boots the simulator inside `test (unit)`.
+- iOS build and simulator jobs (`ios` and `ios-ui` in `.github/workflows/ci.yml`,
+  and `ios-27` in `.github/workflows/ios-xcode27-nightly.yml`):
+  `build (device)`, `build (simulator)`, `test (unit)`, `test (UI shard <shard>/<total>)`
+  in `ios-ui`, and `test (shell UI)` in `ios-27`; `xcodebuild` boots the
+  simulator inside the test step.
 
 Each phase logs `[phase] <scope> / <phase>: started` before work begins and
 `[phase] <scope> / <phase>: <duration> (ok|failed)` on completion. If a job
