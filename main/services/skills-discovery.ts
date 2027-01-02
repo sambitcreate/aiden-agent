@@ -17,13 +17,15 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { isPathInside } from "../shared/path-containment.js";
-import { constants as fsConstants, type BigIntStats } from "node:fs";
+import { mapWithConcurrency } from "../shared/concurrency.js";
+import { constants as fsConstants, type BigIntStats, type Dir } from "node:fs";
 import { isMap, isScalar, parseDocument } from "yaml";
 import { SLASH_LIMITS } from "../../renderer/shared/slash-commands.js";
 import { AIDEN_DIR_NAME, aidenConfigDir } from "./aiden-config-dir.js";
 import { projectDiagnosticError } from "./diagnostics-contract.js";
 import { writeDiagnosticEvent } from "./diagnostic-journal.js";
 import { claudePluginSkillRoots } from "./claude-plugin-skill-roots.js";
+import { withSkillDiscoveryOpenFilePermit } from "./skill-discovery-semaphore.js";
 import type { DiscoveredSkill } from "./types.js";
 
 interface Frontmatter {
@@ -181,6 +183,7 @@ async function dirExists(dirPath: string): Promise<boolean> {
 }
 
 const SKILL_FILE_READ_CONCURRENCY = 8;
+const SKILL_ROOT_SCAN_CONCURRENCY = 16;
 const MAX_SKILL_FILE_CACHE_ENTRIES = 1_024;
 
 interface CachedSkillFileRecord {
@@ -235,111 +238,124 @@ interface ParsedSkillFileResult {
 
 async function readAndParseBoundedSkillFile(
   realRoot: string,
-  rootHandle: fs.FileHandle,
   skillMd: string,
   aggregateBytesRemaining: number,
   testHooks: SkillDiscoveryTestHooks,
   expectedRootIdentity: DirectoryIdentity,
 ): Promise<ParsedSkillFileResult> {
   const hasTestHooks = Boolean(testHooks.beforeSkillRootRealpath || testHooks.beforeSkillFileOpen);
-  let handle: fs.FileHandle | undefined;
-  try {
-    const rootIdentity = await rootHandle.stat();
-    if (!sameIdentity(rootIdentity, expectedRootIdentity)) {
-      throw new Error("Skill root changed before file open.");
-    }
-    const leafStat = await assertNoSymlinkSegments(realRoot, skillMd);
-    if (!leafStat.isFile()) throw new Error("Skill instructions must be a regular file.");
-    const leafSize = Number(leafStat.size);
-    if (leafSize > SLASH_LIMITS.instructionBytes) {
-      throw new Error("Skill instructions exceed Aiden's safety limit.");
-    }
-    if (leafSize > aggregateBytesRemaining) {
-      throw new SkillReadLimitError(
-        "Skill discovery exceeds Aiden's aggregate safety limit.",
-        aggregateBytesRemaining,
-      );
-    }
-    const leafStamp = formatSkillStatStamp(leafStat);
-    if (!hasTestHooks) {
-      const cached = skillFileParseCache.get(skillMd);
-      if (cached && cached.stamp === leafStamp) {
-        if (cached.bytesRead > aggregateBytesRemaining) {
-          throw new SkillReadLimitError(
-            "Skill discovery exceeds Aiden's aggregate safety limit.",
-            aggregateBytesRemaining,
-          );
-        }
-        // Refresh LRU position.
-        setBoundedSkillFileCache(skillMd, cached);
-        return { parsed: cached.parsed, bytesRead: cached.bytesRead };
-      }
-    }
-
-    const realSkillMd = await fs.realpath(skillMd);
-    if (!isPathInside(realRoot, realSkillMd)) {
-      throw new Error("Skill path escapes its root.");
-    }
-    await testHooks.beforeSkillFileOpen?.(skillMd);
-    handle = await fs.open(realSkillMd, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-    const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile()) throw new Error("Skill instructions must be a regular file.");
-
-    // Bind containment to the descriptors whose bytes are accepted. A path
-    // segment or root swapped between the first validation and open must not
-    // turn an approved skill into a read outside that stable root.
-    const verifiedRoot = await fs.realpath(realRoot);
-    const verifiedRootStat = await fs.stat(verifiedRoot);
-    if (verifiedRoot !== realRoot || !sameIdentity(verifiedRootStat, rootIdentity)) {
-      throw new Error("Skill root changed during discovery.");
-    }
-    await assertNoSymlinkSegments(realRoot, skillMd);
-    const verifiedSkillMd = await fs.realpath(skillMd);
-    if (!isPathInside(realRoot, verifiedSkillMd)) {
-      throw new Error("Skill path escapes its stable root.");
-    }
-    const verifiedSkillStat = await fs.stat(verifiedSkillMd, { bigint: true });
-    if (verifiedSkillStat.dev !== stat.dev || verifiedSkillStat.ino !== stat.ino) {
-      throw new Error("Skill file changed during discovery.");
-    }
-    // Reject ordinary oversized files from metadata alone so a directory full
-    // of them cannot force the main process to read the per-file maximum over
-    // and over. The bounded read below still handles a file that grows after
-    // this check.
-    const statSize = Number(stat.size);
-    if (statSize > SLASH_LIMITS.instructionBytes) {
-      throw new Error("Skill instructions exceed Aiden's safety limit.");
-    }
-    if (statSize > aggregateBytesRemaining) {
-      throw new SkillReadLimitError(
-        "Skill discovery exceeds Aiden's aggregate safety limit.",
-        aggregateBytesRemaining,
-      );
-    }
-    const readLimit = Math.min(SLASH_LIMITS.instructionBytes, aggregateBytesRemaining);
-    const expectedReadCap = Math.min(statSize, readLimit);
-    const buffer = Buffer.alloc(expectedReadCap + 1);
-    let offset = 0;
-    while (offset < buffer.byteLength) {
-      const { bytesRead } = await handle.read(buffer, offset, buffer.byteLength - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    if (offset > readLimit) {
-      throw new SkillReadLimitError("Skill instructions exceed Aiden's safety limit.", offset);
-    }
-    if (offset > expectedReadCap) {
-      throw new Error("Skill file changed during discovery.");
-    }
-    const parsed = parseSkillMd(buffer.toString("utf8", 0, offset));
-    const openStamp = formatSkillStatStamp(stat);
-    if (!hasTestHooks && openStamp === formatSkillStatStamp(verifiedSkillStat)) {
-      setBoundedSkillFileCache(skillMd, { stamp: openStamp, bytesRead: offset, parsed });
-    }
-    return { parsed, bytesRead: offset };
-  } finally {
-    await handle?.close();
+  const currentRoot = await fs.realpath(realRoot);
+  const currentRootStat = await fs.stat(currentRoot);
+  if (currentRoot !== realRoot || !sameIdentity(currentRootStat, expectedRootIdentity)) {
+    throw new Error("Skill root changed before file open.");
   }
+  const leafStat = await assertNoSymlinkSegments(realRoot, skillMd);
+  if (!leafStat.isFile()) throw new Error("Skill instructions must be a regular file.");
+  const leafSize = Number(leafStat.size);
+  if (leafSize > SLASH_LIMITS.instructionBytes) {
+    throw new Error("Skill instructions exceed Aiden's safety limit.");
+  }
+  if (leafSize > aggregateBytesRemaining) {
+    throw new SkillReadLimitError(
+      "Skill discovery exceeds Aiden's aggregate safety limit.",
+      aggregateBytesRemaining,
+    );
+  }
+  const leafStamp = formatSkillStatStamp(leafStat);
+  if (!hasTestHooks) {
+    const cached = skillFileParseCache.get(skillMd);
+    if (cached && cached.stamp === leafStamp) {
+      if (cached.bytesRead > aggregateBytesRemaining) {
+        throw new SkillReadLimitError(
+          "Skill discovery exceeds Aiden's aggregate safety limit.",
+          aggregateBytesRemaining,
+        );
+      }
+      // Refresh LRU position.
+      setBoundedSkillFileCache(skillMd, cached);
+      return { parsed: cached.parsed, bytesRead: cached.bytesRead };
+    }
+  }
+
+  const realSkillMd = await fs.realpath(skillMd);
+  if (!isPathInside(realRoot, realSkillMd)) {
+    throw new Error("Skill path escapes its root.");
+  }
+  await testHooks.beforeSkillFileOpen?.(skillMd);
+
+  const readResult = await withSkillDiscoveryOpenFilePermit(async () => {
+    let handle: fs.FileHandle | undefined;
+    try {
+      handle = await fs.open(realSkillMd, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile()) throw new Error("Skill instructions must be a regular file.");
+
+      // Bind containment to the descriptors whose bytes are accepted. A path
+      // segment or root swapped between the first validation and open must not
+      // turn an approved skill into a read outside that stable root.
+      const verifiedRoot = await fs.realpath(realRoot);
+      const verifiedRootStat = await fs.stat(verifiedRoot);
+      if (verifiedRoot !== realRoot || !sameIdentity(verifiedRootStat, expectedRootIdentity)) {
+        throw new Error("Skill root changed during discovery.");
+      }
+      await assertNoSymlinkSegments(realRoot, skillMd);
+      const verifiedSkillMd = await fs.realpath(skillMd);
+      if (!isPathInside(realRoot, verifiedSkillMd)) {
+        throw new Error("Skill path escapes its stable root.");
+      }
+      const verifiedSkillStat = await fs.stat(verifiedSkillMd, { bigint: true });
+      if (verifiedSkillStat.dev !== stat.dev || verifiedSkillStat.ino !== stat.ino) {
+        throw new Error("Skill file changed during discovery.");
+      }
+      // Reject ordinary oversized files from metadata alone so a directory full
+      // of them cannot force the main process to read the per-file maximum over
+      // and over. The bounded read below still handles a file that grows after
+      // this check.
+      const statSize = Number(stat.size);
+      if (statSize > SLASH_LIMITS.instructionBytes) {
+        throw new Error("Skill instructions exceed Aiden's safety limit.");
+      }
+      if (statSize > aggregateBytesRemaining) {
+        throw new SkillReadLimitError(
+          "Skill discovery exceeds Aiden's aggregate safety limit.",
+          aggregateBytesRemaining,
+        );
+      }
+      const readLimit = Math.min(SLASH_LIMITS.instructionBytes, aggregateBytesRemaining);
+      const expectedReadCap = Math.min(statSize, readLimit);
+      const buffer = Buffer.alloc(expectedReadCap + 1);
+      let offset = 0;
+      while (offset < buffer.byteLength) {
+        const { bytesRead } = await handle.read(buffer, offset, buffer.byteLength - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      if (offset > readLimit) {
+        throw new SkillReadLimitError("Skill instructions exceed Aiden's safety limit.", offset);
+      }
+      if (offset > expectedReadCap) {
+        throw new Error("Skill file changed during discovery.");
+      }
+      return {
+        content: buffer.toString("utf8", 0, offset),
+        bytesRead: offset,
+        openStamp: formatSkillStatStamp(stat),
+        verifiedStamp: formatSkillStatStamp(verifiedSkillStat),
+      };
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
+  });
+
+  const parsed = parseSkillMd(readResult.content);
+  if (!hasTestHooks && readResult.openStamp === readResult.verifiedStamp) {
+    setBoundedSkillFileCache(skillMd, {
+      stamp: readResult.openStamp,
+      bytesRead: readResult.bytesRead,
+      parsed,
+    });
+  }
+  return { parsed, bytesRead: readResult.bytesRead };
 }
 
 async function* boundedSkillPaths(
@@ -358,13 +374,24 @@ async function* boundedSkillPaths(
       const current = queue.shift()!;
       const entries: Array<{ name: string; directory: boolean; file: boolean }> = [];
       try {
-        const directory = await fs.opendir(current.absolute);
-        for await (const entry of directory) {
-          budget.traversedEntries += 1;
-          if (budget.traversedEntries > SKILL_DISCOVERY_LIMITS.traversedEntriesPerSource) break;
-          if (entry.isSymbolicLink()) continue;
-          entries.push({ name: entry.name, directory: entry.isDirectory(), file: entry.isFile() });
-        }
+        await withSkillDiscoveryOpenFilePermit(async () => {
+          let directory: Dir | undefined;
+          try {
+            directory = await fs.opendir(current.absolute);
+            for await (const entry of directory) {
+              budget.traversedEntries += 1;
+              if (budget.traversedEntries > SKILL_DISCOVERY_LIMITS.traversedEntriesPerSource) break;
+              if (entry.isSymbolicLink()) continue;
+              entries.push({
+                name: entry.name,
+                directory: entry.isDirectory(),
+                file: entry.isFile(),
+              });
+            }
+          } finally {
+            await directory?.close().catch(() => undefined);
+          }
+        });
       } catch {
         continue;
       }
@@ -389,88 +416,141 @@ async function* boundedSkillPaths(
   }
 }
 
+type RootScanStep =
+  | {
+      readonly kind: "limit-error";
+      readonly attemptedBytes: number;
+      readonly cumulativeTraversed: number;
+    }
+  | {
+      readonly kind: "read";
+      readonly bytesRead: number;
+      readonly cumulativeTraversed: number;
+      readonly skill?: DiscoveredSkill;
+    };
+
+interface RootScanOutcome {
+  readonly steps: readonly RootScanStep[];
+  readonly totalTraversedEntries: number;
+}
+
+const EMPTY_ROOT_SCAN_OUTCOME: RootScanOutcome = Object.freeze({
+  steps: Object.freeze([]),
+  totalTraversedEntries: 0,
+});
+
 async function scanPatterns(
   config: ScanConfig,
-  budget: DiscoveryBudget,
   testHooks: SkillDiscoveryTestHooks,
-): Promise<DiscoveredSkill[]> {
-  if (!(await dirExists(config.root))) return [];
-  const rootHandle = await fs
-    .open(config.root, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
-    .catch(() => null);
-  if (!rootHandle) return [];
+): Promise<RootScanOutcome> {
+  if (!(await dirExists(config.root))) return EMPTY_ROOT_SCAN_OUTCOME;
+  const rootIdentity = await withSkillDiscoveryOpenFilePermit(async () => {
+    const rootHandle = await fs
+      .open(config.root, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+      .catch(() => null);
+    if (!rootHandle) return null;
+    try {
+      return await rootHandle.stat();
+    } finally {
+      await rootHandle.close().catch(() => undefined);
+    }
+  });
+  if (!rootIdentity) return EMPTY_ROOT_SCAN_OUTCOME;
+
   try {
-    const rootIdentity = await rootHandle.stat();
     await testHooks.beforeSkillRootRealpath?.(config.root);
     const realRoot = await fs.realpath(config.root).catch(() => null);
-    if (!realRoot) return [];
+    if (!realRoot) return EMPTY_ROOT_SCAN_OUTCOME;
     const resolvedRootStat = await fs.stat(realRoot).catch(() => null);
     if (!resolvedRootStat?.isDirectory() || !sameIdentity(resolvedRootStat, rootIdentity)) {
-      return [];
+      return EMPTY_ROOT_SCAN_OUTCOME;
     }
 
+    const localBudget: DiscoveryBudget = {
+      candidates: 0,
+      traversedEntries: 0,
+      aggregateBytes: 0,
+    };
     const seenPaths = new Set<string>();
-    const skills: DiscoveredSkill[] = [];
+    const steps: RootScanStep[] = [];
     const stableConfig = { ...config, root: realRoot };
 
-    const processBatch = async (batch: readonly string[]): Promise<boolean> => {
+    const processBatch = async (
+      batch: ReadonlyArray<{ skillMd: string; cumulativeTraversed: number }>,
+    ): Promise<boolean> => {
       const remainingAtBatchStart =
-        SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource - budget.aggregateBytes;
+        SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource - localBudget.aggregateBytes;
       const results = await Promise.all(
-        batch.map(async (skillMd) => {
+        batch.map(async ({ skillMd, cumulativeTraversed }) => {
           try {
             const read = await readAndParseBoundedSkillFile(
               realRoot,
-              rootHandle,
               skillMd,
               remainingAtBatchStart,
               testHooks,
               rootIdentity,
             );
-            return { kind: "ok" as const, skillMd, read };
+            return { kind: "ok" as const, skillMd, cumulativeTraversed, read };
           } catch (error) {
-            return { kind: "err" as const, skillMd, error };
+            return { kind: "err" as const, skillMd, cumulativeTraversed, error };
           }
         }),
       );
       for (const item of results) {
-        if (discoveryBudgetExhausted(budget)) return false;
+        if (discoveryBudgetExhausted(localBudget)) return false;
         if (item.kind === "err") {
           if (item.error instanceof SkillReadLimitError) {
-            budget.aggregateBytes = Math.min(
+            localBudget.aggregateBytes = Math.min(
               SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource,
-              budget.aggregateBytes + item.error.attemptedBytes,
+              localBudget.aggregateBytes + item.error.attemptedBytes,
             );
+            steps.push({
+              kind: "limit-error",
+              attemptedBytes: item.error.attemptedBytes,
+              cumulativeTraversed: item.cumulativeTraversed,
+            });
           }
           continue;
         }
-        const { skillMd, read } = item;
+        const { skillMd, read, cumulativeTraversed } = item;
         if (
-          budget.aggregateBytes + read.bytesRead >
+          localBudget.aggregateBytes + read.bytesRead >
           SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource
         ) {
-          budget.aggregateBytes = SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource;
+          localBudget.aggregateBytes = SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource;
+          steps.push({
+            kind: "read",
+            bytesRead: read.bytesRead,
+            cumulativeTraversed,
+          });
           return false;
         }
-        budget.aggregateBytes += read.bytesRead;
+        localBudget.aggregateBytes += read.bytesRead;
         const parsed = read.parsed;
-        if (!parsed) continue;
+        if (!parsed) {
+          steps.push({ kind: "read", bytesRead: read.bytesRead, cumulativeTraversed });
+          continue;
+        }
         const { frontmatter, body } = parsed;
         const entryName = path.basename(path.dirname(skillMd));
         const plainName = (frontmatter.name || entryName).trim();
         const name = config.namespace ? `${config.namespace}:${plainName}` : plainName;
         const instructions = body || frontmatter.description || "";
-        if (!plainName || !instructions) continue;
+        if (!plainName || !instructions) {
+          steps.push({ kind: "read", bytesRead: read.bytesRead, cumulativeTraversed });
+          continue;
+        }
         // The namespace prefix can push an authored name past the catalog's
         // identity limit; leave such a plugin skill out rather than list it as invalid.
         if (
           config.namespace &&
           Array.from(name.normalize("NFKC")).length > SLASH_LIMITS.safeNameCharacters
         ) {
+          steps.push({ kind: "read", bytesRead: read.bytesRead, cumulativeTraversed });
           continue;
         }
 
-        skills.push({
+        const skill: DiscoveredSkill = {
           // Priority preserves .aiden > .claude > .agents within each source;
           // the resolved path keeps identities unique within that tier.
           id: `${config.source}:${String(config.priority).padStart(2, "0")}:${config.namespace ? `${config.namespace}:` : ""}${skillMd}`,
@@ -481,35 +561,45 @@ async function scanPatterns(
           userInvocable: frontmatter.userInvocable ?? true,
           source: config.source,
           path: skillMd,
+        };
+        steps.push({
+          kind: "read",
+          bytesRead: read.bytesRead,
+          cumulativeTraversed,
+          skill,
         });
-        budget.candidates += 1;
-        if (discoveryBudgetExhausted(budget)) return false;
+        localBudget.candidates += 1;
+        if (discoveryBudgetExhausted(localBudget)) return false;
       }
       return true;
     };
 
-    let pendingBatch: string[] = [];
-    for await (const relative of boundedSkillPaths(stableConfig, budget)) {
-      if (discoveryBudgetExhausted(budget)) break;
+    let pendingBatch: Array<{ skillMd: string; cumulativeTraversed: number }> = [];
+    for await (const relative of boundedSkillPaths(stableConfig, localBudget)) {
+      if (discoveryBudgetExhausted(localBudget)) break;
       if (relative.split(path.sep).length > SKILL_DISCOVERY_LIMITS.relativeDepth) continue;
       const skillMd = path.resolve(realRoot, relative);
       if (seenPaths.has(skillMd)) continue;
       seenPaths.add(skillMd);
-      pendingBatch.push(skillMd);
+      pendingBatch.push({ skillMd, cumulativeTraversed: localBudget.traversedEntries });
       if (pendingBatch.length >= SKILL_FILE_READ_CONCURRENCY) {
         const shouldContinue = await processBatch(pendingBatch);
         pendingBatch = [];
         if (!shouldContinue) break;
       }
     }
-    if (pendingBatch.length > 0 && !discoveryBudgetExhausted(budget)) {
+    if (pendingBatch.length > 0 && !discoveryBudgetExhausted(localBudget)) {
       await processBatch(pendingBatch);
     }
-    return skills;
+    return {
+      steps,
+      totalTraversedEntries: Math.min(
+        SKILL_DISCOVERY_LIMITS.traversedEntriesPerSource,
+        localBudget.traversedEntries,
+      ),
+    };
   } catch {
-    return [];
-  } finally {
-    await rootHandle.close();
+    return EMPTY_ROOT_SCAN_OUTCOME;
   }
 }
 
@@ -523,37 +613,103 @@ const AIDEN_SEARCHES = [
   { base: "skills", maxDepth: SKILL_DISCOVERY_LIMITS.relativeDepth },
 ];
 
-async function scanScopedRoots(
-  roots: ScanConfig[],
-  source: DiscoveredSkill["source"],
-  testHooks: SkillDiscoveryTestHooks = {},
-): Promise<DiscoveredSkill[]> {
-  if (roots.length === 0) return [];
-  roots.sort(
+function sortScanConfigs(roots: readonly ScanConfig[]): ScanConfig[] {
+  return [...roots].sort(
     (left, right) =>
       left.priority - right.priority ||
-      (left.root < right.root ? -1 : left.root > right.root ? 1 : 0),
+      (left.root < right.root ? -1 : left.root > right.root ? 1 : 0) ||
+      ((left.namespace ?? "") < (right.namespace ?? "")
+        ? -1
+        : (left.namespace ?? "") > (right.namespace ?? "")
+          ? 1
+          : 0),
   );
+}
+
+function applyRootOutcomeToBudget(
+  sourceBudget: DiscoveryBudget,
+  outcome: RootScanOutcome,
+  output: DiscoveredSkill[],
+): void {
+  if (discoveryBudgetExhausted(sourceBudget)) return;
+  const baseTraversed = sourceBudget.traversedEntries;
+  for (const step of outcome.steps) {
+    if (discoveryBudgetExhausted(sourceBudget)) return;
+    const nextTraversed = baseTraversed + step.cumulativeTraversed;
+    if (nextTraversed > SKILL_DISCOVERY_LIMITS.traversedEntriesPerSource) {
+      sourceBudget.traversedEntries = SKILL_DISCOVERY_LIMITS.traversedEntriesPerSource;
+      return;
+    }
+    if (nextTraversed > sourceBudget.traversedEntries) {
+      sourceBudget.traversedEntries = nextTraversed;
+    }
+
+    if (step.kind === "limit-error") {
+      sourceBudget.aggregateBytes = Math.min(
+        SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource,
+        sourceBudget.aggregateBytes + step.attemptedBytes,
+      );
+      continue;
+    }
+
+    if (
+      sourceBudget.aggregateBytes + step.bytesRead >
+      SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource
+    ) {
+      sourceBudget.aggregateBytes = SKILL_DISCOVERY_LIMITS.aggregateBytesPerSource;
+      return;
+    }
+    sourceBudget.aggregateBytes += step.bytesRead;
+
+    if (step.skill) {
+      output.push(step.skill);
+      sourceBudget.candidates += 1;
+      if (discoveryBudgetExhausted(sourceBudget)) return;
+    }
+  }
+  sourceBudget.traversedEntries = Math.min(
+    SKILL_DISCOVERY_LIMITS.traversedEntriesPerSource,
+    Math.max(sourceBudget.traversedEntries, baseTraversed + outcome.totalTraversedEntries),
+  );
+}
+
+function applyScopedRootOutcomes(outcomes: readonly RootScanOutcome[]): DiscoveredSkill[] {
   // Independent source budgets prevent a hostile workspace from starving
   // global skills. Their two fixed 16 MiB byte ceilings preserve a 32 MiB
   // aggregate process bound.
   const budget: DiscoveryBudget = { candidates: 0, traversedEntries: 0, aggregateBytes: 0 };
-  const results: DiscoveredSkill[][] = [];
-  for (const config of roots) {
-    if (config.source !== source) continue;
-    if (discoveryBudgetExhausted(budget)) continue;
-    results.push(await scanPatterns(config, budget, testHooks));
+  const output: DiscoveredSkill[] = [];
+  for (const outcome of outcomes) {
+    if (discoveryBudgetExhausted(budget)) break;
+    applyRootOutcomeToBudget(budget, outcome, output);
   }
-  return results.flat();
+  return output;
 }
 
-async function scanGlobalSkillCandidates(
-  home: string,
-  aidenDir: string,
-  globalPluginConfigs: readonly ScanConfig[],
+async function scanScopedRootOutcomes(
+  roots: readonly ScanConfig[],
+  source: DiscoveredSkill["source"],
+  testHooks: SkillDiscoveryTestHooks = {},
+): Promise<RootScanOutcome[]> {
+  const scoped = sortScanConfigs(roots.filter((config) => config.source === source));
+  if (scoped.length === 0) return [];
+  return mapWithConcurrency(scoped, SKILL_ROOT_SCAN_CONCURRENCY, (config) =>
+    scanPatterns(config, testHooks),
+  );
+}
+
+async function scanScopedRoots(
+  roots: readonly ScanConfig[],
+  source: DiscoveredSkill["source"],
   testHooks: SkillDiscoveryTestHooks = {},
 ): Promise<DiscoveredSkill[]> {
-  const roots: ScanConfig[] = [
+  if (roots.length === 0) return [];
+  const outcomes = await scanScopedRootOutcomes(roots, source, testHooks);
+  return applyScopedRootOutcomes(outcomes);
+}
+
+function globalBuiltinRoots(home: string, aidenDir: string): ScanConfig[] {
+  return [
     {
       root: path.join(home, ".agents"),
       searches: AGENTS_SEARCHES,
@@ -567,17 +723,11 @@ async function scanGlobalSkillCandidates(
       priority: 10,
     },
     { root: aidenDir, searches: AIDEN_SEARCHES, source: "global", priority: 0 },
-    ...globalPluginConfigs,
   ];
-  return scanScopedRoots(roots, "global", testHooks);
 }
 
-async function scanWorkspaceSkillCandidates(
-  workspaceRoot: string,
-  workspacePluginConfigs: readonly ScanConfig[],
-  testHooks: SkillDiscoveryTestHooks = {},
-): Promise<DiscoveredSkill[]> {
-  const roots: ScanConfig[] = [
+function workspaceBuiltinRoots(workspaceRoot: string): ScanConfig[] {
+  return [
     {
       root: path.join(workspaceRoot, ".agents"),
       searches: AGENTS_SEARCHES,
@@ -596,9 +746,20 @@ async function scanWorkspaceSkillCandidates(
       source: "workspace",
       priority: 0,
     },
-    ...workspacePluginConfigs,
   ];
-  return scanScopedRoots(roots, "workspace", testHooks);
+}
+
+async function scanGlobalSkillCandidates(
+  home: string,
+  aidenDir: string,
+  globalPluginConfigs: readonly ScanConfig[],
+  testHooks: SkillDiscoveryTestHooks = {},
+): Promise<DiscoveredSkill[]> {
+  return scanScopedRoots(
+    [...globalBuiltinRoots(home, aidenDir), ...globalPluginConfigs],
+    "global",
+    testHooks,
+  );
 }
 
 const GLOBAL_CANDIDATES_CACHE_LIMIT = 10;
@@ -632,8 +793,9 @@ function cachedGlobalSkillCandidates(
 
 /**
  * Discover skills from global and workspace skill directories.
- * Roots scan in precedence order so workspace skills override global ones and,
- * within a source, `.aiden` overrides `.claude`, which overrides `.agents`.
+ * Built-in roots scan concurrently with plugin root discovery, and all scoped
+ * root outcomes are merged in deterministic precedence order so workspace skills
+ * override global ones and, within a source, `.aiden` > `.claude` > `.agents` > plugins.
  */
 async function scanAllSkillCandidates(
   workspaceRoot: string | undefined,
@@ -643,17 +805,69 @@ async function scanAllSkillCandidates(
   useCachedGlobals = false,
 ): Promise<DiscoveredSkill[]> {
   try {
-    const pluginConfigs = await pluginScanConfigs(home, workspaceRoot);
-    const workspacePluginConfigs = pluginConfigs.filter((config) => config.source === "workspace");
-    const globalPluginConfigs = pluginConfigs.filter((config) => config.source === "global");
     const useCache = useCachedGlobals && Object.keys(testHooks).length === 0;
-    const [workspaceSkills, globalSkills] = await Promise.all([
-      workspaceRoot
-        ? scanWorkspaceSkillCandidates(workspaceRoot, workspacePluginConfigs, testHooks)
-        : Promise.resolve([] as DiscoveredSkill[]),
-      useCache
-        ? cachedGlobalSkillCandidates(home, aidenDir, globalPluginConfigs)
-        : scanGlobalSkillCandidates(home, aidenDir, globalPluginConfigs, testHooks),
+    const pluginConfigsPromise = pluginScanConfigs(home, workspaceRoot);
+    const workspaceBuiltinPromise = workspaceRoot
+      ? scanScopedRootOutcomes(workspaceBuiltinRoots(workspaceRoot), "workspace", testHooks)
+      : Promise.resolve([] as RootScanOutcome[]);
+
+    if (useCache) {
+      const pluginAndGlobalPromise = pluginConfigsPromise.then(async (pluginConfigs) => {
+        const workspacePluginConfigs = pluginConfigs.filter(
+          (config) => config.source === "workspace",
+        );
+        const globalPluginConfigs = pluginConfigs.filter((config) => config.source === "global");
+        const [workspacePluginOutcomes, globalSkills] = await Promise.all([
+          workspaceRoot && workspacePluginConfigs.length > 0
+            ? scanScopedRootOutcomes(workspacePluginConfigs, "workspace", testHooks)
+            : Promise.resolve([] as RootScanOutcome[]),
+          cachedGlobalSkillCandidates(home, aidenDir, globalPluginConfigs),
+        ]);
+        return { workspacePluginOutcomes, globalSkills };
+      });
+      const [workspaceBuiltinOutcomes, { workspacePluginOutcomes, globalSkills }] =
+        await Promise.all([workspaceBuiltinPromise, pluginAndGlobalPromise]);
+      const workspaceSkills = applyScopedRootOutcomes([
+        ...workspaceBuiltinOutcomes,
+        ...workspacePluginOutcomes,
+      ]);
+      return [...workspaceSkills, ...globalSkills];
+    }
+
+    const globalBuiltinPromise = scanScopedRootOutcomes(
+      globalBuiltinRoots(home, aidenDir),
+      "global",
+      testHooks,
+    );
+    const pluginOutcomesPromise = pluginConfigsPromise.then(async (pluginConfigs) => {
+      const workspacePluginConfigs = pluginConfigs.filter(
+        (config) => config.source === "workspace",
+      );
+      const globalPluginConfigs = pluginConfigs.filter((config) => config.source === "global");
+      const [workspacePluginOutcomes, globalPluginOutcomes] = await Promise.all([
+        workspaceRoot && workspacePluginConfigs.length > 0
+          ? scanScopedRootOutcomes(workspacePluginConfigs, "workspace", testHooks)
+          : Promise.resolve([] as RootScanOutcome[]),
+        globalPluginConfigs.length > 0
+          ? scanScopedRootOutcomes(globalPluginConfigs, "global", testHooks)
+          : Promise.resolve([] as RootScanOutcome[]),
+      ]);
+      return { workspacePluginOutcomes, globalPluginOutcomes };
+    });
+
+    const [
+      workspaceBuiltinOutcomes,
+      globalBuiltinOutcomes,
+      { workspacePluginOutcomes, globalPluginOutcomes },
+    ] = await Promise.all([workspaceBuiltinPromise, globalBuiltinPromise, pluginOutcomesPromise]);
+
+    const workspaceSkills = applyScopedRootOutcomes([
+      ...workspaceBuiltinOutcomes,
+      ...workspacePluginOutcomes,
+    ]);
+    const globalSkills = applyScopedRootOutcomes([
+      ...globalBuiltinOutcomes,
+      ...globalPluginOutcomes,
     ]);
     return [...workspaceSkills, ...globalSkills];
   } catch (error) {
