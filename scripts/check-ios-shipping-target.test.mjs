@@ -1223,7 +1223,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.doesNotMatch(chat, /sendAction\(#selector\(UIResponder\.resignFirstResponder\)/u);
   assert.match(
     chat,
-    /model\.thinkingLevels\?\.isEmpty == false \{\s*onOpen\(\.levels\([\s\S]*?ForEach\(model\.thinkingLevels \?\? \[\][\s\S]*?onSelect\(level\)/u,
+    /AidenModelPickerRow\([\s\S]*?onSelectLevel: \{ level in[\s\S]*?ForEach\(levels, id: \\\.self\) \{ level in[\s\S]*?onSelectLevel\(level\)/u,
   );
   assert.match(chat, /providers: model\.visibleProviders,[\s\S]*?ForEach\(section\.models\)/u);
   assert.match(

@@ -972,6 +972,7 @@ struct AidenComposerAttachmentStrip: View {
     let loadImageData: (AidenAttachmentReference) async -> Data?
     let onRemovePending: (AidenAttachmentReference) -> Void
     let onCancelStaging: (UUID) -> Void
+    var onPreviewPending: ((AidenAttachmentReference) -> Void)? = nil
 
     private struct CardSlot: Identifiable {
         let id: String
@@ -983,6 +984,7 @@ struct AidenComposerAttachmentStrip: View {
         let removeAccessibilityLabel: String
         let loadImageData: (() async -> Data?)?
         let onDismiss: () -> Void
+        let onPreview: (() -> Void)?
     }
 
     private var slots: [CardSlot] {
@@ -996,7 +998,10 @@ struct AidenComposerAttachmentStrip: View {
                 stagingState: nil,
                 removeAccessibilityLabel: String(localized: "Remove \(attachment.name)"),
                 loadImageData: { await loadImageData(attachment) },
-                onDismiss: { onRemovePending(attachment) }
+                onDismiss: { onRemovePending(attachment) },
+                onPreview: (attachment.kind == .image && onPreviewPending != nil)
+                    ? { onPreviewPending?(attachment) }
+                    : nil
             )
         }
         let staging = stagingStore.items.map { item in
@@ -1009,7 +1014,8 @@ struct AidenComposerAttachmentStrip: View {
                 stagingState: item.state,
                 removeAccessibilityLabel: String(localized: "Cancel uploading \(item.displayName)"),
                 loadImageData: nil,
-                onDismiss: { onCancelStaging(item.id) }
+                onDismiss: { onCancelStaging(item.id) },
+                onPreview: nil
             )
         }
         return pending + staging
@@ -1027,7 +1033,8 @@ struct AidenComposerAttachmentStrip: View {
                         stagingState: slot.stagingState,
                         loadImageData: slot.loadImageData,
                         removeAccessibilityLabel: slot.removeAccessibilityLabel,
-                        onDismiss: slot.onDismiss
+                        onDismiss: slot.onDismiss,
+                        onPreview: slot.onPreview
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
@@ -1043,7 +1050,7 @@ struct AidenComposerAttachmentStrip: View {
 /// One attachment card in `AidenComposerAttachmentStrip`. Because its structural
 /// identity stays constant when a staging card promotes to a pending attachment,
 /// only the dark scrim and circular ring crossfade off when upload completes.
-private struct AidenUnifiedAttachmentCard: View {
+struct AidenUnifiedAttachmentCard: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     let kind: AidenStagingAttachment.Kind
@@ -1054,6 +1061,7 @@ private struct AidenUnifiedAttachmentCard: View {
     let loadImageData: (() async -> Data?)?
     let removeAccessibilityLabel: String
     let onDismiss: () -> Void
+    var onPreview: (() -> Void)? = nil
 
     @State private var loadedImage: UIImage?
 
@@ -1063,9 +1071,13 @@ private struct AidenUnifiedAttachmentCard: View {
 
     private var isStaging: Bool { stagingState != nil }
 
+    private var canPreview: Bool {
+        kind == .image && !isStaging && onPreview != nil
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: AidenAttachmentCardMetrics.cornerRadius, style: .continuous)
-        cardBody
+        interactiveCardBody
             .overlay {
                 if let stagingState {
                     ZStack {
@@ -1076,11 +1088,7 @@ private struct AidenUnifiedAttachmentCard: View {
                 }
             }
             .clipShape(shape)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isStaging)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(displayName)
-            .accessibilityValue(accessibilityStatus)
-            .accessibilityAddTraits(isStaging ? .updatesFrequently : [])
+            .aidenAnimation(.fade, value: isStaging)
             .overlay(alignment: .topTrailing) {
                 AidenAttachmentCardRemoveButton(
                     accessibilityLabel: removeAccessibilityLabel,
@@ -1099,6 +1107,25 @@ private struct AidenUnifiedAttachmentCard: View {
                 _ = pendingAttachmentID
                 loadedImage = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data) ?? UIImage(data: data)
             }
+    }
+
+    @ViewBuilder
+    private var interactiveCardBody: some View {
+        if canPreview, let onPreview {
+            Button(action: onPreview) {
+                cardBody
+            }
+            .buttonStyle(AidenPressStyle(scale: 0.96))
+            .accessibilityLabel(displayName)
+            .accessibilityValue(accessibilityStatus)
+            .accessibilityHint(String(localized: "Opens attachment preview"))
+        } else {
+            cardBody
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(displayName)
+                .accessibilityValue(accessibilityStatus)
+                .accessibilityAddTraits(isStaging ? .updatesFrequently : [])
+        }
     }
 
     @ViewBuilder
