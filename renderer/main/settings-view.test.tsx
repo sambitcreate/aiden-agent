@@ -24,6 +24,14 @@ import {
   type SettingsSection,
 } from "../lib/settings-section";
 import { SettingsSidebar } from "../components/settings/settings-sidebar";
+import {
+  SettingsDirtyContext,
+  SettingsPageTabs,
+  useSettingsDirtyState,
+  type SettingsDirtyRegistry,
+} from "../components/settings/settings-page";
+import { AlertDialog } from "../components/ui";
+import { CompactionBudgetSettings } from "../components/settings/compaction-budget-settings";
 
 afterEach(cleanup);
 
@@ -409,4 +417,207 @@ test("no-match search announces 0 matching settings without mounting an empty li
 
   const liveRegion = document.querySelector('[role="status"][aria-live="polite"]');
   assert.equal(liveRegion?.textContent, "0 matching settings");
+});
+
+test("SettingsDirtyContext intercepts sidebar, tab, and Back navigation when an inline form is dirty and clears on save", async () => {
+  const history = createMemoryHistory({
+    initialEntries: ["/", "/settings?section=limits"],
+  });
+  let overrides: Record<string, { reserveTokens?: number; keepRecentTokens?: number }> = {};
+
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => <div>Home screen</div>,
+  });
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings",
+    validateSearch: parseSettingsSearch,
+    component: function DirtySettingsRoute() {
+      const navigate = useNavigate();
+      const [search, setSearch] = React.useState("");
+      const [, forceUpdate] = React.useReducer((c: number) => c + 1, 0);
+      const { section: requested } = settingsRoute.useSearch();
+      const section = resolveSettingsSection(requested, FULL_CAPABILITIES);
+      const pages = availableSettingsPages(FULL_CAPABILITIES);
+      const activePage = pages.find((page) => page.id === pageFor(section).id)!;
+      const rows = pages.map((page) => ({ page, target: page.tabs[0]!, targets: page.tabs }));
+
+      const dirtyFormsRef = React.useRef(new Set<string>());
+      const dirtyRegistry = React.useMemo<SettingsDirtyRegistry>(
+        () => ({
+          setDirty: (id, isDirty) => {
+            if (isDirty) dirtyFormsRef.current.add(id);
+            else dirtyFormsRef.current.delete(id);
+          },
+        }),
+        [],
+      );
+      const [pendingNavigation, setPendingNavigation] = React.useState<(() => void) | null>(null);
+      const guardNavigation = (action: () => void) => {
+        if (dirtyFormsRef.current.size > 0) {
+          setPendingNavigation(() => action);
+          return;
+        }
+        action();
+      };
+      const open = (next: SettingsSection) => {
+        const run = () => void navigate({ ...settingsLocation(next), replace: true });
+        if (next === section) {
+          run();
+          return;
+        }
+        guardNavigation(run);
+      };
+
+      return (
+        <>
+          <SettingsSidebar
+            search={search}
+            onSearchChange={setSearch}
+            rows={rows}
+            activePageId={activePage.id}
+            activeSection={section}
+            onSelect={open}
+            onCompactSelect={() => {}}
+            onBack={() => guardNavigation(() => history.back())}
+          />
+          <SettingsDirtyContext.Provider value={dirtyRegistry}>
+            <SettingsPageTabs page={activePage} section={section} onSelect={open}>
+              {section === "limits" ? (
+                <CompactionBudgetSettings
+                  overrides={overrides}
+                  modelKeys={["openai/gpt-5"]}
+                  disabled={false}
+                  onSave={async (modelKey, budget) => {
+                    if (budget) overrides = { ...overrides, [modelKey]: budget };
+                    else {
+                      const next = { ...overrides };
+                      delete next[modelKey];
+                      overrides = next;
+                    }
+                    forceUpdate();
+                  }}
+                />
+              ) : (
+                <div>Section: {section}</div>
+              )}
+            </SettingsPageTabs>
+          </SettingsDirtyContext.Provider>
+          <AlertDialog
+            open={pendingNavigation !== null}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setPendingNavigation(null);
+            }}
+            title="Discard unsaved changes?"
+            description="You have unsaved changes on this page. Leaving now will discard them."
+            cancelLabel="Keep editing"
+            confirmLabel="Discard changes"
+            confirmVariant="destructive"
+            onConfirm={() => {
+              const action = pendingNavigation;
+              dirtyFormsRef.current.clear();
+              setPendingNavigation(null);
+              action?.();
+            }}
+          />
+        </>
+      );
+    },
+  });
+
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
+    history,
+  });
+  await router.load();
+  await act(async () => {
+    render(<RouterProvider router={router} />);
+  });
+
+  // Expand compaction budgets and type an unsaved draft.
+  fireEvent.click(screen.getByRole("button", { name: /Model compaction budgets/u }));
+  const modelInput = screen.getByLabelText("Model for compaction budget") as HTMLInputElement;
+  const reserveInput = screen.getByLabelText("Compaction reserved tokens") as HTMLInputElement;
+  fireEvent.change(modelInput, { target: { value: "openai/gpt-5" } });
+  fireEvent.change(reserveInput, { target: { value: "12000" } });
+
+  // 1. Clicking another tab pauses navigation; Keep editing preserves typed values.
+  const providersTab = screen.getByRole("tab", { name: "Providers" });
+  fireEvent.mouseDown(providersTab, { button: 0 });
+  fireEvent.click(providersTab);
+  await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  assert.equal(router.state.location.search.section, "limits");
+
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+  assert.equal(router.state.location.search.section, "limits");
+  assert.equal(modelInput.value, "openai/gpt-5");
+  assert.equal(reserveInput.value, "12000");
+
+  // 2. Clicking Back to app pauses navigation; Keep editing stays on limits.
+  fireEvent.click(screen.getByRole("button", { name: "Back to app" }));
+  await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+  assert.equal(router.state.location.pathname, "/settings");
+
+  // 3. Clicking a sidebar item and choosing Discard changes completes navigation.
+  fireEvent.click(screen.getByRole("button", { name: "Preferences" }));
+  await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => {
+    assert.equal(router.state.location.search.section, "appearance");
+  });
+
+  // 4. Returning to limits, editing, and saving clears dirty state so navigation proceeds with no prompt.
+  fireEvent.click(screen.getByRole("button", { name: "Models & Providers" }));
+  await waitFor(() => {
+    assert.equal(router.state.location.search.section, "providers");
+  });
+  const limitsTab = screen.getByRole("tab", { name: "Context & Limits" });
+  fireEvent.mouseDown(limitsTab, { button: 0 });
+  fireEvent.click(limitsTab);
+  await waitFor(() => {
+    assert.equal(router.state.location.search.section, "limits");
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Model compaction budgets/u }));
+  fireEvent.change(screen.getByLabelText("Model for compaction budget"), {
+    target: { value: "openai/gpt-5" },
+  });
+  fireEvent.change(screen.getByLabelText("Compaction reserved tokens"), {
+    target: { value: "16000" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save budget" }));
+  await waitFor(() => assert.equal(overrides["openai/gpt-5"]?.reserveTokens, 16000));
+
+  fireEvent.click(screen.getByRole("button", { name: "Back to app" }));
+  await waitFor(() => {
+    assert.equal(router.state.location.pathname, "/");
+  });
+  assert.equal(screen.queryByRole("alertdialog") === null, true);
+});
+
+test("useSettingsDirtyState unregisters on unmount", () => {
+  const dirtyIds = new Set<string>();
+  const registry: SettingsDirtyRegistry = {
+    setDirty: (id, isDirty) => {
+      if (isDirty) dirtyIds.add(id);
+      else dirtyIds.delete(id);
+    },
+  };
+  function Probe({ dirty }: { dirty: boolean }) {
+    useSettingsDirtyState(dirty);
+    return null;
+  }
+  const view = render(
+    <SettingsDirtyContext.Provider value={registry}>
+      <Probe dirty />
+    </SettingsDirtyContext.Provider>,
+  );
+  assert.equal(dirtyIds.size, 1);
+  view.unmount();
+  assert.equal(dirtyIds.size, 0);
 });

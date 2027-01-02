@@ -89,6 +89,16 @@ type DialogProps = React.PropsWithChildren<{
   submitOnEnter?: boolean;
   /** Runs before Escape dismisses the dialog; call `preventDefault()` to keep it open. */
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
+  /** When true (and not busy), Escape, outside clicks, and Cancel prompt to discard unsaved changes. */
+  dirty?: boolean;
+  /** Title for the discard confirmation alert dialog. Defaults to "Discard unsaved changes?". */
+  discardTitle?: React.ReactNode;
+  /** Description for the discard confirmation alert dialog. */
+  discardDescription?: React.ReactNode;
+  /** Label for the safe button in the discard confirmation alert dialog. Defaults to "Keep editing". */
+  discardCancelLabel?: string;
+  /** Label for the destructive button in the discard confirmation alert dialog. Defaults to "Discard changes". */
+  discardConfirmLabel?: string;
 }>;
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -243,10 +253,23 @@ export function Dialog({
   layer = "default",
   submitOnEnter = false,
   onEscapeKeyDown,
+  dirty = false,
+  discardTitle = "Discard unsaved changes?",
+  discardDescription = "You have unsaved changes that will be lost if you close this dialog.",
+  discardCancelLabel = "Keep editing",
+  discardConfirmLabel = "Discard changes",
   children,
 }: DialogProps) {
   const liveGuard = useLiveGuardAttributes();
   const disabledReasonId = React.useId();
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = React.useState(false);
+  const [prevOpenForDiscard, setPrevOpenForDiscard] = React.useState(open);
+  if (prevOpenForDiscard !== open) {
+    setPrevOpenForDiscard(open);
+    if (!open && confirmDiscardOpen) {
+      setConfirmDiscardOpen(false);
+    }
+  }
   const { effectiveBusy, confirmError, runConfirm } = useConfirmGuard({
     open,
     busy,
@@ -257,6 +280,8 @@ export function Dialog({
   const dismissBlocked = Boolean(
     dismissDisabled || cancelDisabled || (effectiveBusy && !allowCancelWhileBusy),
   );
+  const shouldGuardDiscard = Boolean(dirty) && !dismissBlocked && !effectiveBusy;
+  const discardDialogOpen = open && shouldGuardDiscard && confirmDiscardOpen;
   const showDisabledReason = Boolean(!confirmHidden && confirmDisabled && confirmDisabledReason);
   const mergedConfirmDescribedBy =
     [confirmDescribedBy, showDisabledReason ? disabledReasonId : undefined]
@@ -270,110 +295,174 @@ export function Dialog({
       variant="filled"
       className={actionClassName}
       disabled={dismissBlocked}
-      onClick={() => void onCancel?.()}
+      onClick={() => {
+        if (!cancelKeepsOpen && shouldGuardDiscard) {
+          setConfirmDiscardOpen(true);
+          return;
+        }
+        void onCancel?.();
+      }}
     >
       {cancelLabel ?? (confirmHidden ? "Close" : "Cancel")}
     </Button>
   );
 
   return (
-    <DialogPrimitive.Root
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (nextOpen || !dismissBlocked) onOpenChange(nextOpen);
-      }}
-    >
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay
-          data-slot="dialog-overlay"
-          className={cn("fixed inset-0 bg-transparent", layer === "onboarding" ? "z-[70]" : "z-50")}
-        />
-        <DialogPrimitive.Content
-          {...liveGuard}
-          data-slot="dialog-content"
-          aria-busy={effectiveBusy || undefined}
-          onCloseAutoFocus={dialogCloseAutoFocus(openerRef, returnFocus)}
-          onEscapeKeyDown={keepOpenWhileComposing((event) => {
-            onEscapeKeyDown?.(event);
-            if (dismissBlocked) event.preventDefault();
-          })}
-          onPointerDownOutside={(event) => dismissBlocked && event.preventDefault()}
-          onKeyDown={
-            submitOnEnter
-              ? (event) => {
-                  if (confirmHidden || confirmDisabled || effectiveBusy || !onConfirm) return;
-                  const target = event.target;
-                  // React events bubble through portals; ignore keys from nested popovers or dialogs.
-                  if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
-                  const key = {
-                    key: event.key,
-                    metaKey: event.metaKey,
-                    ctrlKey: event.ctrlKey,
-                    shiftKey: event.shiftKey,
-                    altKey: event.altKey,
-                    isComposing: event.nativeEvent.isComposing,
-                    defaultPrevented: event.defaultPrevented,
-                  };
-                  if (!shouldSubmitDialogOnEnter(key, dialogEnterTarget(target))) return;
-                  event.preventDefault();
-                  runConfirm();
-                }
-              : undefined
+    <>
+      <DialogPrimitive.Root
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (nextOpen) {
+            onOpenChange(true);
+            return;
           }
-          className={cn(
-            "fixed left-1/2 top-1/2 flex max-h-[85vh] w-[min(92vw,440px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-dialog bg-popover px-6 py-5 outline-none",
-            layer === "onboarding" ? "z-[70] shadow-onboarding" : "z-50 shadow-modal",
-            size === "large" && "w-[min(92vw,680px)]",
-            size === "wide" && "w-[min(92vw,860px)]",
-            size === "full" && "h-[94vh] max-h-[94vh] w-[96vw]",
-          )}
-        >
-          <UncoveredSurface>
-            <DialogPrimitive.Title className="shrink-0 text-heading2 font-semibold">
-              {title}
-            </DialogPrimitive.Title>
-            {description ? (
-              <DialogPrimitive.Description asChild>
-                <div className="mt-1.5 shrink-0 text-regular text-secondary">{description}</div>
-              </DialogPrimitive.Description>
-            ) : null}
-            <div className={cn("mt-4 min-h-0 overflow-y-auto px-0.5", size === "full" && "flex-1")}>
-              {children}
-            </div>
-            {confirmError ? (
-              <p role="alert" className="mt-3 shrink-0 text-small text-status-red">
-                {confirmError}
-              </p>
-            ) : null}
-            <div className="mt-5 flex shrink-0 items-center justify-end gap-3">
-              {showDisabledReason ? (
-                <span id={disabledReasonId} className="mr-auto min-w-0 text-small text-secondary">
-                  {confirmDisabledReason}
-                </span>
+          if (dismissBlocked) return;
+          if (shouldGuardDiscard) {
+            setConfirmDiscardOpen(true);
+            return;
+          }
+          onOpenChange(false);
+        }}
+      >
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay
+            data-slot="dialog-overlay"
+            className={cn(
+              "fixed inset-0 bg-transparent",
+              layer === "onboarding" ? "z-[70]" : "z-50",
+            )}
+          />
+          <DialogPrimitive.Content
+            {...liveGuard}
+            data-slot="dialog-content"
+            aria-busy={effectiveBusy || undefined}
+            onCloseAutoFocus={dialogCloseAutoFocus(openerRef, returnFocus)}
+            onEscapeKeyDown={keepOpenWhileComposing((event) => {
+              if (discardDialogOpen) {
+                event.preventDefault();
+                return;
+              }
+              onEscapeKeyDown?.(event);
+              if (dismissBlocked) {
+                event.preventDefault();
+                return;
+              }
+              if (!event.defaultPrevented && shouldGuardDiscard) {
+                event.preventDefault();
+                setConfirmDiscardOpen(true);
+              }
+            })}
+            onPointerDownOutside={(event) => {
+              if (discardDialogOpen) {
+                event.preventDefault();
+                return;
+              }
+              if (dismissBlocked) {
+                event.preventDefault();
+                return;
+              }
+              if (shouldGuardDiscard) {
+                event.preventDefault();
+                setConfirmDiscardOpen(true);
+              }
+            }}
+            onKeyDown={
+              submitOnEnter
+                ? (event) => {
+                    if (confirmHidden || confirmDisabled || effectiveBusy || !onConfirm) return;
+                    const target = event.target;
+                    // React events bubble through portals; ignore keys from nested popovers or dialogs.
+                    if (!(target instanceof Element) || !event.currentTarget.contains(target))
+                      return;
+                    const key = {
+                      key: event.key,
+                      metaKey: event.metaKey,
+                      ctrlKey: event.ctrlKey,
+                      shiftKey: event.shiftKey,
+                      altKey: event.altKey,
+                      isComposing: event.nativeEvent.isComposing,
+                      defaultPrevented: event.defaultPrevented,
+                    };
+                    if (!shouldSubmitDialogOnEnter(key, dialogEnterTarget(target))) return;
+                    event.preventDefault();
+                    runConfirm();
+                  }
+                : undefined
+            }
+            className={cn(
+              "fixed left-1/2 top-1/2 flex max-h-[85vh] w-[min(92vw,440px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-dialog bg-popover px-6 py-5 outline-none",
+              layer === "onboarding" ? "z-[70] shadow-onboarding" : "z-50 shadow-modal",
+              size === "large" && "w-[min(92vw,680px)]",
+              size === "wide" && "w-[min(92vw,860px)]",
+              size === "full" && "h-[94vh] max-h-[94vh] w-[96vw]",
+            )}
+          >
+            <UncoveredSurface>
+              <DialogPrimitive.Title className="shrink-0 text-heading2 font-semibold">
+                {title}
+              </DialogPrimitive.Title>
+              {description ? (
+                <DialogPrimitive.Description asChild>
+                  <div className="mt-1.5 shrink-0 text-regular text-secondary">{description}</div>
+                </DialogPrimitive.Description>
               ) : null}
-              <div className="flex shrink-0 items-center gap-2">
-                {cancelKeepsOpen ? (
-                  cancelButton
-                ) : (
-                  <DialogPrimitive.Close asChild>{cancelButton}</DialogPrimitive.Close>
-                )}
-                {confirmHidden ? null : (
-                  <Button
-                    variant="accent"
-                    className={actionClassName}
-                    disabled={confirmDisabled || effectiveBusy}
-                    aria-describedby={mergedConfirmDescribedBy}
-                    onClick={runConfirm}
-                  >
-                    {confirmLabel}
-                  </Button>
-                )}
+              <div
+                className={cn("mt-4 min-h-0 overflow-y-auto px-0.5", size === "full" && "flex-1")}
+              >
+                {children}
               </div>
-            </div>
-          </UncoveredSurface>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+              {confirmError ? (
+                <p role="alert" className="mt-3 shrink-0 text-small text-status-red">
+                  {confirmError}
+                </p>
+              ) : null}
+              <div className="mt-5 flex shrink-0 items-center justify-end gap-3">
+                {showDisabledReason ? (
+                  <span id={disabledReasonId} className="mr-auto min-w-0 text-small text-secondary">
+                    {confirmDisabledReason}
+                  </span>
+                ) : null}
+                <div className="flex shrink-0 items-center gap-2">
+                  {cancelKeepsOpen || shouldGuardDiscard ? (
+                    cancelButton
+                  ) : (
+                    <DialogPrimitive.Close asChild>{cancelButton}</DialogPrimitive.Close>
+                  )}
+                  {confirmHidden ? null : (
+                    <Button
+                      variant="accent"
+                      className={actionClassName}
+                      disabled={confirmDisabled || effectiveBusy}
+                      aria-describedby={mergedConfirmDescribedBy}
+                      onClick={runConfirm}
+                    >
+                      {confirmLabel}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </UncoveredSurface>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
+      <AlertDialog
+        open={discardDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setConfirmDiscardOpen(false);
+        }}
+        layer={layer}
+        title={discardTitle}
+        description={discardDescription}
+        cancelLabel={discardCancelLabel}
+        confirmLabel={discardConfirmLabel}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          setConfirmDiscardOpen(false);
+          void onCancel?.();
+          onOpenChange(false);
+        }}
+      />
+    </>
   );
 }
 
@@ -382,6 +471,7 @@ export function AlertDialog({
   onOpenChange,
   title,
   description,
+  cancelLabel = "Cancel",
   confirmLabel = "Confirm",
   confirmVariant,
   busy = false,
@@ -464,7 +554,7 @@ export function AlertDialog({
             <div className="mt-5 flex justify-end gap-2">
               <AlertDialogPrimitive.Cancel asChild>
                 <Button variant="filled" disabled={effectiveBusy}>
-                  Cancel
+                  {cancelLabel}
                 </Button>
               </AlertDialogPrimitive.Cancel>
               <Button

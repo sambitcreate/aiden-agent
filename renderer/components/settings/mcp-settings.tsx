@@ -1186,10 +1186,47 @@ function McpEditor({
     }
   };
 
+  const initialSnapshot = React.useMemo(
+    () =>
+      JSON.stringify({
+        name: server.name,
+        description: server.description ?? "",
+        authProvider: server.authProvider ?? "",
+        oauthClientId: server.oauthClientId ?? "",
+        oauthClientSecret: mcpOAuthClientSecretDraft(server.oauthClientSecret),
+        transport: server.transport,
+        command: server.command ?? "",
+        args: argsToLines(server.args),
+        env: mcpSecretFieldDrafts(server.env),
+        url: server.url ?? "",
+        headers: mcpSecretFieldDrafts(server.headers),
+        oauth: Boolean(server.oauth),
+        authServerMetadataUrl: server.authServerMetadataUrl ?? "",
+      }),
+    [server],
+  );
+  const dirty =
+    JSON.stringify({
+      name,
+      description,
+      authProvider,
+      oauthClientId,
+      oauthClientSecret,
+      transport,
+      command,
+      args,
+      env,
+      url,
+      headers,
+      oauth,
+      authServerMetadataUrl,
+    }) !== initialSnapshot;
+
   return (
     <Dialog
       open={open}
       onOpenChange={closeEditor}
+      dirty={dirty}
       title={server.name ? `Edit ${server.name}` : "Add custom connector"}
       description="A local command or a remote MCP server whose tools the assistant can use."
       size="large"

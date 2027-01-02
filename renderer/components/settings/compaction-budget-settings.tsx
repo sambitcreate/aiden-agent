@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Button, Field, Input, SettingsDisclosure, Text } from "../ui";
+import { useSettingsDirtyState } from "./settings-page";
 import {
   DEFAULT_COMPACTION_KEEP_RECENT_TOKENS,
   DEFAULT_COMPACTION_RESERVE_TOKENS,
@@ -22,6 +23,7 @@ export function CompactionBudgetSettings({
   const [modelKey, setModelKey] = React.useState("");
   const [reserve, setReserve] = React.useState("");
   const [recent, setRecent] = React.useState("");
+  const [cleanBaseline, setCleanBaseline] = React.useState({ key: "", reserve: "", recent: "" });
   const [error, setError] = React.useState<string>();
   const [saving, setSaving] = React.useState(false);
   const savingRef = React.useRef(false);
@@ -34,15 +36,21 @@ export function CompactionBudgetSettings({
   const choose = (key: string) => {
     setModelKey(key);
     if (Object.prototype.hasOwnProperty.call(overrides, key)) {
-      setReserve(overrides[key]?.reserveTokens?.toString() ?? "");
-      setRecent(overrides[key]?.keepRecentTokens?.toString() ?? "");
+      const nextReserve = overrides[key]?.reserveTokens?.toString() ?? "";
+      const nextRecent = overrides[key]?.keepRecentTokens?.toString() ?? "";
+      setReserve(nextReserve);
+      setRecent(nextRecent);
       loadedKeyRef.current = key;
+      setCleanBaseline({ key: key.trim(), reserve: nextReserve, recent: nextRecent });
     } else if (loadedKeyRef.current !== null) {
       // Another model's saved numbers must not carry over to a model with no
       // override; numbers the user typed for this entry are kept.
       setReserve("");
       setRecent("");
       loadedKeyRef.current = null;
+      if (key.trim() === "") {
+        setCleanBaseline({ key: "", reserve: "", recent: "" });
+      }
     }
     setError(undefined);
   };
@@ -62,9 +70,12 @@ export function CompactionBudgetSettings({
         setReserve("");
         setRecent("");
         loadedKeyRef.current = null;
+        setCleanBaseline({ key, reserve: "", recent: "" });
+      } else {
+        // The fields now show this model's saved budget, so another model must not inherit them.
+        loadedKeyRef.current = Object.keys(budget).length === 0 ? null : key;
+        setCleanBaseline({ key, reserve: reserve.trim(), recent: recent.trim() });
       }
-      // The fields now show this model's saved budget, so another model must not inherit them.
-      else loadedKeyRef.current = Object.keys(budget).length === 0 ? null : key;
       setError(undefined);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn't save model budgets.");
@@ -73,6 +84,21 @@ export function CompactionBudgetSettings({
       setSaving(false);
     }
   };
+  const trimmedKey = modelKey.trim();
+  const hasSavedOverride = Object.prototype.hasOwnProperty.call(overrides, trimmedKey);
+  const savedReserve = hasSavedOverride
+    ? (overrides[trimmedKey]?.reserveTokens?.toString() ?? "")
+    : "";
+  const savedRecent = hasSavedOverride
+    ? (overrides[trimmedKey]?.keepRecentTokens?.toString() ?? "")
+    : "";
+  const matchesCleanBaseline =
+    trimmedKey === cleanBaseline.key &&
+    reserve.trim() === cleanBaseline.reserve &&
+    recent.trim() === cleanBaseline.recent;
+  const matchesSavedOverride =
+    hasSavedOverride && reserve.trim() === savedReserve && recent.trim() === savedRecent;
+  useSettingsDirtyState(!matchesCleanBaseline && !matchesSavedOverride);
   const savedKeys = Object.keys(overrides);
   const summary =
     savedKeys.length === 0

@@ -8,6 +8,7 @@ import * as React from "react";
 import { ArrowDown, ArrowUp, KeyRound, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Badge, Button, Field, Input, RadioChoiceCard, RadioGroup, Text, Tooltip } from "../ui";
 import { InfoHint } from "../ui-info-hint";
+import { useSettingsDirtyState } from "./settings-page";
 import { webSearchApi } from "../../lib/ipc-settings";
 import {
   formatWebSearchKeyPoolCooldown,
@@ -217,6 +218,7 @@ export function WebSearchKeyPoolEditor({
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  useSettingsDirtyState(keyDraft.trim() !== "" || labelDraft.trim() !== "");
 
   React.useEffect(() => {
     let active = true;

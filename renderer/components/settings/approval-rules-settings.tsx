@@ -641,10 +641,12 @@ export function AddApprovalRuleDialog({
       setBusy(false);
     }
   };
+  const dirty = query !== "" || chosen !== null || decision !== initialDecision;
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={dirty}
       title="Add rule"
       description="Pick a tool, a connected app or a site, or describe what a Bot wants to do."
       confirmLabel="Add rule"

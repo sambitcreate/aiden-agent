@@ -327,6 +327,8 @@ function SkillEditor({
     }
   }, [open, skill]);
 
+  const dirty =
+    name !== skill.name || description !== skill.description || instructions !== skill.instructions;
   const confirmDisabledReason = !name.trim()
     ? "Enter a skill name to save."
     : !instructions.trim()
@@ -338,6 +340,12 @@ function SkillEditor({
       submitOnEnter
       open={open}
       onOpenChange={onOpenChange}
+      dirty={dirty}
+      discardDescription={
+        skill.name
+          ? `Your edits to ${skill.name} have not been saved yet.`
+          : "Your new skill has not been saved yet."
+      }
       title={skill.name ? `Edit ${skill.name}` : "New skill"}
       description="Define when the model should use this skill and the instructions it should follow."
       size="large"
