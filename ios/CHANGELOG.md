@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **2027-01-02 — Chat, transcript, model picker, and durable Bot chat polish.** Client-only; no Remote wire or revision change.
+  - **Model picker & composer dock:** Upgraded `AidenModelPickerList` with 1-tap model selection, inline thinking-effort menu/stepper, Favorites and Recents sections, width-stable composer model chip, and scroll-top-gated flick-to-close sheet detents (`AidenModelPickerDetents`); added keyboard-dismiss spacing, dock banner pill, shared attachment overlay, and content-fitted session sheets.
+  - **Transcript, streaming & media:** Added streaming delta reveal (`AidenStreamingRevealGate`), 4.5:1 syntax-highlighted code blocks with horizontal overflow fades, zero-network link ergonomics (`file:line` jumps and `.md`/`.markdown` Preview/Source toggle in Workspace Files), natural-aspect justified inline image rows with a Photos-style media viewer, grouped user bubbles with `AidenSendArrivalTracker` rise-and-settle choreography, and smooth `AidenChatScrollPolicy` send-scroll glide + 80pt upward-travel follow-break gating.
+  - **Cards, subagents & tool activity:** Added hierarchical subagent tree rows with inline Stop and live working/stopping anchor, consecutive file-read folding with monospace commands and tappable read links, question card swipe-to-fold with auto-advance and inline error/spinner states, and offscreen/background gating for all animations and timers.
+  - **Workspace & durable Bot chat parity and O(1) settled-row diffing:** Wired the upgraded bubbles, streaming reveal, automatic history paging with inline Retry, recovery Continue, and dock polish across both `AidenChatDetailView` (`messagesRevision`) and `AidenBotSessionChatView` (`entriesRevision`, with calm Bot cards, AX5-safe peer exchange rows, and a clean top-down Bot tint wash directly over `palette.canvas`).
+
 - **2027-01-02 — Workspace chat title capsule menu in top navigation bar.** Client-only; no Remote wire or revision change.
   - Moved the Workspace chat title and coloured status line back into a centred glass capsule in the top navigation bar (`AidenChatTitleMenu` in `ToolbarItem(placement: .principal)`), removing the empty-nav-bar top `safeAreaBar` header and removing both the trailing workspace avatar and trailing `...` button.
   - Tapping the title capsule opens the native chat actions `Menu` (`Rename`, `Fork`, `Read response aloud`, `Files`), while durable and legacy Bot chats keep their face header, stacked capsule, and action sheet.

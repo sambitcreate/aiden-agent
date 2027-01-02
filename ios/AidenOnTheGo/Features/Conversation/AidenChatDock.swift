@@ -360,15 +360,17 @@ struct AidenDockBannerPill: View {
                     pillSurface
                 }
                 .buttonStyle(AidenPressStyle(scale: 0.98))
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(banner.title)
+                .accessibilityValue(banner.detail ?? "")
+                .accessibilityHint(banner.actionTitle ?? "")
+                .accessibilityIdentifier("aiden.dock.banner")
             } else {
                 pillSurface
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("aiden.dock.banner")
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(banner.title)
-        .accessibilityValue(banner.detail ?? "")
-        .accessibilityHint(isInteractive ? (banner.actionTitle ?? "") : "")
-        .accessibilityIdentifier("aiden.dock.banner")
     }
 
     @ViewBuilder
@@ -390,6 +392,9 @@ struct AidenDockBannerPill: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(banner.title)
+                    .accessibilityValue(banner.detail ?? "")
                     Spacer(minLength: 0)
                 }
                 if let actionTitle = banner.actionTitle, isInteractive {
@@ -402,7 +407,9 @@ struct AidenDockBannerPill: View {
             .padding(.horizontal, AidenSpacing.l)
             .padding(.vertical, AidenSpacing.m)
             .frame(minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
-            .aidenChromeGlass(isInteractive: isInteractive, in: shape)
+            .background(palette.raised, in: shape)
+            .overlay(shape.stroke(palette.foreground.opacity(0.14), lineWidth: 0.5))
+            .shadow(color: palette.foreground.opacity(0.08), radius: 6, y: 2)
             .contentShape(shape)
         } else {
             HStack(spacing: AidenSpacing.s) {
@@ -420,6 +427,9 @@ struct AidenDockBannerPill: View {
                             .lineLimit(1)
                     }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(banner.title)
+                .accessibilityValue(banner.detail ?? "")
 
                 if let actionTitle = banner.actionTitle, isInteractive {
                     Spacer(minLength: AidenSpacing.s)
@@ -432,7 +442,9 @@ struct AidenDockBannerPill: View {
             .padding(.horizontal, AidenSpacing.l)
             .padding(.vertical, AidenSpacing.s)
             .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-            .aidenChromeGlass(isInteractive: isInteractive, in: Capsule())
+            .background(palette.raised, in: Capsule())
+            .overlay(Capsule().stroke(palette.foreground.opacity(0.14), lineWidth: 0.5))
+            .shadow(color: palette.foreground.opacity(0.08), radius: 6, y: 2)
             .contentShape(Capsule())
         }
     }
@@ -442,6 +454,7 @@ struct AidenDockBannerPill: View {
         if banner.kind == .reconnecting {
             ProgressView()
                 .controlSize(.small)
+                .tint(palette.foreground)
                 .frame(width: 18)
                 .accessibilityHidden(true)
         } else {

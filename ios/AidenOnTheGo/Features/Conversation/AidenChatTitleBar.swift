@@ -434,9 +434,16 @@ private final class AidenNavBarTitleMenuControl: UIButton {
 /// The title and its status line on a glass capsule, used under a Bot's 52pt
 /// face. Tapping opens the Bot's profile.
 struct AidenChatTitleCapsule: View {
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+
     let title: String
     let status: AidenChatTitleStatus?
-    let accessibilityHint: LocalizedStringKey
+    let accessibilityHint: String
     /// The state the Bot's header avatar is showing. Its face is hidden from
     /// VoiceOver, so a finished or failed turn is spoken here instead.
     var settledAvatar: AidenBotAvatarState? = nil
@@ -452,128 +459,55 @@ struct AidenChatTitleCapsule: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            AidenChatTitleCapsuleLabel(title: title, status: status)
-        }
-        .buttonStyle(AidenPressStyle(scale: 0.98))
-        .contentShape(.rect)
-        .accessibilityShowsLargeContentViewer {
-            VStack(spacing: 2) {
-                Text(title)
-                if let status, !status.text.isEmpty {
-                    Text(status.text)
+        Group {
+            if let status, status.isActive, let startedAt = status.startedAt, tabPresence.isShowing {
+                TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                    capsuleButton(at: context.date)
                 }
+            } else {
+                capsuleButton(at: Date())
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(Self.accessibilityValue(status: status, settledAvatar: settledAvatar))
-        .accessibilityHint(accessibilityHint)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("chat-title-capsule")
-    }
-}
-
-private struct AidenChatTitleCapsuleLabel: View {
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    let title: String
-    let status: AidenChatTitleStatus?
-
-    var body: some View {
-        let verticalPadding: CGFloat = dynamicTypeSize.isAccessibilitySize ? AidenSpacing.s : 4
-        VStack(alignment: .center, spacing: 0) {
-            Text(title)
-                .aidenType(.rowTitle)
-                .fontWeight(.semibold)
-                .foregroundStyle(palette.foreground)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            if let status {
-                AidenChatTitleStatusLine(
-                    status: status,
-                    isOnGlass: true,
-                    allowsWrapping: true
-                )
-                    .id(status.kind)
-                    .transition(.opacity)
-            }
-        }
-        .aidenAnimation(.fade, value: status?.kind)
-        .padding(.horizontal, 14)
-        .padding(.vertical, verticalPadding)
-        .frame(minWidth: 120, minHeight: AidenSettingsTokens.minimumHitSize)
         .background {
             if reduceTransparency {
                 Capsule().fill(palette.raised)
             }
         }
-        .modifier(AidenChatTitleGlass(enabled: !reduceTransparency))
+        .modifier(AidenChatTitleGlass(
+            enabled: !reduceTransparency,
+            darkTint: colorScheme == .dark ? palette.canvas.opacity(0.65) : nil
+        ))
         .contentShape(.rect)
     }
-}
 
-/// Renders the coloured status word (with an optional leaf-view elapsed timer)
-/// followed by the quieter place text.
-private struct AidenChatTitleStatusLine: View {
-    @Environment(\.aidenPalette) private var palette
-    let status: AidenChatTitleStatus
-    var isOnGlass = false
-    var allowsWrapping = false
-
-    private var secondaryColor: Color {
-        // On Liquid Glass the quieter secondary ink can dip under 4.5:1 in dark mode.
-        isOnGlass ? palette.foreground : palette.secondary
+    private func capsuleButton(at date: Date) -> some View {
+        let word: String? = {
+            guard let status, let raw = status.word else { return nil }
+            guard status.isActive, let startedAt = status.startedAt else { return raw }
+            let elapsed = max(0, date.timeIntervalSince(startedAt))
+            return elapsed >= 1 ? "\(raw) \(AidenTurnElapsed.format(elapsed))" : raw
+        }()
+        let placeColor = colorScheme == .dark ? UIColor.white : UIColor(palette.foreground)
+        let wordColor: UIColor = status.map { UIColor(statusColor(for: $0.tone)) } ?? placeColor
+        return AidenBotTitleCapsuleButton(
+            title: title,
+            statusWord: word,
+            statusPlace: status?.place,
+            statusText: Self.accessibilityValue(status: status, settledAvatar: settledAvatar),
+            wordColor: wordColor,
+            titleColor: UIColor(palette.foreground),
+            placeColor: placeColor,
+            isMonospacedWord: status?.isActive == true && status?.startedAt != nil,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+            reduceMotion: reduceMotion,
+            accessibilityHint: accessibilityHint,
+            action: action
+        )
     }
 
-    var body: some View {
-        Group {
-            if let word = status.word {
-                if status.isActive, let startedAt = status.startedAt {
-                    HStack(spacing: 0) {
-                        AidenTitleWorkingWord(word: word, startedAt: startedAt, color: color(for: status.tone))
-                        if let place = status.place {
-                            Text(verbatim: " · \(place)")
-                                .foregroundStyle(secondaryColor)
-                                .lineLimit(allowsWrapping ? nil : 1)
-                                .truncationMode(.tail)
-                                .fixedSize(horizontal: false, vertical: allowsWrapping)
-                        }
-                    }
-                } else {
-                    inlineStatusText(word: word, place: status.place)
-                        .lineLimit(allowsWrapping ? nil : 1)
-                        .truncationMode(.tail)
-                        .multilineTextAlignment(isOnGlass ? .center : .leading)
-                        .fixedSize(horizontal: false, vertical: allowsWrapping)
-                }
-            } else if let place = status.place {
-                Text(verbatim: place)
-                    .foregroundStyle(secondaryColor)
-                    .lineLimit(allowsWrapping ? nil : 1)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(isOnGlass ? .center : .leading)
-                    .fixedSize(horizontal: false, vertical: allowsWrapping)
-            }
-        }
-        .aidenType(.footnote)
-    }
-
-    /// Combines the coloured status word and place into a single flowing `Text`
-    /// so wrapping at accessibility sizes or on long branch names stays inline
-    /// rather than splitting into two side-by-side columns.
-    private func inlineStatusText(word: String, place: String?) -> Text {
-        let wordText = Text(verbatim: word).foregroundStyle(color(for: status.tone))
-        guard let place else { return wordText }
-        return Text("\(wordText)\(Text(verbatim: " · \(place)").foregroundStyle(secondaryColor))")
-    }
-
-    private func color(for tone: AidenChatTitleStatus.Tone) -> Color {
+    private func statusColor(for tone: AidenChatTitleStatus.Tone) -> Color {
         switch tone {
-        case .secondary: secondaryColor
+        case .secondary: colorScheme == .dark ? .white : palette.foreground
         case .accent: palette.activityText
         case .warning: palette.warningText
         case .danger: palette.dangerText
@@ -581,43 +515,233 @@ private struct AidenChatTitleStatusLine: View {
     }
 }
 
-/// Leaf view that ticks the working elapsed duration in place without
-/// invalidating the parent bar or transcript. Pauses when the tab is hidden.
-private struct AidenTitleWorkingWord: View {
-    @Environment(\.aidenTabPresence) private var tabPresence
-    let word: String
-    let startedAt: Date
-    let color: Color
+/// Native `UIButton` for the Bot stacked title capsule. Mirrors
+/// `AidenNavBarTitleMenuButton` so the glass capsule stays one accessible button
+/// element with Large Content Viewer and multiline AX5 wrapping, without leaking
+/// duplicate inner `StaticText` nodes through `.glassEffect`.
+private struct AidenBotTitleCapsuleButton: UIViewRepresentable {
+    let title: String
+    let statusWord: String?
+    let statusPlace: String?
+    let statusText: String
+    let wordColor: UIColor
+    let titleColor: UIColor
+    let placeColor: UIColor
+    let isMonospacedWord: Bool
+    let isAccessibilitySize: Bool
+    let reduceMotion: Bool
+    let accessibilityHint: String
+    let action: () -> Void
 
-    var body: some View {
-        if tabPresence.isShowing {
-            TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                label(at: context.date)
-            }
+    func makeUIView(context: Context) -> AidenBotTitleCapsuleControl {
+        AidenBotTitleCapsuleControl()
+    }
+
+    func updateUIView(_ control: AidenBotTitleCapsuleControl, context: Context) {
+        control.apply(
+            title: title,
+            statusWord: statusWord,
+            statusPlace: statusPlace,
+            statusText: statusText,
+            wordColor: wordColor,
+            titleColor: titleColor,
+            placeColor: placeColor,
+            isMonospacedWord: isMonospacedWord,
+            isAccessibilitySize: isAccessibilitySize,
+            reduceMotion: reduceMotion,
+            accessibilityHint: accessibilityHint,
+            action: action
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: AidenBotTitleCapsuleControl, context: Context) -> CGSize? {
+        let maxWidth: CGFloat = if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth > 0 {
+            proposedWidth
         } else {
-            label(at: Date())
+            360
+        }
+        return uiView.measuredSize(maxWidth: maxWidth, isAccessibilitySize: isAccessibilitySize)
+    }
+}
+
+private final class AidenBotTitleCapsuleControl: UIButton {
+    private let stackView = UIStackView()
+    private let titleLabelView = UILabel()
+    private let statusLabelView = UILabel()
+    private var topConstraint: NSLayoutConstraint!
+    private var bottomConstraint: NSLayoutConstraint!
+    private var tapAction: (() -> Void)?
+    private var reduceMotion = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        showsLargeContentViewer = true
+        addInteraction(UILargeContentViewerInteraction())
+        addTarget(self, action: #selector(handleTap), for: .touchUpInside)
+
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityIdentifier = "chat-title-capsule"
+
+        stackView.axis = .vertical
+        stackView.alignment = .center
+        stackView.spacing = 0
+        stackView.isUserInteractionEnabled = false
+        stackView.isAccessibilityElement = false
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabelView.font = UIFont.preferredFont(forTextStyle: .headline)
+        titleLabelView.adjustsFontForContentSizeCategory = true
+        titleLabelView.numberOfLines = 2
+        titleLabelView.lineBreakMode = .byTruncatingTail
+        titleLabelView.textAlignment = .center
+        titleLabelView.isAccessibilityElement = false
+
+        statusLabelView.font = UIFont.preferredFont(forTextStyle: .footnote)
+        statusLabelView.adjustsFontForContentSizeCategory = true
+        statusLabelView.numberOfLines = 0
+        statusLabelView.lineBreakMode = .byTruncatingTail
+        statusLabelView.textAlignment = .center
+        statusLabelView.isAccessibilityElement = false
+
+        stackView.addArrangedSubview(titleLabelView)
+        stackView.addArrangedSubview(statusLabelView)
+        addSubview(stackView)
+
+        topConstraint = stackView.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4)
+        bottomConstraint = stackView.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4)
+        NSLayoutConstraint.activate([
+            stackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            stackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            stackView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            topConstraint,
+            bottomConstraint,
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            let target: CGAffineTransform = isHighlighted ? CGAffineTransform(scaleX: 0.98, y: 0.98) : .identity
+            if reduceMotion {
+                transform = target
+            } else {
+                UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.transform = target
+                }
+            }
         }
     }
 
-    private func label(at date: Date) -> some View {
-        let elapsed = max(0, date.timeIntervalSince(startedAt))
-        let formatted = elapsed >= 1 ? "\(word) \(AidenTurnElapsed.format(elapsed))" : word
-        return Text(verbatim: formatted)
-            .monospacedDigit()
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .aidenValueTransition()
+    @objc private func handleTap() {
+        tapAction?()
+    }
+
+    func measuredSize(maxWidth: CGFloat, isAccessibilitySize: Bool) -> CGSize {
+        let verticalPadding: CGFloat = isAccessibilitySize ? AidenSpacing.s : 4
+        let horizontalPadding: CGFloat = 28
+        let textMaxWidth = max(120 - horizontalPadding, maxWidth - horizontalPadding)
+        let titleSize = titleLabelView.sizeThatFits(CGSize(width: textMaxWidth, height: .greatestFiniteMagnitude))
+        let statusSize = statusLabelView.isHidden
+            ? .zero
+            : statusLabelView.sizeThatFits(CGSize(width: textMaxWidth, height: .greatestFiniteMagnitude))
+        let width = min(maxWidth, max(120, ceil(max(titleSize.width, statusSize.width)) + horizontalPadding))
+        let height = max(AidenSettingsTokens.minimumHitSize, ceil(titleSize.height + statusSize.height) + verticalPadding * 2)
+        return CGSize(width: width, height: height)
+    }
+
+    func apply(
+        title: String,
+        statusWord: String?,
+        statusPlace: String?,
+        statusText: String,
+        wordColor: UIColor,
+        titleColor: UIColor,
+        placeColor: UIColor,
+        isMonospacedWord: Bool,
+        isAccessibilitySize: Bool,
+        reduceMotion: Bool,
+        accessibilityHint: String,
+        action: @escaping () -> Void
+    ) {
+        self.tapAction = action
+        self.reduceMotion = reduceMotion
+
+        let verticalPadding: CGFloat = isAccessibilitySize ? AidenSpacing.s : 4
+        topConstraint.constant = verticalPadding
+        bottomConstraint.constant = -verticalPadding
+
+        titleLabelView.font = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traitCollection)
+        titleLabelView.numberOfLines = isAccessibilitySize ? 0 : 2
+        titleLabelView.text = title
+        titleLabelView.textColor = titleColor
+
+        let hasStatus = (statusWord != nil) || (statusPlace != nil)
+        statusLabelView.isHidden = !hasStatus
+        if hasStatus {
+            let baseFont = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
+            let wordFont: UIFont = isMonospacedWord
+                ? Self.monospacedDigitFont(from: baseFont)
+                : baseFont
+            let attributed = NSMutableAttributedString()
+            if let statusWord {
+                attributed.append(NSAttributedString(
+                    string: statusWord,
+                    attributes: [.font: wordFont, .foregroundColor: wordColor]
+                ))
+                if let statusPlace {
+                    attributed.append(NSAttributedString(
+                        string: " · \(statusPlace)",
+                        attributes: [.font: baseFont, .foregroundColor: placeColor]
+                    ))
+                }
+            } else if let statusPlace {
+                attributed.append(NSAttributedString(
+                    string: statusPlace,
+                    attributes: [.font: baseFont, .foregroundColor: placeColor]
+                ))
+            }
+            statusLabelView.attributedText = attributed
+        } else {
+            statusLabelView.attributedText = nil
+        }
+
+        accessibilityLabel = title
+        accessibilityValue = statusText
+        self.accessibilityHint = accessibilityHint
+        largeContentTitle = statusText.isEmpty ? title : "\(title)\n\(statusText)"
+        invalidateIntrinsicContentSize()
+    }
+
+    private static func monospacedDigitFont(from base: UIFont) -> UIFont {
+        let descriptor = base.fontDescriptor.addingAttributes([
+            .featureSettings: [[
+                UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+            ]],
+        ])
+        return UIFont(descriptor: descriptor, size: 0)
     }
 }
 
 private struct AidenChatTitleGlass: ViewModifier {
     let enabled: Bool
+    var darkTint: Color? = nil
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if enabled {
-            content.glassEffect(.regular.interactive(), in: Capsule())
+            if let darkTint {
+                content.glassEffect(.regular.tint(darkTint).interactive(), in: Capsule())
+            } else {
+                content.glassEffect(.regular.interactive(), in: Capsule())
+            }
         } else {
             content
         }

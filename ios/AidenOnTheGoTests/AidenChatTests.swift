@@ -21985,4 +21985,28 @@ extension AidenChatTests {
         XCTAssertEqual(model.draft, "Unsent composer draft", "Recovery Continue must never clobber an unsent composer draft")
         XCTAssertTrue(model.sendArrival.activeIDs.isEmpty, "Failed send rollback must clear stale sendArrival IDs")
     }
+
+    @MainActor
+    func testSendArrivalTrackerShouldAnimateIsPureAfterExpiry() {
+        var clock: TimeInterval = 100.0
+        let tracker = AidenSendArrivalTracker(window: 0.6, now: { clock })
+
+        tracker.markSent("msg-expired")
+        XCTAssertTrue(tracker.activeIDs.contains("msg-expired"))
+        XCTAssertTrue(tracker.shouldAnimate("msg-expired"))
+
+        clock = 100.7
+        XCTAssertFalse(tracker.shouldAnimate("msg-expired"), "Expired ID must not animate past the arrival window")
+        XCTAssertTrue(
+            tracker.activeIDs.contains("msg-expired"),
+            "shouldAnimate(_:) must remain read-only during SwiftUI body evaluation and never mutate activeIDs"
+        )
+
+        tracker.markSent("msg-fresh")
+        XCTAssertFalse(tracker.activeIDs.contains("msg-expired"), "markSent(_:) prunes expired IDs")
+        XCTAssertTrue(tracker.activeIDs.contains("msg-fresh"))
+
+        tracker.complete("msg-fresh")
+        XCTAssertTrue(tracker.activeIDs.isEmpty)
+    }
 }

@@ -781,6 +781,7 @@ struct AidenTranscriptDayDivider: View {
         .frame(maxWidth: .infinity, alignment: .center)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(divider.accessibilityLabel)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityIdentifier("aiden.transcript.dayDivider")
     }
 }
@@ -1040,10 +1041,7 @@ final class AidenSendArrivalTracker {
 
     func shouldAnimate(_ messageID: String) -> Bool {
         guard let sentAt = timestamps[messageID] else { return false }
-        if now() - sentAt > window {
-            complete(messageID)
-            return false
-        }
+        guard now() - sentAt <= window else { return false }
         return activeIDs.contains(messageID)
     }
 
