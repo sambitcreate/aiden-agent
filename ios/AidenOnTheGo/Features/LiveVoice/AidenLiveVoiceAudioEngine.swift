@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Foundation
 
 /// The phone's side of a Live call: the microphone, converted to 16 kHz mono
@@ -194,14 +194,17 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
         input.installTap(onBus: 0, bufferSize: 2_048, format: source) { buffer, _ in
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
             guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-            var handedOver = false
+            final class HandedOver: @unchecked Sendable {
+                var value = false
+            }
+            let handedOver = HandedOver()
             var error: NSError?
             let status = converter.convert(to: converted, error: &error) { _, inputStatus in
-                if handedOver {
+                if handedOver.value {
                     inputStatus.pointee = .noDataNow
                     return nil
                 }
-                handedOver = true
+                handedOver.value = true
                 inputStatus.pointee = .haveData
                 return buffer
             }
