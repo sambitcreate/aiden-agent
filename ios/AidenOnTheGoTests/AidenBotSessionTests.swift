@@ -2324,6 +2324,263 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertFalse(offline.needsReload)
         XCTAssertFalse(offline.message.isEmpty)
     }
+
+    // MARK: Stage 2B Bot chat parity & performance
+
+    func testEntriesRevisionAdvancesOnlyOnEntryChangesAndStaysConstantDuringStreaming() async throws {
+        let transport = FakeBotSessionTransport()
+        let first = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "e1", role: .user, text: "Hello", createdAt: nil, label: nil, interrupted: false
+        ))
+        transport.queueSession(.success(try session(seq: 1, entries: [first])))
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        XCTAssertEqual(model.entriesRevision, 0)
+
+        await model.load()
+        let afterLoad = model.entriesRevision
+        XCTAssertGreaterThan(afterLoad, 0)
+
+        // Streaming partial text and activity updates must NOT bump entriesRevision,
+        // keeping settled rows O(1) skippable during streaming.
+        _ = await model.apply(event(seq: 2, .activity(AidenBotSessionActivity(phase: "writing", startedAt: 1_700_000_000_000))))
+        _ = await model.apply(event(seq: 3, .partial("Hi")))
+        _ = await model.apply(event(seq: 4, .partial("Hi there")))
+        XCTAssertEqual(model.entriesRevision, afterLoad)
+
+        // Appending a settled assistant entry advances entriesRevision.
+        let reply = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "e2", role: .assistant, text: "Hi there", createdAt: nil, label: nil, interrupted: false
+        ))
+        _ = await model.apply(event(seq: 5, .entry(reply)))
+        let afterAppend = model.entriesRevision
+        XCTAssertGreaterThan(afterAppend, afterLoad)
+
+        // Upserting an existing entry (e.g., marking interrupted) advances entriesRevision.
+        let interrupted = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "e2", role: .assistant, text: "Hi there", createdAt: nil, label: nil, interrupted: true
+        ))
+        _ = await model.apply(event(seq: 6, .entry(interrupted)))
+        XCTAssertGreaterThan(model.entriesRevision, afterAppend)
+    }
+
+    func testTitleStatusIncludesActivityStartDateWhileActiveAndClearsWhenIdle() async throws {
+        let startedMs = 1_700_000_000_000
+        let transport = FakeBotSessionTransport()
+        let runningSession = AidenBotSession(
+            botId: botID,
+            epoch: "epoch_a",
+            seq: 1,
+            stateView: try AidenBotSessionStateView(state: .running),
+            partial: nil,
+            entries: [],
+            hasOlder: false,
+            question: nil,
+            approval: nil,
+            activity: AidenBotSessionActivity(phase: "thinking", startedAt: startedMs),
+            queued: []
+        )
+        transport.queueSession(.success(runningSession))
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        model.activitySupported = true
+        await model.load()
+
+        let active = model.titleStatus(nowMs: startedMs + 5_000, purpose: "Helper", machine: nil)
+        XCTAssertTrue(active.isActive)
+        XCTAssertEqual(active.startedAt, Date(timeIntervalSince1970: Double(startedMs) / 1_000))
+
+        _ = await model.apply(event(seq: 2, .state(try AidenBotSessionStateView(state: .idle))))
+        let idle = model.titleStatus(nowMs: startedMs + 10_000, purpose: "Helper", machine: nil)
+        XCTAssertFalse(idle.isActive)
+        XCTAssertNil(idle.startedAt)
+    }
+
+    func testTranscriptLayoutPlansDayDividersConsecutiveUserCornersAndFiltersUnsafeWebLinks() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let base = Date(timeIntervalSince1970: 1_699_956_000) // 2023-11-14T10:00:00Z
+        let twoMinutesLater = base.addingTimeInterval(120)
+        let twoHoursLater = base.addingTimeInterval(7_200)
+        let nextDay = base.addingTimeInterval(90_000)
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        func ts(_ date: Date) throws -> AidenRemoteTimestamp {
+            try XCTUnwrap(AidenRemoteTimestamp(rawValue: formatter.string(from: date)))
+        }
+
+        let entries: [AidenBotSessionEntry] = [
+            .message(AidenBotSessionMessage(id: "u1", role: .user, text: "First", createdAt: try ts(base), label: nil, interrupted: false)),
+            .message(AidenBotSessionMessage(id: "u2", role: .user, text: "Second", createdAt: try ts(twoMinutesLater), label: nil, interrupted: false)),
+            .message(AidenBotSessionMessage(id: "a1", role: .assistant, text: "Reply", createdAt: try ts(twoMinutesLater), label: nil, interrupted: false)),
+            .message(AidenBotSessionMessage(id: "u3", role: .user, text: "Later", createdAt: try ts(twoHoursLater), label: nil, interrupted: false)),
+            .message(AidenBotSessionMessage(id: "u4", role: .user, text: "Routine", createdAt: try ts(twoHoursLater), label: "Morning", interrupted: false)),
+            .message(AidenBotSessionMessage(id: "u5", role: .user, text: "Tomorrow", createdAt: try ts(nextDay), label: nil, interrupted: false)),
+        ]
+
+        // When introHeader already shows `base`, u1 omits a duplicate divider, u1/u2 join with 4pt gap,
+        // u3 gets a pause divider (>=1h), u4 breaks the run due to its routine label, and u5 gets a day divider.
+        let withIntro = AidenBotTranscriptLayout.items(
+            for: entries, introStartedAt: base, now: nextDay, calendar: calendar, locale: Locale(identifier: "en_US_POSIX")
+        )
+        XCTAssertEqual(withIntro.count, 6)
+        XCTAssertNil(withIntro[0].dayDivider)
+        XCTAssertEqual(withIntro[0].corners, AidenUserBubbleCorners(joinsAbove: false, joinsBelow: true))
+        XCTAssertEqual(withIntro[1].corners, AidenUserBubbleCorners(joinsAbove: true, joinsBelow: false))
+        XCTAssertEqual(withIntro[1].topSpacing, AidenUserBubbleCorners.stackSpacing)
+        XCTAssertNil(withIntro[2].corners)
+        XCTAssertNotNil(withIntro[3].dayDivider)
+        XCTAssertNil(withIntro[3].dayDivider?.dayLabel, "same-day >=1h pause shows time only")
+        XCTAssertEqual(withIntro[4].corners, AidenUserBubbleCorners(joinsAbove: false, joinsBelow: false))
+        XCTAssertNotNil(withIntro[5].dayDivider?.dayLabel, "day boundary shows day and time")
+
+        // When introHeader has no start date (e.g., hasOlderEntries), u1 receives an opening day divider.
+        let withoutIntro = AidenBotTranscriptLayout.items(
+            for: entries, introStartedAt: nil, now: nextDay, calendar: calendar, locale: Locale(identifier: "en_US_POSIX")
+        )
+        XCTAssertNotNil(withoutIntro[0].dayDivider?.dayLabel)
+
+        let links = AidenBotTranscriptLayout.webLinks(
+            in: "Check https://example.com/docs and itms-apps://apps.apple.com/app/id123 and https://example.com/docs"
+        )
+        XCTAssertEqual(links.map(\.absoluteString), ["https://example.com/docs"])
+    }
+
+    func testSendNotifiesOnEnqueuedWithMessageIDForArrivalTracking() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueSession(.success(try session(seq: 1, entries: [])))
+        transport.queueReceiptID("sub_arrival")
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        await model.load()
+
+        let tracker = AidenSendArrivalTracker()
+        var capturedID: String?
+        let sent = await model.send("Hello arrival") { outgoing in
+            capturedID = outgoing.id
+            tracker.markSent(outgoing.id)
+        }
+        XCTAssertTrue(sent)
+        let id = try XCTUnwrap(capturedID)
+        XCTAssertTrue(tracker.shouldAnimate(id))
+        tracker.complete(id)
+        XCTAssertFalse(tracker.shouldAnimate(id))
+    }
+
+    func testEntriesRevisionCoversCachedInitHydrateAndWindowTrim() async throws {
+        let key = AidenBotSessionKey(
+            instanceId: "inst_rev_\(UUID().uuidString)",
+            deviceId: "dev_rev",
+            botID: botID
+        )
+        let seed = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "cached_1", role: .user, text: "From cache", createdAt: nil, label: nil, interrupted: false
+        ))
+        let cache = AidenBotSessionCache()
+        cache.store([seed], for: key)
+
+        let transport = FakeBotSessionTransport()
+        let cachedModel = AidenBotSessionModel(
+            botID: botID,
+            transport: transport,
+            owner: botOwner(of: key),
+            cacheKey: key,
+            cache: cache
+        )
+        XCTAssertGreaterThan(cachedModel.entriesRevision, 0, "non-empty cached init bumps entriesRevision")
+
+        // Exceeding the 200-entry rolling window trims older entries and advances entriesRevision.
+        let initialEntries = (1...200).map { i in
+            AidenBotSessionEntry.message(AidenBotSessionMessage(
+                id: "m_\(i)", role: .user, text: "Msg \(i)", createdAt: nil, label: nil, interrupted: false
+            ))
+        }
+        transport.queueSession(.success(try session(seq: 2, entries: initialEntries)))
+        await cachedModel.load()
+        let beforeTrim = cachedModel.entriesRevision
+        let overflow = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "m_201", role: .assistant, text: "Overflow", createdAt: nil, label: nil, interrupted: false
+        ))
+        _ = await cachedModel.apply(event(seq: 3, .entry(overflow)))
+        XCTAssertEqual(cachedModel.entries.count, 200)
+        XCTAssertTrue(cachedModel.hasOlderEntries)
+        XCTAssertGreaterThan(cachedModel.entriesRevision, beforeTrim)
+    }
+
+    func testStatusLineImmediateStoppingYieldsToReconnectingAndClearsAfterStop() async throws {
+        let transport = FakeBotSessionTransport()
+        let runningSession = AidenBotSession(
+            botId: botID,
+            epoch: "epoch_stop",
+            seq: 1,
+            stateView: try AidenBotSessionStateView(state: .running),
+            partial: nil,
+            entries: [],
+            hasOlder: false,
+            question: nil,
+            approval: nil,
+            activity: AidenBotSessionActivity(phase: "thinking", startedAt: 1_700_000_000_000),
+            queued: []
+        )
+        let idleSession = AidenBotSession(
+            botId: botID,
+            epoch: "epoch_stop",
+            seq: 2,
+            stateView: try AidenBotSessionStateView(state: .idle),
+            partial: nil,
+            entries: [],
+            hasOlder: false,
+            question: nil,
+            approval: nil,
+            activity: nil,
+            queued: []
+        )
+        transport.queueStream([event(seq: 1, .snapshot(runningSession))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStream([event(seq: 2, .snapshot(idleSession))], staysOpen: true)
+        transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
+
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        model.activitySupported = true
+        let listener = Task { await model.listen() }
+        defer { listener.cancel() }
+
+        try await eventually("running snapshot loaded") { model.seq == 1 && model.isRunning }
+        XCTAssertFalse(AidenBotStatusLineView.showsImmediateStopping(model: model))
+
+        // Tapping Stop immediately activates Stopping… while the turn is still running.
+        await model.stop()
+        XCTAssertTrue(AidenBotStatusLineView.showsImmediateStopping(model: model))
+
+        // When the stream drops mid-stop, immediate stopping must yield to Reconnecting.
+        model.reopenFeed()
+        try await eventually("stream down mid-stop") { model.isStreamDown }
+        XCTAssertFalse(
+            AidenBotStatusLineView.showsImmediateStopping(model: model),
+            "stream drop mid-stop must yield to Reconnecting"
+        )
+        XCTAssertEqual(model.statusLine(nowMs: 1_700_000_002_000)?.display.phase, "reconnecting")
+
+        // Once reconnected as idle, immediate stopping stays cleared.
+        try await eventually("reconnected idle") { model.seq == 2 && !model.isStreamDown }
+        XCTAssertFalse(AidenBotStatusLineView.showsImmediateStopping(model: model))
+        listener.cancel()
+        await listener.value
+    }
+
+    func testSendArrivalCleanupClearsMessageAndImageIDsOnFailedOrDiscardedSend() async throws {
+        let tracker = AidenSendArrivalTracker()
+        let messageID = "out_refused_1"
+        let imageKey = "att:img_1"
+        tracker.markSent(messageID)
+        tracker.markSent(imageKey)
+        XCTAssertTrue(tracker.shouldAnimate(messageID))
+        XCTAssertTrue(tracker.shouldAnimate(imageKey))
+
+        // Simulates rollback on refused send / discardSend / reattach.
+        tracker.complete(messageID)
+        tracker.complete(imageKey)
+        XCTAssertFalse(tracker.shouldAnimate(messageID))
+        XCTAssertFalse(tracker.shouldAnimate(imageKey))
+    }
 }
 
 /// The Bot chat's quick-reply question: the snapshot and `question` events show
@@ -3061,7 +3318,12 @@ final class AidenBotSessionActivityTests: XCTestCase {
         let model = await loaded(FakeBotSessionTransport(), try running(AidenBotSessionActivity(phase: "reading", startedAt: started)))
         XCTAssertEqual(
             model.titleStatus(nowMs: started + 1_000, purpose: "Finds the signal", machine: nil),
-            AidenChatTitleStatus("Reading", tone: .accent, isActive: true)
+            AidenChatTitleStatus(
+                "Reading",
+                tone: .accent,
+                isActive: true,
+                startedAt: Date(timeIntervalSince1970: Double(started) / 1_000)
+            )
         )
         _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "waiting", startedAt: started))))
         XCTAssertNil(model.question)
