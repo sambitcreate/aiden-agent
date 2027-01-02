@@ -223,7 +223,9 @@ final class AidenAgentSliderUITests: XCTestCase {
         search.typeText("large")
         XCTAssertTrue(small.waitForNonExistence(timeout: 5), "The search kept a model it doesn't match")
 
-        large.tap()
+        let effort = app.buttons["aiden.modelPicker.effort.demo-large"].firstMatch
+        XCTAssertTrue(effort.waitForExistence(timeout: 5), "Demo Large has no levels")
+        effort.tap()
         let low = app.buttons["aiden.modelPicker.level.low"].firstMatch
         XCTAssertTrue(low.waitForExistence(timeout: 5), "Demo Large has no levels")
         shoot("other-models-levels")
@@ -245,7 +247,9 @@ final class AidenAgentSliderUITests: XCTestCase {
         let sonnet = app.buttons["aiden.modelPicker.model.claude-sonnet-4-5"].firstMatch
         XCTAssertTrue(sonnet.waitForExistence(timeout: 5), "The chip didn't open the models")
         shoot("composer-models")
-        sonnet.tap()
+        let effort = app.buttons["aiden.modelPicker.effort.claude-sonnet-4-5"].firstMatch
+        XCTAssertTrue(effort.waitForExistence(timeout: 5), "The model has no levels")
+        effort.tap()
         let high = app.buttons["aiden.modelPicker.level.high"].firstMatch
         XCTAssertTrue(high.waitForExistence(timeout: 5), "The model has no levels")
         high.tap()
