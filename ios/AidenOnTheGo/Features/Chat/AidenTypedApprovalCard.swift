@@ -1,5 +1,117 @@
 import SwiftUI
 
+/// Holds back accidental taps right after a live approval or question arrives
+/// on screen. Deliberate inspection (flipping to the command, expanding details,
+/// picking an option, changing question tabs) unlocks it immediately. Skipped
+/// in tests and when a request was already present when the chat opened.
+enum AidenRequestArrivalGuard: Equatable, Sendable {
+    case open
+    case guarding(requestID: String, until: Date)
+
+    enum Event: Equatable, Sendable {
+        case arrived(requestID: String, now: Date)
+        case interacted(requestID: String)
+        case left
+    }
+
+    static let window: TimeInterval = 0.8
+
+    static var isDisabledByProcess: Bool {
+        let process = ProcessInfo.processInfo
+        if process.environment["XCTestConfigurationFilePath"] != nil
+            || process.environment["XCTestSessionIdentifier"] != nil {
+            return true
+        }
+        #if DEBUG
+        if process.arguments.contains("-AidenDemoScenario")
+            || process.arguments.contains("-AidenDisableArrivalGuard") {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    func blocks(_ requestID: String, now: Date) -> Bool {
+        guard case let .guarding(guarded, until) = self, guarded == requestID else { return false }
+        let left = until.timeIntervalSince(now)
+        // Clearly more than the window left means the wall clock jumped backward.
+        return left > 0 && left < Self.window * 2
+    }
+
+    func step(_ event: Event) -> Self {
+        switch event {
+        case let .arrived(requestID, now):
+            if case let .guarding(guarded, _) = self, guarded == requestID { return self }
+            return .guarding(requestID: requestID, until: now.addingTimeInterval(Self.window))
+        case let .interacted(requestID):
+            if case let .guarding(guarded, _) = self, guarded == requestID { return .open }
+            return self
+        case .left:
+            return .open
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var aidenRequestArrivalGuardEnabled = !AidenRequestArrivalGuard.isDisabledByProcess
+}
+
+/// One quiet footnote error line on an approval or question card, stripping
+/// verbose `"The server returned "` prefixes so the failure stays scannable.
+struct AidenRequestErrorLine: View {
+    @Environment(\.aidenPalette) private var palette
+    let message: String
+
+    static func formatted(_ raw: String) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if let range = text.range(of: "The server returned ", options: [.anchored, .caseInsensitive]) {
+            text.removeSubrange(range)
+        }
+        if text.hasSuffix(".") {
+            text.removeLast()
+        }
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    var body: some View {
+        if let text = Self.formatted(message) {
+            Label {
+                Text(text)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.circle")
+            }
+            .aidenType(.footnote)
+            .foregroundStyle(palette.dangerText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("aiden.request-error")
+        }
+    }
+}
+
+/// Keeps a decision button's width and height steady while swapping its label
+/// for an inline `ProgressView` when that specific decision is in flight.
+struct AidenDecisionButtonLabel: View {
+    let title: String
+    let isPending: Bool
+
+    var body: some View {
+        ZStack {
+            Text(title)
+                .lineLimit(1)
+                .opacity(isPending ? 0 : 1)
+            if isPending {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel(String(localized: "Sending"))
+            }
+        }
+    }
+}
+
 /// Contract revision 61 (`approval:cards`): the Mac's own approval card, drawn
 /// in its order for stream, host-run and Bot approvals alike. The title, then
 /// the arguments, the body and what it replaces, the rows and the notes; the
@@ -10,8 +122,10 @@ struct AidenTypedApprovalCard: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.aidenRequestArrivalGuardEnabled) private var arrivalGuardEnabled
     /// Revision 69: a shell card with plain words opens on them; this flips to the command.
     @State private var showsCommand = false
+    @State private var arrivalGuard: AidenRequestArrivalGuard = .open
 
     let card: AidenApprovalCardModel
     /// False when this phone can't answer (no write access, or another device owns it).
@@ -29,10 +143,37 @@ struct AidenTypedApprovalCard: View {
     /// False while an answer can't be sent (offline, already answering). Only
     /// the answer buttons dim: the flip to the command still works.
     var answersEnabled: Bool = true
+    /// True when this approval arrived live after the transcript was already open.
+    var guardArrival: Bool = false
+    /// Stable ID for arrival guarding; falls back to the card title when omitted.
+    var guardRequestID: String? = nil
+    /// Inline failure from a previous send attempt so the person can retry right here.
+    var inlineError: String? = nil
+    /// The specific button currently sending; shows a spinner inside that button
+    /// alone while leaving inspection controls (like Show the command) live.
+    var pendingDecision: AidenApprovalCardButton? = nil
+    /// Called when the person deliberately inspects the card (flipping or expanding).
+    var onInspect: (() -> Void)? = nil
     let onAnswer: (AidenApprovalCardButton) -> Void
 
     private let shape = RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
     private let wellShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+    private var effectiveGuardID: String {
+        guardRequestID ?? card.title
+    }
+
+    private func markInspected() {
+        arrivalGuard = arrivalGuard.step(.interacted(requestID: effectiveGuardID))
+        onInspect?()
+    }
+
+    private func submit(_ button: AidenApprovalCardButton) {
+        if guardArrival && arrivalGuardEnabled && arrivalGuard.blocks(effectiveGuardID, now: Date()) {
+            return
+        }
+        onAnswer(button)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -92,9 +233,14 @@ struct AidenTypedApprovalCard: View {
                 .padding(.top, 12)
             }
 
+            if let inlineError, AidenRequestErrorLine.formatted(inlineError) != nil {
+                AidenRequestErrorLine(message: inlineError)
+                    .padding(.top, 12)
+            }
+
             if canRespond {
                 buttons.padding(.top, 16)
-                    .disabled(!answersEnabled)
+                    .disabled(!answersEnabled || pendingDecision != nil)
                 if !allowsHere, let limitNote {
                     Label(limitNote, systemImage: "lock")
                         .font(.footnote)
@@ -120,6 +266,26 @@ struct AidenTypedApprovalCard: View {
         .background(palette.raised, in: shape)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiden.approval-card")
+        .onAppear {
+            armArrivalGuardIfNeeded()
+        }
+        .onChange(of: effectiveGuardID) { _, _ in
+            armArrivalGuardIfNeeded()
+        }
+        .onChange(of: guardArrival) { _, _ in
+            armArrivalGuardIfNeeded()
+        }
+        .onDisappear {
+            arrivalGuard = arrivalGuard.step(.left)
+        }
+    }
+
+    private func armArrivalGuardIfNeeded() {
+        if guardArrival && arrivalGuardEnabled {
+            arrivalGuard = arrivalGuard.step(.arrived(requestID: effectiveGuardID, now: Date()))
+        } else {
+            arrivalGuard = .open
+        }
     }
 
     private func pairs(_ items: [(String, String)]) -> some View {
@@ -146,7 +312,8 @@ struct AidenTypedApprovalCard: View {
         AidenApprovalFoldingText(
             text: text.text,
             font: text.format == .command ? .subheadline.monospaced() : .subheadline,
-            accessibilityLabel: label
+            accessibilityLabel: label,
+            onToggle: { markInspected() }
         )
         .padding(14)
         .background(palette.canvas, in: wellShape)
@@ -166,7 +333,8 @@ struct AidenTypedApprovalCard: View {
                         AidenApprovalFoldingText(
                             text: command.text,
                             font: .subheadline.monospaced(),
-                            accessibilityLabel: "Command"
+                            accessibilityLabel: "Command",
+                            onToggle: { markInspected() }
                         )
                     }
                     .transition(flipTransition)
@@ -188,6 +356,7 @@ struct AidenTypedApprovalCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
+                markInspected()
                 withAidenMotion(.choose, reduceMotion: reduceMotion) {
                     showsCommand.toggle()
                 }
@@ -220,28 +389,44 @@ struct AidenTypedApprovalCard: View {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(spacing: AidenSpacing.s) {
                     if let primary {
-                        Button(primary.label) {
-                            onAnswer(primary)
+                        Button {
+                            submit(primary)
+                        } label: {
+                            AidenDecisionButtonLabel(title: primary.label, isPending: pendingDecision == primary)
                         }
                         .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                        .accessibilityLabel(primary.label)
+                        .accessibilityValue(pendingDecision == primary ? String(localized: "Sending") : "")
                     }
-                    Button(card.denyButton.label) {
-                        onAnswer(card.denyButton)
+                    Button {
+                        submit(card.denyButton)
+                    } label: {
+                        AidenDecisionButtonLabel(title: card.denyButton.label, isPending: pendingDecision == card.denyButton)
                     }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                    .accessibilityLabel(card.denyButton.label)
+                    .accessibilityValue(pendingDecision == card.denyButton ? String(localized: "Sending") : "")
                 }
             } else {
                 HStack(spacing: AidenSpacing.s) {
-                    Button(card.denyButton.label) {
-                        onAnswer(card.denyButton)
+                    Button {
+                        submit(card.denyButton)
+                    } label: {
+                        AidenDecisionButtonLabel(title: card.denyButton.label, isPending: pendingDecision == card.denyButton)
                     }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                    .accessibilityLabel(card.denyButton.label)
+                    .accessibilityValue(pendingDecision == card.denyButton ? String(localized: "Sending") : "")
 
                     if let primary {
-                        Button(primary.label) {
-                            onAnswer(primary)
+                        Button {
+                            submit(primary)
+                        } label: {
+                            AidenDecisionButtonLabel(title: primary.label, isPending: pendingDecision == primary)
                         }
                         .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                        .accessibilityLabel(primary.label)
+                        .accessibilityValue(pendingDecision == primary ? String(localized: "Sending") : "")
                     }
                 }
             }
@@ -249,15 +434,18 @@ struct AidenTypedApprovalCard: View {
             if !others.isEmpty {
                 Menu {
                     ForEach(others, id: \.self) { button in
-                        Button(button.label) { onAnswer(button) }
+                        Button(button.label) { submit(button) }
                     }
                 } label: {
-                    Text("More ways to allow")
-                        .aidenType(.control)
-                        .fontWeight(.medium)
-                        .foregroundStyle(palette.secondary)
-                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
-                        .contentShape(Rectangle())
+                    AidenDecisionButtonLabel(
+                        title: String(localized: "More ways to allow"),
+                        isPending: pendingDecision.map { others.contains($0) } ?? false
+                    )
+                    .aidenType(.control)
+                    .fontWeight(.medium)
+                    .foregroundStyle(palette.secondary)
+                    .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("More ways to allow")

@@ -574,6 +574,7 @@ const testSources = [
   "AidenNewWorktreeTests.swift",
   "AidenStreamingPerformanceTests.swift",
   "AidenToolStepGroupingTests.swift",
+  "AidenCardsToolsUpgradesTests.swift",
   "AidenChatMarkdownTests.swift",
   "AidenTranscriptUpgradeTests.swift",
   "AidenTranscriptPlaceTests.swift",
@@ -942,7 +943,7 @@ test("bot-first sources reuse the one reviewed chat implementation", async () =>
   assert.doesNotMatch(botAvatar, /\.onDisappear \{ canonicalImage = nil \}/u);
   assert.match(
     chat,
-    /AidenApprovalCard\([\s\S]*?\.disabled\(!model\.isConnected \|\| model\.isReadOnlyPresentation \|\| model\.isRespondingToApproval \|\| model\.isStopping\)/u,
+    /AidenApprovalCard\([\s\S]*?answersEnabled: !\(!model\.isConnected \|\| model\.isReadOnlyPresentation \|\| model\.isRespondingToApproval \|\| effectiveIsStopping\)/u,
   );
 });
 
@@ -1183,7 +1184,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   );
   assert.match(
     chat,
-    /AidenActivityMark\(mark: activity\.mark, size: 20, color: palette\.foreground\)/u,
+    /AidenActivityMark\(\s*mark: presentation\.mark,\s*size: markSize,\s*active: presentation\.isMarkActive,\s*color: palette\.secondary\s*\)/u,
   );
   assert.match(
     chat,
@@ -1191,7 +1192,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   );
   assert.match(
     chat,
-    /Button\(AidenApprovalPresentation\.denyTitle\(for: kind\), action: onDeny\)[\s\S]*?Button\(AidenApprovalPresentation\.allowTitle\(for: kind\)\)/u,
+    /AidenApprovalPresentation\.denyTitle\(for: kind\)[\s\S]*?AidenApprovalPresentation\.allowTitle\(for: kind\)/u,
   );
   assert.match(
     chat,

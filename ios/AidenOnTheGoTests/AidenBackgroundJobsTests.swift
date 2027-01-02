@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import AidenOnTheGo
 
@@ -7,6 +8,27 @@ import XCTest
 @MainActor
 final class AidenBackgroundJobsTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testBackgroundJobTimerGatesOnVisibilityTabAndScenePhase() {
+        XCTAssertTrue(AidenBackgroundJobCopy.shouldTickTimer(
+            state: .running, tabIsShowing: true, scenePhase: .active, isOnScreen: true
+        ))
+        XCTAssertFalse(AidenBackgroundJobCopy.shouldTickTimer(
+            state: .running, tabIsShowing: false, scenePhase: .active, isOnScreen: true
+        ))
+        XCTAssertFalse(AidenBackgroundJobCopy.shouldTickTimer(
+            state: .running, tabIsShowing: true, scenePhase: .background, isOnScreen: true
+        ))
+        XCTAssertFalse(AidenBackgroundJobCopy.shouldTickTimer(
+            state: .running, tabIsShowing: true, scenePhase: .inactive, isOnScreen: true
+        ))
+        XCTAssertFalse(AidenBackgroundJobCopy.shouldTickTimer(
+            state: .running, tabIsShowing: true, scenePhase: .active, isOnScreen: false
+        ))
+        XCTAssertFalse(AidenBackgroundJobCopy.shouldTickTimer(
+            state: .stopped, tabIsShowing: true, scenePhase: .active, isOnScreen: true
+        ))
+    }
 
     private func job(
         _ id: String,

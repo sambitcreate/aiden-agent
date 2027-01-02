@@ -83,6 +83,136 @@ enum AidenProgressPresentation {
     }
 }
 
+/// One delegated agent placed in depth-first hierarchy order for `AidenChatProgressSheet`.
+struct AidenSubagentTreeRow: Equatable, Identifiable, Sendable {
+    /// Visual indentation stops here so deeply nested labels stay readable on a phone.
+    static let maxVisualDepth = 4
+
+    let agent: AidenRemoteChatAgent
+    /// Nesting depth among listed agents (0 for top-level rows).
+    let depth: Int
+    /// Label of the nearest listed ancestor, for VoiceOver context on nested rows.
+    let parentLabel: String?
+    /// For each ancestor rail column `0..<max(0, visualDepth - 1)`, whether a later
+    /// row still attaches to that column below this row.
+    let ancestorContinues: [Bool]
+    /// Whether a later row shares this row's branch column, extending the rail past its elbow.
+    let hasFollowingSibling: Bool
+    /// Whether the next row sits one visible level deeper directly beneath this row.
+    let hasVisibleChildren: Bool
+
+    var id: String { agent.agentId }
+    var visualDepth: Int { min(depth, Self.maxVisualDepth) }
+    var drawsGuides: Bool { visualDepth > 0 || hasVisibleChildren }
+    var accessibilityParentContext: String? {
+        parentLabel.map { String(localized: "Subagent of \($0)") }
+    }
+}
+
+/// Orders delegated agents depth-first beneath their nearest listed ancestor,
+/// preserving input order among siblings, capping visual depth at 4, and
+/// keeping malformed parent cycles visible without looping.
+enum AidenSubagentTree {
+    static func rows(
+        from agents: [AidenRemoteChatAgent],
+        allAgents: [AidenRemoteChatAgent]? = nil
+    ) -> [AidenSubagentTreeRow] {
+        guard !agents.isEmpty else { return [] }
+        var seenInput = Set<String>()
+        let unique = agents.filter { seenInput.insert($0.agentId).inserted }
+        let listedIDs = Set(unique.map(\.agentId))
+
+        var parentById: [String: String] = [:]
+        for agent in (allAgents ?? unique) {
+            if let parentId = agent.parentAgentId, parentId != agent.agentId {
+                parentById[agent.agentId] = parentId
+            }
+        }
+
+        func nearestListedParent(of agent: AidenRemoteChatAgent) -> String? {
+            var current = agent.parentAgentId ?? parentById[agent.agentId]
+            var visited: Set<String> = [agent.agentId]
+            while let candidate = current, visited.insert(candidate).inserted {
+                if listedIDs.contains(candidate) { return candidate }
+                current = parentById[candidate]
+            }
+            return nil
+        }
+
+        var roots: [AidenRemoteChatAgent] = []
+        var childrenByParent: [String: [AidenRemoteChatAgent]] = [:]
+        for agent in unique {
+            if let parentID = nearestListedParent(of: agent) {
+                childrenByParent[parentID, default: []].append(agent)
+            } else {
+                roots.append(agent)
+            }
+        }
+
+        if childrenByParent.isEmpty {
+            return unique.map {
+                AidenSubagentTreeRow(
+                    agent: $0,
+                    depth: 0,
+                    parentLabel: nil,
+                    ancestorContinues: [],
+                    hasFollowingSibling: false,
+                    hasVisibleChildren: false
+                )
+            }
+        }
+
+        var ordered: [(agent: AidenRemoteChatAgent, depth: Int, parentLabel: String?)] = []
+        ordered.reserveCapacity(unique.count)
+        var visited = Set<String>()
+
+        func visit(_ agent: AidenRemoteChatAgent, depth: Int, parentLabel: String?) {
+            guard visited.insert(agent.agentId).inserted else { return }
+            ordered.append((agent, depth, parentLabel))
+            for child in childrenByParent[agent.agentId] ?? [] {
+                visit(child, depth: depth + 1, parentLabel: agent.label)
+            }
+        }
+
+        for root in roots { visit(root, depth: 0, parentLabel: nil) }
+        // Keep every agent visible even if malformed parent links form a cycle.
+        for agent in unique where !visited.contains(agent.agentId) {
+            visit(agent, depth: 0, parentLabel: nil)
+        }
+
+        let visualDepths = ordered.map { min($0.depth, AidenSubagentTreeRow.maxVisualDepth) }
+        var activeColumns = Array(repeating: false, count: AidenSubagentTreeRow.maxVisualDepth)
+        var ancestorContinuesPerRow = Array(repeating: [Bool](), count: ordered.count)
+        var hasFollowingSiblingPerRow = Array(repeating: false, count: ordered.count)
+        for index in ordered.indices.reversed() {
+            let visualDepth = visualDepths[index]
+            if visualDepth > 1 {
+                ancestorContinuesPerRow[index] = Array(activeColumns[0..<(visualDepth - 1)])
+            }
+            if visualDepth > 0 {
+                hasFollowingSiblingPerRow[index] = activeColumns[visualDepth - 1]
+                activeColumns[visualDepth - 1] = true
+            }
+            for deeper in visualDepth..<AidenSubagentTreeRow.maxVisualDepth {
+                activeColumns[deeper] = false
+            }
+        }
+        return ordered.indices.map { index in
+            let entry = ordered[index]
+            let visualDepth = visualDepths[index]
+            let hasVisibleChildren = index + 1 < visualDepths.count && visualDepths[index + 1] == visualDepth + 1
+            return AidenSubagentTreeRow(
+                agent: entry.agent,
+                depth: entry.depth,
+                parentLabel: entry.parentLabel,
+                ancestorContinues: ancestorContinuesPerRow[index],
+                hasFollowingSibling: hasFollowingSiblingPerRow[index],
+                hasVisibleChildren: hasVisibleChildren
+            )
+        }
+    }
+}
+
 /// Public roster navigation only: never resolves a private child transcript.
 /// Scope is persisted alongside the path so restored IDs cannot cross turns,
 /// installations, or a replacement pairing of the same installation.
@@ -400,6 +530,7 @@ enum AidenProgressSheet: String, Identifiable {
 struct AidenChatProgressSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let kind: AidenProgressSheet
     let model: AidenChatViewModel
@@ -589,12 +720,56 @@ struct AidenChatProgressSheet: View {
                     List {
                         ForEach(AidenProgressPresentation.agentGroups(roster), id: \.title) { group in
                             Section(group.title) {
-                                ForEach(group.agents) { agent in
-                                    Button {
-                                        sendRoster(.openAgent(agent.agentId, agents: roster.agents))
-                                    } label: {
-                                        AidenAgentRosterRow(agent: agent)
+                                ForEach(AidenSubagentTree.rows(from: group.agents, allAgents: roster.agents)) { row in
+                                    let agent = row.agent
+                                    let isStopping = model.interruptingAgentIds.contains(agent.agentId)
+                                    let showsStop = model.canInterrupt(agent) || isStopping
+                                    let rowLayout = dynamicTypeSize.isAccessibilitySize
+                                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
+                                        : AnyLayout(HStackLayout(alignment: .center, spacing: AidenSpacing.s))
+                                    rowLayout {
+                                        Button {
+                                            sendRoster(.openAgent(agent.agentId, agents: roster.agents))
+                                        } label: {
+                                            AidenAgentRosterRow(agent: agent, treeRow: row)
+                                                .padding(.vertical, 8)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        if showsStop {
+                                            Button(role: .destructive) {
+                                                let target = agent
+                                                Task { await model.interruptAgent(target) }
+                                            } label: {
+                                                AidenDecisionButtonLabel(
+                                                    title: String(localized: "Stop"),
+                                                    isPending: isStopping
+                                                )
+                                            }
+                                            .buttonStyle(AidenCapsuleButtonStyle(kind: .softDanger))
+                                            .disabled(!model.canInterrupt(agent) || isStopping)
+                                            .padding(
+                                                .leading,
+                                                dynamicTypeSize.isAccessibilitySize
+                                                    ? CGFloat(row.visualDepth) * AidenSubagentTreeGuides.indentStep
+                                                    : 0
+                                            )
+                                            .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? AidenSpacing.xs : 0)
+                                            .accessibilityLabel(isStopping
+                                                ? Text("Stopping \(agent.label)")
+                                                : Text("Stop \(agent.label)"))
+                                            .accessibilityHint(Text("Stops this delegated agent"))
+                                            .accessibilityIdentifier("aiden.agent.stop.\(agent.agentId)")
+                                        }
                                     }
+                                    .overlay(alignment: .leading) {
+                                        if row.drawsGuides {
+                                            AidenSubagentTreeGuides(row: row)
+                                        }
+                                    }
+                                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                                 }
                             }
                         }
@@ -677,19 +852,120 @@ private struct AidenTaskProgressRow: View {
     }
 }
 
+/// Pixel-snapped curved hairline rails linking nested delegated agents beneath
+/// their parent's icon. Drawn as one opaque `Path` inside a clipped `Canvas`
+/// with opacity applied to the layer so elbow junctions never compound alpha.
+private struct AidenSubagentTreeGuides: View {
+    static let iconWidth: CGFloat = 20
+    static let indentStep: CGFloat = 22
+    static let lineWidth: CGFloat = 1
+    static let cornerRadius: CGFloat = 5.5
+    static let armLength: CGFloat = 9.5
+    static let topElbowOffset: CGFloat = 18
+    static let stemTopOffset: CGFloat = 14
+
+    let row: AidenSubagentTreeRow
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let width = CGFloat(row.visualDepth) * Self.indentStep + Self.iconWidth
+        Canvas { context, size in
+            let scale = max(displayScale, 1)
+            let pixelWidth = max(1, (Self.lineWidth * scale).rounded())
+            let strokeWidth = pixelWidth / scale
+            let half = pixelWidth / 2
+            let snap: (CGFloat) -> CGFloat = { value in
+                ((value * scale - half).rounded(.down) + half) / scale
+            }
+            let trunkX: (Int) -> CGFloat = { column in
+                snap(Self.iconWidth / 2 + CGFloat(column) * Self.indentStep)
+            }
+            let elbowY = snap(min(Self.topElbowOffset, size.height / 2))
+            let bleed = strokeWidth
+            var path = Path()
+
+            for (column, continues) in row.ancestorContinues.enumerated() where continues {
+                let x = trunkX(column)
+                path.move(to: CGPoint(x: x, y: -bleed))
+                path.addLine(to: CGPoint(x: x, y: size.height + bleed))
+            }
+
+            let depth = row.visualDepth
+            if depth > 0 {
+                let x = trunkX(depth - 1)
+                let armEnd = x + Self.armLength
+                let radius = min(Self.cornerRadius, Self.armLength, max(0, elbowY))
+                if row.hasFollowingSibling {
+                    path.move(to: CGPoint(x: x, y: -bleed))
+                    path.addLine(to: CGPoint(x: x, y: size.height + bleed))
+                    path.move(to: CGPoint(x: x, y: elbowY - radius))
+                } else {
+                    path.move(to: CGPoint(x: x, y: -bleed))
+                    path.addLine(to: CGPoint(x: x, y: elbowY - radius))
+                }
+                path.addArc(
+                    tangent1End: CGPoint(x: x, y: elbowY),
+                    tangent2End: CGPoint(x: armEnd, y: elbowY),
+                    radius: radius
+                )
+                path.addLine(to: CGPoint(x: armEnd, y: elbowY))
+            }
+
+            if row.hasVisibleChildren {
+                let x = trunkX(depth)
+                let stemTop = elbowY + Self.stemTopOffset
+                if stemTop < size.height {
+                    path.move(to: CGPoint(x: x, y: stemTop))
+                    path.addLine(to: CGPoint(x: x, y: size.height + bleed))
+                }
+            }
+
+            context.stroke(
+                path,
+                with: .color(palette.foreground),
+                style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .frame(width: width)
+        .clipped()
+        .opacity(contrast == .increased ? 0.45 : 0.24)
+        .flipsForRightToLeftLayoutDirection(true)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct AidenAgentRosterRow: View {
     @Environment(\.aidenPalette) private var palette
     let agent: AidenRemoteChatAgent
+    var treeRow: AidenSubagentTreeRow? = nil
+
+    private var accessibilityLabelText: String {
+        if let parentContext = treeRow?.accessibilityParentContext {
+            return "\(agent.label), \(stateLabel), \(parentContext)"
+        }
+        return "\(agent.label), \(stateLabel)"
+    }
+
+    private var accessibilityHintText: String {
+        if let parentContext = treeRow?.accessibilityParentContext {
+            return "\(parentContext). Opens agent details"
+        }
+        return String(localized: "Opens agent details")
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: iconName)
                 .foregroundStyle(statusColor)
-                .frame(width: 20)
+                .frame(width: AidenSubagentTreeGuides.iconWidth)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(agent.label)
                     .font(.body.weight(.medium))
+                    .foregroundStyle(palette.foreground)
                 Text(agent.taskPreview)
                     .font(.caption)
                     .foregroundStyle(palette.secondary)
@@ -705,9 +981,10 @@ private struct AidenAgentRosterRow: View {
                 .foregroundStyle(palette.secondary)
             }
         }
+        .padding(.leading, CGFloat(treeRow?.visualDepth ?? 0) * AidenSubagentTreeGuides.indentStep)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("\(agent.label), \(stateLabel)"))
-        .accessibilityHint(Text("Opens agent details"))
+        .accessibilityLabel(Text(accessibilityLabelText))
+        .accessibilityHint(Text(accessibilityHintText))
     }
 
     private var stateLabel: String {
