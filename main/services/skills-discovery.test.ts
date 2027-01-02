@@ -4,6 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { SLASH_LIMITS } from "../../renderer/shared/slash-commands.js";
+import { claudePluginSkillRoots } from "./claude-plugin-skill-roots.js";
+import {
+  SKILL_DISCOVERY_OPEN_FILE_PERMITS,
+  withSkillDiscoveryOpenFileSemaphoreForTest,
+} from "./skill-discovery-semaphore.js";
 import {
   discoverSkillCandidates,
   discoverSkillCandidatesWithCachedGlobals,
@@ -996,4 +1001,261 @@ test("stat-stamped SKILL.md cache avoids re-reading unchanged files, tracks conc
     fourth.some((skill) => skill.name === "skill-05" || skill.name === "escaped"),
     false,
   );
+});
+
+test("claudePluginSkillRoots reads settings and enabled manifests concurrently with deterministic order and precedence", async (t) => {
+  assert.equal(SKILL_DISCOVERY_OPEN_FILE_PERMITS, 64);
+  const root = await temporaryDirectory(t, "aiden-plugin-roots-concurrent-");
+  const home = path.join(root, "home");
+  const workspace = path.join(root, "workspace");
+  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(workspace, { recursive: true });
+
+  const globalEnabled: Record<string, boolean> = {};
+  const workspaceEnabled: Record<string, boolean> = {};
+  const localEnabled: Record<string, boolean> = {};
+  const expectedNamespaces: string[] = [];
+
+  for (let i = 0; i < 20; i += 1) {
+    const label = String(i).padStart(2, "0");
+    const key = `plug-${label}@market`;
+    const isProject = i % 2 === 0;
+    await installPlugin(
+      home,
+      key,
+      { action: `Plugin ${label} instructions.` },
+      {
+        manifest: { name: `ns-${label}` },
+        scope: isProject ? "project" : "user",
+        ...(isProject ? { projectPath: workspace } : {}),
+      },
+    );
+    globalEnabled[key] = true;
+    if (i === 3) {
+      // Disabled in workspace settings.json, never re-enabled.
+      workspaceEnabled[key] = false;
+    } else if (i === 5) {
+      // Disabled in workspace settings.json, re-enabled in settings.local.json.
+      workspaceEnabled[key] = false;
+      localEnabled[key] = true;
+      expectedNamespaces.push(`ns-${label}`);
+    } else {
+      expectedNamespaces.push(`ns-${label}`);
+    }
+  }
+  await enablePlugins(home, globalEnabled);
+  await enablePlugins(workspace, workspaceEnabled);
+  await enablePlugins(workspace, localEnabled, true);
+
+  await withSkillDiscoveryOpenFileSemaphoreForTest(8, async (getStats) => {
+    const roots = await claudePluginSkillRoots(home, workspace);
+    assert.deepEqual(
+      roots.map((entry) => entry.namespace),
+      expectedNamespaces,
+    );
+    assert.equal(roots.find((entry) => entry.namespace === "ns-05")?.scope, "workspace");
+    assert.equal(roots.find((entry) => entry.namespace === "ns-01")?.scope, "global");
+    assert.equal(roots.find((entry) => entry.namespace === "ns-00")?.scope, "workspace");
+    const stats = getStats();
+    assert.equal(stats.inFlight, 0);
+    assert.ok(stats.acquisitions > 0);
+    assert.ok(stats.peakInFlight <= 8);
+  });
+});
+
+test("concurrent root scans enforce per-source budgets in priority order so higher-priority roots never lose budget", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-skills-priority-budget-");
+  const home = path.join(root, "home");
+  const workspace = path.join(root, "workspace");
+  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(workspace, { recursive: true });
+
+  const highPriorityCount = 10;
+  for (let i = 0; i < highPriorityCount; i += 1) {
+    const label = String(i).padStart(2, "0");
+    await writeSkill(
+      path.join(workspace, ".aiden", "skills"),
+      `aiden-${label}`,
+      `---\nname: aiden-${label}\n---\nHigh priority ${label}`,
+    );
+  }
+
+  // Flood lower-priority .agents root past the per-source candidate ceiling.
+  const lowPriorityTotal = SKILL_DISCOVERY_LIMITS.candidatesPerSource + 10;
+  const agentsRoot = path.join(workspace, ".agents", "skills");
+  await fs.mkdir(agentsRoot, { recursive: true });
+  for (let start = 0; start < lowPriorityTotal; start += 100) {
+    await Promise.all(
+      Array.from({ length: Math.min(100, lowPriorityTotal - start) }, async (_, offset) => {
+        const index = start + offset;
+        await writeSkill(
+          agentsRoot,
+          `agent-${String(index).padStart(4, "0")}`,
+          `Low priority ${index}`,
+        );
+      }),
+    );
+  }
+
+  await installPlugin(
+    home,
+    "extra@shop",
+    { tool: "Plugin tool." },
+    { scope: "project", projectPath: workspace },
+  );
+  await enablePlugins(home, { "extra@shop": true });
+  await writeSkill(path.join(home, ".aiden", "skills"), "global-ok", "Global survivor.");
+
+  invalidateSkillDiscoveryCache();
+  const candidates = await discoverSkillCandidates(workspace, home);
+  const workspaceCandidates = candidates.filter((skill) => skill.source === "workspace");
+  const globalCandidates = candidates.filter((skill) => skill.source === "global");
+
+  assert.equal(workspaceCandidates.length, SKILL_DISCOVERY_LIMITS.candidatesPerSource);
+  assert.deepEqual(
+    workspaceCandidates.slice(0, highPriorityCount).map((skill) => skill.name),
+    Array.from({ length: highPriorityCount }, (_, i) => `aiden-${String(i).padStart(2, "0")}`),
+  );
+  assert.equal(
+    workspaceCandidates.some((skill) => skill.name === "extra:tool"),
+    false,
+    "plugin root should be skipped once higher-priority roots exhaust the workspace budget",
+  );
+  assert.deepEqual(
+    globalCandidates.map((skill) => skill.name),
+    ["global-ok"],
+  );
+});
+
+test("concurrent discoverSkillCandidates stress test stays within the shared open-file semaphore limit", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-skills-semaphore-stress-");
+  const home = path.join(root, "home");
+  const workspace = path.join(root, "workspace");
+  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(workspace, { recursive: true });
+
+  for (let i = 0; i < 6; i += 1) {
+    const label = String(i).padStart(2, "0");
+    await writeSkill(
+      path.join(workspace, ".aiden", "skills"),
+      `ws-aiden-${label}`,
+      `WS Aiden ${label}`,
+    );
+    await writeSkill(
+      path.join(workspace, ".claude", "skills"),
+      `ws-claude-${label}`,
+      `WS Claude ${label}`,
+    );
+    await writeSkill(
+      path.join(workspace, ".agents", "skills"),
+      `ws-agents-${label}`,
+      `WS Agents ${label}`,
+    );
+    await writeSkill(
+      path.join(home, ".aiden", "skills"),
+      `gl-aiden-${label}`,
+      `Global Aiden ${label}`,
+    );
+  }
+  const enabledPlugins: Record<string, boolean> = {};
+  for (let i = 0; i < 8; i += 1) {
+    const label = String(i).padStart(2, "0");
+    const key = `stress-${label}@shop`;
+    await installPlugin(
+      home,
+      key,
+      {
+        alpha: `Stress plugin ${label} alpha`,
+        beta: `Stress plugin ${label} beta`,
+      },
+      { manifest: { name: `stress-${label}` } },
+    );
+    enabledPlugins[key] = true;
+  }
+  await enablePlugins(home, enabledPlugins);
+
+  const permitLimit = 8;
+  invalidateSkillDiscoveryCache();
+  await withSkillDiscoveryOpenFileSemaphoreForTest(permitLimit, async (getStats) => {
+    const runs = await Promise.all(
+      Array.from({ length: 12 }, () => discoverSkillCandidates(workspace, home)),
+    );
+    const stats = getStats();
+    assert.equal(stats.inFlight, 0);
+    assert.ok(stats.acquisitions > permitLimit);
+    assert.ok(
+      stats.peakInFlight <= permitLimit,
+      `peakInFlight ${stats.peakInFlight} exceeded limit ${permitLimit}`,
+    );
+    assert.ok(stats.peakInFlight > 1, "expected concurrent descriptor opens under load");
+
+    const baseline = runs[0]!.map((skill) => skill.id);
+    assert.equal(baseline.length, 6 * 4 + 8 * 2);
+    for (const run of runs) {
+      assert.deepEqual(
+        run.map((skill) => skill.id),
+        baseline,
+      );
+    }
+  });
+});
+
+test("tight semaphore permits never deadlock across concurrent root handles, opendir streams, plugins, and SKILL.md reads", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-skills-semaphore-deadlock-");
+  const home = path.join(root, "home");
+  const workspace = path.join(root, "workspace");
+  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(workspace, { recursive: true });
+
+  await writeSkill(
+    path.join(workspace, ".aiden", "skills", "nested", "deep"),
+    "ws-deep",
+    "Workspace deep skill.",
+  );
+  await writeSkill(path.join(workspace, ".claude", "skills"), "ws-claude", "Workspace claude.");
+  await writeSkill(path.join(workspace, ".agents", "skills"), "ws-agents", "Workspace agents.");
+  await writeSkill(
+    path.join(home, ".aiden", "skills", "nested"),
+    "gl-nested",
+    "Global nested skill.",
+  );
+  await writeSkill(path.join(home, ".claude", "skills"), "gl-claude", "Global claude.");
+  await installPlugin(
+    home,
+    "tight@shop",
+    { one: "Plugin one.", two: "Plugin two." },
+    { manifest: { name: "tight" } },
+  );
+  await enablePlugins(home, { "tight@shop": true });
+  await enablePlugins(workspace, { "tight@shop": true }, true);
+
+  for (const permits of [1, 2]) {
+    invalidateSkillDiscoveryCache();
+    await withSkillDiscoveryOpenFileSemaphoreForTest(permits, async (getStats) => {
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => discoverSkillCandidates(workspace, home)),
+      );
+      const stats = getStats();
+      assert.equal(stats.inFlight, 0, `permits=${permits} leaked a permit`);
+      assert.ok(
+        stats.peakInFlight <= permits,
+        `permits=${permits} observed peakInFlight=${stats.peakInFlight}`,
+      );
+      assert.ok(stats.acquisitions > 0);
+      for (const candidates of results) {
+        assert.deepEqual(
+          candidates.map((skill) => [skill.name, skill.source]),
+          [
+            ["ws-deep", "workspace"],
+            ["ws-claude", "workspace"],
+            ["ws-agents", "workspace"],
+            ["tight:one", "workspace"],
+            ["tight:two", "workspace"],
+            ["gl-nested", "global"],
+            ["gl-claude", "global"],
+          ],
+        );
+      }
+    });
+  }
 });
