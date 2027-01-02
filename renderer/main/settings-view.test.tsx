@@ -134,29 +134,43 @@ test("browse mode shows all 12 settings pages without listbox semantics or neste
   assert.equal(screen.queryByRole("button", { name: "Experiments" }), null);
 });
 
-test("searching 'chat bubbles' surfaces Experiments under Preferences and Enter opens it as an anchor", async () => {
+test("searching 'chat bubbles' surfaces Chat bubbles under Preferences and Enter opens it as an anchor", async () => {
   const { router, history, searchInput } = await mountSettingsSidebar("providers");
   const initialHistoryLength = history.length;
 
   fireEvent.change(searchInput, { target: { value: "chat bubbles" } });
 
   const options = searchOptions();
-  const experimentsIndex = options.findIndex((option) =>
-    /Experiments.*Section/u.test(option.textContent ?? ""),
+  const chatBubblesIndex = options.findIndex((option) =>
+    /Chat bubbles.*Section/u.test(option.textContent ?? ""),
   );
-  assert.ok(experimentsIndex >= 0, "Experiments anchor appears in search results");
-  for (let step = 0; step < experimentsIndex; step += 1) {
+  assert.ok(chatBubblesIndex >= 0, "Chat bubbles anchor appears in search results");
+  assert.equal(
+    options.some((option) => /Experiments/u.test(option.textContent ?? "")),
+    false,
+    "Experiments label no longer appears in search results",
+  );
+  for (let step = 0; step < chatBubblesIndex; step += 1) {
     fireEvent.keyDown(searchInput, { key: "ArrowDown" });
   }
-  assert.equal(options[experimentsIndex]?.getAttribute("aria-selected"), "true");
+  assert.equal(options[chatBubblesIndex]?.getAttribute("aria-selected"), "true");
 
   fireEvent.keyDown(searchInput, { key: "Enter" });
 
   await waitFor(() => {
-    assert.equal(router.state.location.search.section, "experiments");
+    assert.equal(router.state.location.search.section, "chatBubbles");
   });
   assert.equal(typeof router.state.location.state.aidenSettingsAnchor, "number");
   assert.equal(history.length, initialHistoryLength);
+});
+
+test("navigating to legacy ?section=experiments deep link resolves to chatBubbles under Preferences", async () => {
+  const { router } = await mountSettingsSidebar("experiments" as SettingsSection);
+  assert.equal(router.state.location.search.section, "chatBubbles");
+  assert.equal(
+    screen.getByRole("button", { name: "Preferences" }).getAttribute("aria-current"),
+    "page",
+  );
 });
 
 test("searching 'open links' surfaces Links under Preferences and Enter opens it with replace navigation", async () => {

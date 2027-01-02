@@ -1605,6 +1605,165 @@ function settingsDescriptionLength(file, text) {
   return hits;
 }
 
+// settings-search-coverage — docs/settings-design-system.md: every visible Settings
+// Field, FieldSet, and SettingsDisclosure title should be discoverable from sidebar
+// search and Command Palette via SETTINGS_DESTINATIONS or SETTINGS_DESCRIPTIONS.
+const SETTINGS_DESTINATIONS_FILE = "renderer/shared/settings-destinations.ts";
+const SETTINGS_DESCRIPTIONS_FILE = "renderer/shared/settings-descriptions.ts";
+const SETTINGS_SEARCH_COMPONENTS = new Map([
+  ["Field", "label"],
+  ["FieldSet", "title"],
+  ["SettingsDisclosure", "title"],
+]);
+const SETTINGS_SEARCH_STOPWORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "before",
+  "by",
+  "can",
+  "choose",
+  "each",
+  "for",
+  "from",
+  "how",
+  "if",
+  "in",
+  "into",
+  "is",
+  "it",
+  "its",
+  "let",
+  "may",
+  "my",
+  "no",
+  "not",
+  "of",
+  "on",
+  "only",
+  "or",
+  "per",
+  "set",
+  "should",
+  "show",
+  "that",
+  "the",
+  "this",
+  "to",
+  "use",
+  "what",
+  "when",
+  "where",
+  "while",
+  "with",
+  "you",
+  "your",
+]);
+const settingsCatalogCorpusCache = new WeakMap();
+
+function normalizeSettingsSearchText(text) {
+  return text.toLowerCase().replace(/[\u2018\u2019]/gu, "'");
+}
+
+function extractStaticJsxLabel(initializer) {
+  if (!initializer) return null;
+  if (ts.isStringLiteral(initializer)) return initializer.text;
+  if (!ts.isJsxExpression(initializer) || !initializer.expression) return null;
+  const staticString = extractStaticStringExpression(initializer.expression);
+  if (staticString !== null) return staticString;
+  const expr = initializer.expression;
+  if (ts.isJsxElement(expr) || ts.isJsxFragment(expr)) {
+    const parts = [];
+    walk(expr, (child) => {
+      if (ts.isJsxText(child)) {
+        const trimmed = child.text.replace(/\s+/gu, " ").trim();
+        if (trimmed) parts.push(trimmed);
+      }
+    });
+    if (parts.length > 0) return parts.join(" ");
+  }
+  return null;
+}
+
+function extractSettingsCatalogCorpus(filesByPath) {
+  if (!filesByPath) return null;
+  if (settingsCatalogCorpusCache.has(filesByPath)) {
+    return settingsCatalogCorpusCache.get(filesByPath);
+  }
+  const destText = filesByPath.get(SETTINGS_DESTINATIONS_FILE);
+  const descText = filesByPath.get(SETTINGS_DESCRIPTIONS_FILE);
+  if (destText === undefined && descText === undefined) {
+    settingsCatalogCorpusCache.set(filesByPath, null);
+    return null;
+  }
+  const parts = [];
+  for (const [catalogPath, catalogText] of [
+    [SETTINGS_DESTINATIONS_FILE, destText],
+    [SETTINGS_DESCRIPTIONS_FILE, descText],
+  ]) {
+    if (!catalogText) continue;
+    const sf = parse(catalogPath, catalogText);
+    walk(sf, (node) => {
+      if (
+        (ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node) ||
+          ts.isTemplateHead(node) ||
+          ts.isTemplateMiddle(node) ||
+          ts.isTemplateTail(node)) &&
+        !isModuleSpecifier(node)
+      ) {
+        parts.push(node.text);
+      }
+    });
+  }
+  const corpus = normalizeSettingsSearchText(parts.join(" "));
+  settingsCatalogCorpusCache.set(filesByPath, corpus);
+  return corpus;
+}
+
+function settingsSearchTokens(label) {
+  return normalizeSettingsSearchText(label)
+    .split(/[^a-z0-9'+]+/u)
+    .filter((token) => token.length >= 2 && !SETTINGS_SEARCH_STOPWORDS.has(token));
+}
+
+function settingsSearchCoverage(file, text, filesByPath) {
+  if (!SETTINGS_COMPONENT_FILE.test(file) || isTest(file)) return [];
+  const corpus = extractSettingsCatalogCorpus(filesByPath);
+  if (corpus === null) return [];
+  if (!/(?:Field|FieldSet|SettingsDisclosure)\b/u.test(text)) return [];
+  const sourceFile = parse(file, text);
+  const hits = [];
+  walk(sourceFile, (node) => {
+    if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
+    const tag = node.tagName.getText(sourceFile);
+    const prop = SETTINGS_SEARCH_COMPONENTS.get(tag);
+    if (!prop) return;
+    for (const attr of node.attributes.properties) {
+      if (!ts.isJsxAttribute(attr) || !attr.initializer) continue;
+      if (attr.name.getText(sourceFile) !== prop) continue;
+      const rawLabel = extractStaticJsxLabel(attr.initializer);
+      if (!rawLabel) continue;
+      const normalized = rawLabel.replace(/\s+/gu, " ").trim();
+      const tokens = settingsSearchTokens(normalized);
+      if (tokens.length === 0) continue;
+      const missing = tokens.filter((token) => !corpus.includes(token));
+      if (missing.length > 0) {
+        hits.push({
+          line: lineOf(sourceFile, attr),
+          allowLines: [lineOf(sourceFile, node)],
+          message: `<${tag} ${prop}="${normalized}"> is not indexed in SETTINGS_DESTINATIONS or SETTINGS_DESCRIPTIONS (missing: ${missing.join(", ")}); add keywords to ${SETTINGS_DESTINATIONS_FILE} or an allowlist entry`,
+        });
+      }
+    }
+  });
+  return hits;
+}
+
 export const RULES = {
   "no-brain-icon": noBrainIcon,
   "text-input-focus-ring": textInputFocusRing,
@@ -1626,6 +1785,7 @@ export const RULES = {
   "no-unreasoned-state-sync": noUnreasonedStateSync,
   "no-hookless-use-function": noHooklessUseFunction,
   "settings-description-length": settingsDescriptionLength,
+  "settings-search-coverage": settingsSearchCoverage,
 };
 
 // Ends as a line comment, a CSS comment, or a JSX `{/* ... */}` comment.
@@ -1961,7 +2121,11 @@ export function checkStagedAidenRules(root, { env = process.env } = {}) {
     present.has(ALLOWLIST_PATH) ||
     deleted.has(ALLOWLIST_PATH) ||
     present.has("scripts/check-aiden-rules.mjs") ||
-    deleted.has("scripts/check-aiden-rules.mjs");
+    deleted.has("scripts/check-aiden-rules.mjs") ||
+    present.has(SETTINGS_DESTINATIONS_FILE) ||
+    deleted.has(SETTINGS_DESTINATIONS_FILE) ||
+    present.has(SETTINGS_DESCRIPTIONS_FILE) ||
+    deleted.has(SETTINGS_DESCRIPTIONS_FILE);
 
   const files = [];
   if (fullIndexScan) {
@@ -2009,6 +2173,23 @@ export function checkStagedAidenRules(root, { env = process.env } = {}) {
       });
       touchedPaths.add("renderer/lib/types.ts");
       contextFiles = ipcGraph.contextFiles;
+    }
+  }
+
+  if (files.some((entry) => SETTINGS_COMPONENT_FILE.test(entry.path) && !isTest(entry.path))) {
+    const contextPaths = new Set([
+      ...files.map((entry) => entry.path),
+      ...contextFiles.map((entry) => entry.path),
+    ]);
+    for (const catalogFile of [SETTINGS_DESTINATIONS_FILE, SETTINGS_DESCRIPTIONS_FILE]) {
+      if (
+        !contextPaths.has(catalogFile) &&
+        !deleted.has(catalogFile) &&
+        indexHasRegularFile(root, catalogFile, env)
+      ) {
+        contextFiles.push({ path: catalogFile, text: readIndexBlob(root, catalogFile, env) });
+        contextPaths.add(catalogFile);
+      }
     }
   }
 

@@ -30,7 +30,7 @@ export const SETTINGS_SECTIONS = [
   "appearance",
   "notifications",
   "storage",
-  "experiments",
+  "chatBubbles",
   "about",
 ] as const;
 
@@ -129,7 +129,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     title: "Preferences",
     group: "App",
     tabs: ["appearance", "shortcut"],
-    anchors: ["links", "experiments"],
+    anchors: ["links", "chatBubbles"],
   },
   {
     id: "notifications",
@@ -214,9 +214,15 @@ export function resolveSettingsSection(
   );
 }
 
+const SETTINGS_SECTION_ALIASES: Readonly<Record<string, SettingsSection>> = {
+  experiments: "chatBubbles",
+};
+
 export function parseSettingsSection(value: unknown): SettingsSection | undefined {
-  return typeof value === "string" && SETTINGS_SECTIONS.some((section) => section === value)
-    ? (value as SettingsSection)
+  if (typeof value !== "string") return undefined;
+  const canonical = SETTINGS_SECTION_ALIASES[value] ?? value;
+  return SETTINGS_SECTIONS.some((section) => section === canonical)
+    ? (canonical as SettingsSection)
     : undefined;
 }
 
