@@ -16,6 +16,8 @@ struct AidenChronologicalTranscript: View {
     var imageContent: (([AidenMessageAttachment]) -> AnyView)? = nil
     /// Draws a live `generate_image` placeholder beneath its step.
     var imageSlotContent: ((String) -> AnyView)? = nil
+    /// Optional explicit workspace file opener; falls back to `openURL` when nil.
+    var onOpenFile: ((URL) -> Void)? = nil
 
     /// Tells one run's groups from another's in the expansion state: the run's
     /// generation ID, which is the same for the live reply and the settled one.
@@ -50,7 +52,12 @@ struct AidenChronologicalTranscript: View {
             case .row(let row):
                 rowView(row)
             case .toolGroup(let group):
-                AidenToolStepGroupView(group: group, active: active, stoppedStepIDs: stoppedStepIDs)
+                AidenToolStepGroupView(
+                    group: group,
+                    active: active,
+                    stoppedStepIDs: stoppedStepIDs,
+                    onOpenFile: onOpenFile
+                )
                     .equatable()
             }
         }
@@ -72,7 +79,7 @@ struct AidenChronologicalTranscript: View {
                 }
             }
         case .tool:
-            AidenToolStepBox(steps: row.steps, active: active, stoppedStepIDs: stoppedStepIDs)
+            AidenToolStepBox(steps: row.steps, active: active, stoppedStepIDs: stoppedStepIDs, onOpenFile: onOpenFile)
         case .questionnaire:
             if let recap = row.steps.first?.questionnaire {
                 AidenQuestionnaireRecapView(recap: recap)
@@ -165,15 +172,22 @@ private struct AidenToolStepBox: View {
     let steps: [AidenAgentStep]
     let active: Bool
     var stoppedStepIDs: Set<String> = []
+    var onOpenFile: ((URL) -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ForEach(steps) { step in
-                AidenActivityStepLine(
-                    step: step,
-                    stoppedByUser: stoppedStepIDs.contains(step.id),
-                    shimmer: active && step.isActive
-                )
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(AidenToolStepDisplayRow.project(steps)) { row in
+                switch row.kind {
+                case .step(let step):
+                    AidenActivityStepLine(
+                        step: step,
+                        stoppedByUser: stoppedStepIDs.contains(step.id),
+                        shimmer: active && step.isActive,
+                        onOpenFile: onOpenFile
+                    )
+                case .mergedReads(let reads):
+                    AidenActivityMergedReadsLine(steps: reads, onOpenFile: onOpenFile)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -181,7 +195,8 @@ private struct AidenToolStepBox: View {
 }
 
 /// A run of tool steps as one quiet line: what it did, a chevron right after
-/// the text, and the latest step while it runs. Open, it lists plain step lines.
+/// the text, and the latest step while it runs. Open, it lists plain step lines
+/// on a subtle tonal band.
 struct AidenToolStepGroupView: View, Equatable {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -193,6 +208,7 @@ struct AidenToolStepGroupView: View, Equatable {
     let group: AidenToolStepGroup
     let active: Bool
     var stoppedStepIDs: Set<String> = []
+    var onOpenFile: ((URL) -> Void)? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.group == rhs.group && lhs.active == rhs.active && lhs.stoppedStepIDs == rhs.stoppedStepIDs
@@ -206,8 +222,16 @@ struct AidenToolStepGroupView: View, Equatable {
         VStack(alignment: .leading, spacing: AidenSpacing.s) {
             header(isExpanded: isExpanded)
             if isExpanded {
-                AidenToolStepBox(steps: group.steps.flatMap(\.steps), active: active, stoppedStepIDs: stoppedStepIDs)
-                    .transition(.opacity)
+                AidenToolStepBox(
+                    steps: group.steps.flatMap(\.steps),
+                    active: active,
+                    stoppedStepIDs: stoppedStepIDs,
+                    onOpenFile: onOpenFile
+                )
+                .padding(.horizontal, AidenSpacing.m)
+                .padding(.vertical, AidenSpacing.s)
+                .background(palette.softFill, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

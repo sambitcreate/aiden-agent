@@ -48,6 +48,18 @@ enum AidenBackgroundJobCopy {
     static func chipAccessibilityLabel(running: Int) -> String {
         running == 1 ? "1 background job running" : "\(running) background jobs running"
     }
+
+    /// The 1 Hz elapsed timer ticks only while a job is running in a visible,
+    /// foregrounded view; hidden tabs, background scenes, and offscreen rows
+    /// freeze calmly on static text.
+    static func shouldTickTimer(
+        state: AidenBackgroundJob.State,
+        tabIsShowing: Bool,
+        scenePhase: ScenePhase,
+        isOnScreen: Bool
+    ) -> Bool {
+        state == .running && tabIsShowing && scenePhase == .active && isOnScreen
+    }
 }
 
 /// The job routes, so the model can be driven without a Mac.
@@ -323,19 +335,39 @@ struct AidenBackgroundJobsSheet: View {
     }
 }
 
-/// Leaf view so only actively running jobs tick a 1 Hz elapsed timer.
+/// Leaf view so only actively running, visible jobs tick a 1 Hz elapsed timer.
 private struct AidenBackgroundJobStatusText: View {
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isOnScreen = true
+
     let job: AidenBackgroundJob
     let color: Color
 
+    private var shouldTick: Bool {
+        AidenBackgroundJobCopy.shouldTickTimer(
+            state: job.state,
+            tabIsShowing: tabPresence.isShowing,
+            scenePhase: scenePhase,
+            isOnScreen: isOnScreen
+        )
+    }
+
     var body: some View {
-        if job.state == .running {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                statusText(now: context.date)
+        Group {
+            if shouldTick {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    statusText(now: context.date)
+                }
+            } else {
+                statusText(now: Date())
             }
-        } else {
-            statusText(now: Date())
         }
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if isOnScreen != visible { isOnScreen = visible }
+        }
+        .onAppear { isOnScreen = true }
+        .onDisappear { isOnScreen = false }
     }
 
     private func statusText(now: Date) -> some View {

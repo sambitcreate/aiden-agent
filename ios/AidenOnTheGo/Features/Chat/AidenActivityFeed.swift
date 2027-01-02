@@ -1,5 +1,112 @@
 import SwiftUI
 
+/// Resolves safe workspace-relative links for activity steps (written/edited
+/// `producedFile` or workspace-relative `read_file` targets).
+enum AidenActivityStepFileLink {
+    private static let linkPathCharacters = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/"
+    )
+
+    static func workspaceURL(for rawPath: String) -> URL? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("/"),
+              !trimmed.hasPrefix("~") else { return nil }
+        let relative = trimmed.hasPrefix("./") ? String(trimmed.dropFirst(2)) : trimmed
+        guard !relative.isEmpty,
+              let encoded = relative.addingPercentEncoding(withAllowedCharacters: Self.linkPathCharacters) else {
+            return nil
+        }
+        let raw = "./" + encoded
+        guard AidenWorkspaceFileLink.path(raw) == relative else { return nil }
+        return URL(string: raw)
+    }
+
+    static func url(for step: AidenAgentStep) -> URL? {
+        if let produced = step.producedFile?.workspaceLink {
+            return produced
+        }
+        guard step.toolName == "read_file", let target = step.target else { return nil }
+        return workspaceURL(for: target)
+    }
+
+    static func displayName(for step: AidenAgentStep) -> String? {
+        guard let raw = (step.detail ?? step.target)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let component = raw.split(separator: "/").last.map(String.init) ?? raw
+        return component.isEmpty ? raw : component
+    }
+}
+
+/// Pure display projector for expanded tool steps: folds consecutive settled
+/// `read_file` steps into one calm compact line (`Read A.swift, B.swift, …`)
+/// while keeping running, failed, blocked, cancelled, or non-read steps separate.
+struct AidenToolStepDisplayRow: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case step(AidenAgentStep)
+        case mergedReads([AidenAgentStep])
+    }
+
+    let id: String
+    let kind: Kind
+
+    static func project(_ steps: [AidenAgentStep]) -> [Self] {
+        var rows: [Self] = []
+        rows.reserveCapacity(steps.count)
+        for step in steps {
+            if isMergeableRead(step), let last = rows.last {
+                switch last.kind {
+                case .mergedReads(let reads):
+                    rows[rows.count - 1] = Self(id: last.id, kind: .mergedReads(reads + [step]))
+                    continue
+                case .step(let previous) where isMergeableRead(previous):
+                    rows[rows.count - 1] = Self(id: last.id, kind: .mergedReads([previous, step]))
+                    continue
+                default:
+                    break
+                }
+            }
+            rows.append(Self(id: step.id, kind: .step(step)))
+        }
+        return rows
+    }
+
+    static func isMergeableRead(_ step: AidenAgentStep) -> Bool {
+        step.kind == .tool
+            && step.toolName == "read_file"
+            && step.status == .completed
+            && step.producedFile == nil
+    }
+
+    static func isShellCommand(_ step: AidenAgentStep) -> Bool {
+        switch step.toolName {
+        case "run_command", "bash", "shell": true
+        default: false
+        }
+    }
+
+    static func mergedReadsSummary(for steps: [AidenAgentStep], visibleLimit: Int = 2) -> (display: String, accessibility: String) {
+        var names: [String] = []
+        var seen = Set<String>()
+        for step in steps {
+            guard let name = AidenActivityStepFileLink.displayName(for: step) else { continue }
+            if seen.insert(name).inserted {
+                names.append(name)
+            }
+        }
+        guard !names.isEmpty else {
+            let fallback = steps.count == 1 ? "Read 1 file" : "Read \(steps.count) files"
+            return (fallback, fallback)
+        }
+        let full = "Read \(names.joined(separator: ", "))"
+        if names.count <= visibleLimit {
+            return (full, full)
+        }
+        let truncated = "Read \(names.prefix(visibleLimit).joined(separator: ", ")), …"
+        return (truncated, full)
+    }
+}
+
 struct AidenActivityFeed: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -8,6 +115,7 @@ struct AidenActivityFeed: View {
     let progressText: String?
     let showsRunningRowsWhenCollapsed: Bool
     var steps: [AidenAgentStep]? = nil
+    var onOpenFile: ((URL) -> Void)? = nil
     @State private var isExpanded = false
 
     private var visibleSteps: [AidenAgentStep] { steps ?? timeline.steps }
@@ -34,17 +142,23 @@ struct AidenActivityFeed: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: isExpanded && allowsDisclosure ? 4 : 0) {
+        VStack(alignment: .leading, spacing: isExpanded && allowsDisclosure ? AidenSpacing.s : 0) {
             header
             if allowsDisclosure, isExpanded {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     if !stepInHeader {
-                        ForEach(visibleSteps) { step in
-                            AidenActivityStepLine(
-                                step: step,
-                                stoppedByUser: timeline.isStoppedByUser(step),
-                                shimmer: isRunning && step.isActive
-                            )
+                        ForEach(AidenToolStepDisplayRow.project(visibleSteps)) { row in
+                            switch row.kind {
+                            case .step(let step):
+                                AidenActivityStepLine(
+                                    step: step,
+                                    stoppedByUser: timeline.isStoppedByUser(step),
+                                    shimmer: isRunning && step.isActive,
+                                    onOpenFile: onOpenFile
+                                )
+                            case .mergedReads(let reads):
+                                AidenActivityMergedReadsLine(steps: reads, onOpenFile: onOpenFile)
+                            }
                         }
                     }
                     if let progressText, !progressText.isEmpty {
@@ -61,7 +175,10 @@ struct AidenActivityFeed: View {
                             .padding(.top, 1)
                     }
                 }
-                .padding(.top, 2)
+                .padding(.horizontal, AidenSpacing.m)
+                .padding(.vertical, AidenSpacing.s)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.softFill, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
                 .transition(.opacity)
             }
         }
@@ -139,7 +256,7 @@ struct AidenActivityFeed: View {
 
 extension EnvironmentValues {
     /// True where a `./relative` link opens the chat's workspace file (a
-    /// workspace chat with a folder), so "File written" lines can open it.
+    /// workspace chat with a folder), so "File written" and `read_file` lines can open it.
     @Entry var aidenOpensWorkspaceFileLinks = false
 }
 
@@ -150,26 +267,148 @@ struct AidenActivityStepLine: View {
     /// The person ended this call with Stop: it reads "stopped" in the neutral tone.
     var stoppedByUser = false
     let shimmer: Bool
+    var onOpenFile: ((URL) -> Void)? = nil
 
     private var fileLink: URL? {
-        opensWorkspaceFileLinks ? step.producedFile?.workspaceLink : nil
+        guard onOpenFile != nil || opensWorkspaceFileLinks else { return nil }
+        return AidenActivityStepFileLink.url(for: step)
+    }
+
+    private func open(_ url: URL) {
+        if let onOpenFile {
+            onOpenFile(url)
+        } else {
+            openURL(url)
+        }
     }
 
     var body: some View {
         if let fileLink {
             Button {
-                openURL(fileLink)
+                open(fileLink)
             } label: {
-                AidenActivityStepLineContent(step: step, stoppedByUser: stoppedByUser, shimmer: shimmer)
+                AidenActivityStepLineContent(
+                    step: step,
+                    stoppedByUser: stoppedByUser,
+                    shimmer: shimmer,
+                    isReadFileLink: step.producedFile == nil && step.toolName == "read_file"
+                )
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(AidenActivityFileLinkButtonStyle())
             .accessibilityHint("Opens the file")
-            .accessibilityAction(named: "Open file") { openURL(fileLink) }
+            .accessibilityAction(named: "Open file") { open(fileLink) }
         } else {
             AidenActivityStepLineContent(step: step, stoppedByUser: stoppedByUser, shimmer: shimmer)
         }
+    }
+}
+
+/// Compact folded row for consecutive settled `read_file` steps. VoiceOver
+/// speaks the full file list while the visual line stays calm and single-line.
+struct AidenActivityMergedReadsLine: View {
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenOpensWorkspaceFileLinks) private var opensWorkspaceFileLinks
+    @Environment(\.openURL) private var openURL
+
+    let steps: [AidenAgentStep]
+    var onOpenFile: ((URL) -> Void)? = nil
+
+    private var summary: (display: String, accessibility: String) {
+        AidenToolStepDisplayRow.mergedReadsSummary(for: steps)
+    }
+
+    private var linkedFiles: [(name: String, url: URL)] {
+        guard onOpenFile != nil || opensWorkspaceFileLinks else { return [] }
+        var result: [(name: String, url: URL)] = []
+        var seen = Set<URL>()
+        for step in steps {
+            guard let url = AidenActivityStepFileLink.url(for: step),
+                  seen.insert(url).inserted else { continue }
+            let name = AidenActivityStepFileLink.displayName(for: step) ?? url.lastPathComponent
+            result.append((name, url))
+        }
+        return result
+    }
+
+    private var totalDurationText: String? {
+        let total = steps.compactMap(\.durationMs).reduce(0, +)
+        guard total >= 100 else { return nil }
+        if total < 1_000 {
+            return String(format: "%.1fs", total / 1_000)
+        }
+        return AidenTurnElapsed.format(total / 1_000)
+    }
+
+    private func open(_ url: URL) {
+        if let onOpenFile {
+            onOpenFile(url)
+        } else {
+            openURL(url)
+        }
+    }
+
+    var body: some View {
+        let links = linkedFiles
+        if links.count == 1, let only = links.first {
+            Button {
+                open(only.url)
+            } label: {
+                rowContent
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(AidenActivityFileLinkButtonStyle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(summary.accessibility)
+            .accessibilityHint("Opens \(only.name)")
+            .accessibilityAction(named: "Open \(only.name)") { open(only.url) }
+        } else if links.count > 1 {
+            Menu {
+                ForEach(links, id: \.url) { item in
+                    Button(item.name) { open(item.url) }
+                }
+            } label: {
+                rowContent
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(summary.accessibility)
+            .accessibilityHint("Choose a file to open")
+        } else {
+            rowContent
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(summary.accessibility)
+        }
+    }
+
+    private var rowContent: some View {
+        HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
+            Image(systemName: "doc.text")
+                .aidenType(.footnote)
+                .imageScale(.small)
+                .frame(width: 16, alignment: .center)
+                .accessibilityHidden(true)
+
+            Text(verbatim: summary.display)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: AidenSpacing.xs)
+
+            if let totalDurationText {
+                Text(verbatim: totalDurationText)
+                    .aidenType(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize()
+            }
+        }
+        .aidenType(.control)
+        .foregroundStyle(palette.secondary)
     }
 }
 
@@ -190,6 +429,7 @@ private struct AidenActivityStepLineContent: View {
     let step: AidenAgentStep
     var stoppedByUser = false
     let shimmer: Bool
+    var isReadFileLink = false
 
     private var tone: Color {
         switch AidenAgentActivityPresentation.tone(for: step, stoppedByUser: stoppedByUser) {
@@ -223,6 +463,22 @@ private struct AidenActivityStepLineContent: View {
         return AidenTurnElapsed.format(ms / 1_000)
     }
 
+    private var lineText: Text {
+        let full = AidenAgentActivityPresentation.line(for: step, stoppedByUser: stoppedByUser)
+        if AidenToolStepDisplayRow.isShellCommand(step),
+           step.status != .pending,
+           let command = step.detail ?? step.target,
+           !command.isEmpty,
+           full.hasSuffix(" " + command) {
+            let prefix = String(full.dropLast(command.count))
+            return Text("\(Text(verbatim: prefix))\(Text(verbatim: command).fontDesign(.monospaced))")
+        }
+        if isReadFileLink {
+            return Text(verbatim: full).underline(pressed)
+        }
+        return Text(verbatim: full)
+    }
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
             Image(systemName: symbol)
@@ -231,7 +487,7 @@ private struct AidenActivityStepLineContent: View {
                 .frame(width: 16, alignment: .center)
                 .accessibilityHidden(true)
 
-            Text(AidenAgentActivityPresentation.line(for: step, stoppedByUser: stoppedByUser))
+            lineText
                 .lineLimit(1)
                 .truncationMode(.tail)
 
@@ -268,12 +524,18 @@ private struct AidenActivityShimmerModifier: ViewModifier {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
     @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isOnScreen = true
     let active: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        let shouldAnimate = active && !reduceMotion && !lowPowerMode && tabPresence.isShowing && isOnScreen
+        let shouldAnimate = active
+            && !reduceMotion
+            && !lowPowerMode
+            && tabPresence.isShowing
+            && scenePhase == .active
+            && isOnScreen
         Group {
             if shouldAnimate {
                 content.overlay {
