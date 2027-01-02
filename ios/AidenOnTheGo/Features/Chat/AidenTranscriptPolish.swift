@@ -62,6 +62,7 @@ enum AidenTurnElapsed {
 /// month/day (and year when it differs) plus time.
 enum AidenMessageTimestamp {
     private static let formatterCache = OSAllocatedUnfairLock<[String: DateFormatter]>(initialState: [:])
+    private static let relativeDayWordCache = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     static func label(
         for date: Date,
@@ -454,6 +455,20 @@ enum AidenUserBubbleFold {
     struct Metrics: Equatable, Sendable {
         let lineHeight: CGFloat
 
+        private static let cachedBySize: [DynamicTypeSize: Metrics] = Dictionary(
+            uniqueKeysWithValues: DynamicTypeSize.allCases.map { size in
+                let traits = UITraitCollection(
+                    preferredContentSizeCategory: UIContentSizeCategory(size)
+                )
+                let height = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).lineHeight
+                return (size, Metrics(lineHeight: height))
+            }
+        )
+
+        static func cached(for dynamicTypeSize: DynamicTypeSize) -> Metrics {
+            cachedBySize[dynamicTypeSize] ?? Metrics(dynamicTypeSize: dynamicTypeSize)
+        }
+
         init(dynamicTypeSize: DynamicTypeSize) {
             let traits = UITraitCollection(
                 preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize)
@@ -523,7 +538,7 @@ struct AidenUserBubbleFoldView<Content: View>: View {
     }
 
     var body: some View {
-        let metrics = AidenUserBubbleFold.Metrics(dynamicTypeSize: dynamicTypeSize)
+        let metrics = AidenUserBubbleFold.Metrics.cached(for: dynamicTypeSize)
         AidenFoldProposalLayout(height: metrics.limit) {
             ViewThatFits(in: .vertical) {
                 content()
@@ -545,7 +560,7 @@ struct AidenUserBubbleFoldView<Content: View>: View {
                     clippedContent(metrics: metrics)
                 }
             }
-            .modifier(AidenFullTextVoiceOverModifier(fullText: accessibilityText))
+            .modifier(AidenFullTextVoiceOverModifier(fullText: accessibilityText, isFolded: !isExpanded))
 
             Button(action: toggle) {
                 HStack(spacing: AidenSpacing.xs) {
@@ -599,10 +614,11 @@ struct AidenUserBubbleFoldView<Content: View>: View {
 
 private struct AidenFullTextVoiceOverModifier: ViewModifier {
     let fullText: String?
+    let isFolded: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let fullText, !fullText.isEmpty {
+        if isFolded, let fullText, !fullText.isEmpty {
             content.accessibilityRepresentation {
                 Text(verbatim: fullText)
             }
@@ -647,6 +663,7 @@ enum AidenTranscriptDayDividerPolicy {
     }
 
     private static let formatterCache = OSAllocatedUnfairLock<[String: DateFormatter]>(initialState: [:])
+    private static let relativeDayWordCache = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     static func divider(
         for date: Date,
@@ -691,7 +708,8 @@ enum AidenTranscriptDayDividerPolicy {
 
     private static func relativeDay(daysAgo: Int, calendar: Calendar, locale: Locale) -> String {
         let key = "rel|\(daysAgo)|\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)"
-        return formatterCache.withLock { cache in
+        if let cached = relativeDayWordCache.withLock({ $0[key] }) { return cached }
+        let word = formatterCache.withLock { cache -> String in
             let formatter = cache[key] ?? {
                 let created = DateFormatter()
                 created.calendar = calendar
@@ -709,6 +727,11 @@ enum AidenTranscriptDayDividerPolicy {
             let synthetic = calendar.date(byAdding: .day, value: -daysAgo, to: anchor) ?? anchor
             return formatter.string(from: synthetic)
         }
+        relativeDayWordCache.withLock { cache in
+            if cache.count >= 64 { cache.removeAll() }
+            cache[key] = word
+        }
+        return word
     }
 
     private static func formatted(
@@ -781,18 +804,26 @@ struct AidenReplyCopyGlyph: View {
     }
 
     var body: some View {
-        if let onTap {
-            Button {
-                haptics?.play(.selection)
-                onTap()
-            } label: {
+        Group {
+            if let onTap {
+                Button {
+                    haptics?.play(.selection)
+                    onTap()
+                } label: {
+                    glyph
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? "Copied" : "Copy response")
+                .accessibilityIdentifier("aiden.reply.copy")
+            } else {
                 glyph
+                    .accessibilityLabel(copied ? "Copied" : "Copy response")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(copied ? "Copied" : "Copy response")
-            .accessibilityIdentifier("aiden.reply.copy")
-        } else {
-            glyph
+        }
+        .onChange(of: copied) { _, isCopied in
+            if isCopied {
+                AccessibilityNotification.Announcement("Copied").post()
+            }
         }
     }
 

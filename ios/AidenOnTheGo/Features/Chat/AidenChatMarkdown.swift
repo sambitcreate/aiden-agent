@@ -83,6 +83,8 @@ enum AidenMarkdownDocument {
 /// cached parse and skip re-rendering (`.equatable()`), and only the open tail
 /// sees new text while a reply streams. Settled messages use the same layout,
 /// so a finished reply keeps its exact position when it settles.
+/// Callers streaming across distinct messages should key `AidenMarkdownView`
+/// by message identity (`.id(message.id)`).
 struct AidenMarkdownView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.aidenPalette) private var palette
@@ -185,6 +187,7 @@ private struct AidenMarkdownChunkView: View, Equatable {
     let isTail: Bool
     let deltaTracker: AidenStreamingDeltaTracker
     @State private var isRevealed: Bool
+    @State private var proseCache = AidenStreamingProseCache()
 
     init(
         chunk: AidenMarkdownChunk,
@@ -218,8 +221,8 @@ private struct AidenMarkdownChunkView: View, Equatable {
                     isOpen: true
                 )
             } else if isStreaming, isTail, AidenStreamingInlineProse.isPlainParagraph(chunk.text) {
-                let attributed = AidenStreamingInlineProse.attributedString(
-                    from: chunk.text,
+                let attributed = proseCache.attributedString(
+                    for: chunk.text,
                     palette: palette,
                     colorScheme: colorScheme,
                     dynamicTypeSize: dynamicTypeSize
@@ -258,6 +261,44 @@ private struct AidenMarkdownChunkView: View, Equatable {
                     isRevealed = true
                 }
             }
+    }
+}
+
+/// Non-observable cache for the streaming tail's parsed inline `AttributedString`
+/// so body re-evaluations without new text skip Markdown re-parsing.
+private final class AidenStreamingProseCache {
+    private var lastText: String?
+    private var lastAccentHex: String?
+    private var lastIsDark: Bool?
+    private var lastDynamicTypeSize: DynamicTypeSize?
+    private var lastAttributed: AttributedString?
+
+    func attributedString(
+        for text: String,
+        palette: AidenPalette,
+        colorScheme: ColorScheme,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> AttributedString {
+        let isDark = colorScheme == .dark
+        if lastText == text,
+           lastAccentHex == palette.accentHex,
+           lastIsDark == isDark,
+           lastDynamicTypeSize == dynamicTypeSize,
+           let lastAttributed {
+            return lastAttributed
+        }
+        let parsed = AidenStreamingInlineProse.attributedString(
+            from: text,
+            palette: palette,
+            colorScheme: colorScheme,
+            dynamicTypeSize: dynamicTypeSize
+        )
+        lastText = text
+        lastAccentHex = palette.accentHex
+        lastIsDark = isDark
+        lastDynamicTypeSize = dynamicTypeSize
+        lastAttributed = parsed
+        return parsed
     }
 }
 
@@ -403,6 +444,14 @@ private struct AidenArrivalFade<Content: View>: View, Equatable {
     }
 }
 
+private enum AidenArrivingTextStorage {
+    static let lineHold: AttributedString = {
+        var hold = AttributedString(String(repeating: "\u{200B}\u{2060}", count: 6))
+        hold.foregroundColor = .clear
+        return hold
+    }()
+}
+
 /// Active streaming prose text that holds its trailing line against widow/orphan
 /// line-jumps (`lineHold`) and fades newly arrived deltas with opacity-only
 /// `AidenMotion.fade`. VoiceOver and selection see the real un-held text via
@@ -422,12 +471,8 @@ struct AidenArrivingText<Styled: View>: View {
 
     /// Clear run of zero-width spaces and word joiners appended while streaming
     /// so SwiftUI does not pull the previous line's last word onto a short last
-    /// line and jump it back on the next token.
-    static var lineHold: AttributedString {
-        var hold = AttributedString(String(repeating: "\u{200B}\u{2060}", count: 6))
-        hold.foregroundColor = .clear
-        return hold
-    }
+    /// line and jump it back on the next token. Allocated once in `AidenArrivingTextStorage`.
+    static var lineHold: AttributedString { AidenArrivingTextStorage.lineHold }
 
     var body: some View {
         let _ = settledGeneration
@@ -496,8 +541,8 @@ struct AidenArrivingText<Styled: View>: View {
         return clear
     }
 
-    /// Clears ink and inline backgrounds across `lower..<upper` without changing
-    /// glyph metrics or line breaking.
+    /// Clears ink, underlines, and inline backgrounds across `lower..<upper`
+    /// without changing glyph metrics or line breaking.
     static func hide(
         _ text: inout AttributedString,
         from lower: AttributedString.Index,
@@ -506,6 +551,7 @@ struct AidenArrivingText<Styled: View>: View {
         guard lower < upper else { return }
         let range = lower..<upper
         text[range].foregroundColor = .clear
+        text[range].underlineStyle = nil
         text[range][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = nil
         text[range][AttributeScopes.UIKitAttributes.BackgroundColorAttribute.self] = nil
     }
@@ -532,13 +578,19 @@ struct AidenArrivingText<Styled: View>: View {
         var characters = AttributedString()
 
         func heldText(holding: Bool) -> AttributedString {
-            let chars = source.characters
-            let start = startIndex ?? chars.startIndex
-            let end = endIndex ?? chars.endIndex
-            let layoutEnd = layoutEndIndex ?? end
-            var slice = AttributedString(source[chars.startIndex..<layoutEnd])
-            AidenArrivingText.hide(&slice, from: chars.startIndex, to: start)
-            AidenArrivingText.hide(&slice, from: end, to: layoutEnd)
+            let sourceChars = source.characters
+            let layoutEnd = layoutEndIndex ?? endIndex ?? sourceChars.endIndex
+            var slice = AttributedString(source[sourceChars.startIndex..<layoutEnd])
+            // Derive indices strictly from `slice`'s own character view (never
+            // reusing indices belonging to `source`).
+            let sliceChars = slice.characters
+            let sliceCount = sliceChars.count
+            let clampedStart = min(max(offset, 0), sliceCount)
+            let clampedEnd = min(max(endOffset, clampedStart), sliceCount)
+            let sliceStart = sliceChars.index(sliceChars.startIndex, offsetBy: clampedStart)
+            let sliceEnd = sliceChars.index(sliceChars.startIndex, offsetBy: clampedEnd)
+            AidenArrivingText.hide(&slice, from: sliceChars.startIndex, to: sliceStart)
+            AidenArrivingText.hide(&slice, from: sliceEnd, to: sliceChars.endIndex)
             return holding ? slice + AidenArrivingText.lineHold : slice
         }
 
@@ -691,7 +743,9 @@ enum AidenLinkOpener {
             await UIApplication.shared.open(url, options: options)
         }
     ) async -> AidenLinkOpenOutcome {
-        guard !AidenLinkPolicy.isInstallLink(url) else { return .blocked }
+        guard AidenLinkPolicy.isWebLink(url), !AidenLinkPolicy.isUnsafeScheme(url) else {
+            return .blocked
+        }
         if AidenLinkPolicy.allowsUniversalLinkProbe(url) {
             if await systemOpen(url, [.universalLinksOnly: true]) {
                 return .openedUniversalLink
@@ -706,12 +760,14 @@ enum AidenLinkOpener {
             await UIApplication.shared.open(url, options: options)
         }
     ) async -> AidenLinkOpenOutcome {
-        guard AidenLinkPolicy.isWebLink(url) else { return .blocked }
+        guard AidenLinkPolicy.isWebLink(url), !AidenLinkPolicy.isUnsafeScheme(url) else {
+            return .blocked
+        }
         return await systemOpen(url, [:]) ? .openedInSafari : .failed
     }
 
     static func handleOpenURL(_ url: URL) -> OpenURLAction.Result {
-        guard !AidenLinkPolicy.isInstallLink(url) else { return .discarded }
+        guard !AidenLinkPolicy.isUnsafeScheme(url) else { return .discarded }
         guard AidenLinkPolicy.isWebLink(url) else { return .systemAction }
         Task { @MainActor in
             _ = await open(url)

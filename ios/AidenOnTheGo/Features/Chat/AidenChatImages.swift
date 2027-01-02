@@ -86,6 +86,7 @@ struct AidenMessageImageAttachmentsView: View {
     @State private var loadedAspects: [String: CGFloat] = [:]
     @State private var loadedImages: [String: UIImage] = [:]
     @State private var darkInkIDs: Set<String> = []
+    @State private var layoutWidth: CGFloat = 360
     @State private var saver = AidenGallerySaver()
     @State private var showsPhotoSettingsRecovery = false
     @State private var hapticScope = UUID()
@@ -95,7 +96,7 @@ struct AidenMessageImageAttachmentsView: View {
         let overflowCount = AidenJustifiedImageRows.overflowCount(for: attachments.count)
         let visible = Array(attachments.prefix(visibleCount))
         let aspects = visible.map { loadedAspects[$0.id] ?? 1 }
-        let corners = AidenJustifiedImageRows.corners(aspects: aspects)
+        let corners = AidenJustifiedImageRows.corners(aspects: aspects, width: layoutWidth)
 
         AidenJustifiedImagesLayout(aspects: aspects, alignment: edge.alignment) {
             ForEach(Array(visible.enumerated()), id: \.element.id) { index, attachment in
@@ -111,6 +112,17 @@ struct AidenMessageImageAttachmentsView: View {
             }
         }
         .frame(maxWidth: 360, alignment: edge.alignment)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if width > 1, abs(width - layoutWidth) > 0.5 {
+                layoutWidth = width
+            }
+        }
+        .onChange(of: attachments.map(\.id)) { _, ids in
+            let valid = Set(ids)
+            loadedAspects = loadedAspects.filter { valid.contains($0.key) }
+            loadedImages = loadedImages.filter { valid.contains($0.key) }
+            darkInkIDs = darkInkIDs.intersection(valid)
+        }
         .onAppear { haptics.activate(scope: hapticScope) }
         .onDisappear { haptics.deactivate(scope: hapticScope) }
         .fullScreenCover(item: $gallerySelection) { selection in
@@ -198,6 +210,7 @@ struct AidenMessageImageAttachmentsView: View {
                 Button {
                     UIPasteboard.general.image = image
                     haptics.play(.selection, scope: hapticScope)
+                    AccessibilityNotification.Announcement("Copied Image").post()
                 } label: {
                     Label("Copy Image", systemImage: "doc.on.doc")
                 }
@@ -396,8 +409,9 @@ struct AidenAttachmentGalleryView: View {
     @State private var hapticScope = UUID()
     @State private var showsChrome = true
     @State private var isZoomed = false
-    @State private var dismissDragOffset: CGSize = .zero
-    @State private var isDraggingToDismiss = false
+    @GestureState private var activeDismissDrag: CGSize? = nil
+    @State private var snapBackDragOffset: CGSize = .zero
+    @State private var isDismissingWithFade = false
     @State private var copyToastMessage: String?
     @State private var copyToastTask: Task<Void, Never>?
     @State private var loadedImagesByID: [String: UIImage] = [:]
@@ -415,10 +429,12 @@ struct AidenAttachmentGalleryView: View {
     var body: some View {
         GeometryReader { proxy in
             let dragModel = AidenMediaDismissDrag(screenHeight: proxy.size.height)
-            let dragDistance = max(0, dismissDragOffset.height)
-            let backdropAlpha = isDraggingToDismiss ? dragModel.backdropAlpha(at: dragDistance) : 1
+            let rawOffset = isZoomed ? .zero : (activeDismissDrag ?? snapBackDragOffset)
+            let isDraggingToDismiss = !isZoomed && (activeDismissDrag != nil || snapBackDragOffset != .zero)
+            let dragDistance = max(0, rawOffset.height)
+            let backdropAlpha = isDismissingWithFade ? 0 : (isDraggingToDismiss ? dragModel.backdropAlpha(at: dragDistance) : 1)
             let contentScale = isDraggingToDismiss && !reduceMotion ? dragModel.scale(at: dragDistance) : 1
-            let contentOpacity = isDraggingToDismiss && reduceMotion ? backdropAlpha : 1
+            let contentOpacity = isDismissingWithFade ? 0 : (isDraggingToDismiss && reduceMotion ? backdropAlpha : 1)
             let contentCornerRadius = isDraggingToDismiss && !reduceMotion
                 ? dragModel.cornerRadius(at: dragDistance, toward: AidenRadius.control)
                 : 0
@@ -446,23 +462,26 @@ struct AidenAttachmentGalleryView: View {
                                 }
                             },
                             onImageLoaded: { image in
-                                loadedImagesByID[attachment.id] = image
+                                if isNearSelection(attachment) {
+                                    loadedImagesByID[attachment.id] = image
+                                }
                             }
                         )
                         .tag(attachment.id)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: attachments.count > 1 && showsChrome && !isDraggingToDismiss ? .always : .never))
+                .scrollDisabled(isDraggingToDismiss)
                 .clipShape(RoundedRectangle(cornerRadius: contentCornerRadius, style: .continuous))
                 .scaleEffect(contentScale)
                 .offset(
-                    x: isDraggingToDismiss && !reduceMotion ? dismissDragOffset.width : 0,
+                    x: isDraggingToDismiss && !reduceMotion ? rawOffset.width : 0,
                     y: isDraggingToDismiss && !reduceMotion ? dragDistance : 0
                 )
                 .opacity(contentOpacity)
                 .simultaneousGesture(dismissDragGesture(screenHeight: proxy.size.height))
 
-                if showsChrome && !isDraggingToDismiss {
+                if showsChrome && !isDraggingToDismiss && !isDismissingWithFade {
                     chromeOverlay
                         .transition(.opacity)
                 }
@@ -483,9 +502,14 @@ struct AidenAttachmentGalleryView: View {
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(!showsChrome)
-        .accessibilityAction(.escape) { dismiss() }
+        .accessibilityAction(.escape) { closeViewer() }
         .onChange(of: selectedID) { _, _ in
             isZoomed = false
+            snapBackDragOffset = .zero
+            pruneDistantImages()
+        }
+        .onChange(of: isZoomed) { _, zoomed in
+            if zoomed { snapBackDragOffset = .zero }
         }
         .alert("Photos Access Needed", isPresented: $showsPhotoSettingsRecovery) {
             Button("Not Now", role: .cancel) {}
@@ -499,6 +523,7 @@ struct AidenAttachmentGalleryView: View {
         .onAppear { haptics.activate(scope: hapticScope) }
         .onDisappear {
             copyToastTask?.cancel()
+            loadedImagesByID.removeAll()
             haptics.deactivate(scope: hapticScope)
         }
     }
@@ -507,11 +532,14 @@ struct AidenAttachmentGalleryView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Button {
-                    dismiss()
+                    closeViewer()
                 } label: {
                     Text("Done")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .padding(.horizontal, 14)
                         .frame(minWidth: 44, minHeight: 44)
                         .background(.black.opacity(0.45), in: Capsule())
@@ -591,7 +619,7 @@ struct AidenAttachmentGalleryView: View {
                         .contentShape(Circle())
                     }
                     .disabled(saver.isSaving)
-                    .accessibilityLabel("Save images")
+                    .accessibilityLabel("Image actions")
                 }
             }
             .padding(.horizontal, 16)
@@ -602,33 +630,67 @@ struct AidenAttachmentGalleryView: View {
 
     private func dismissDragGesture(screenHeight: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                guard !isZoomed else { return }
-                if !isDraggingToDismiss {
-                    guard value.translation.height > 8,
-                          abs(value.translation.height) > abs(value.translation.width) * 1.25
-                    else { return }
-                    isDraggingToDismiss = true
+            .updating($activeDismissDrag) { value, state, _ in
+                guard !isZoomed else {
+                    state = nil
+                    return
                 }
-                dismissDragOffset = value.translation
+                if state != nil {
+                    state = value.translation
+                } else if value.translation.height > 14,
+                          abs(value.translation.height) > abs(value.translation.width) * 1.6 {
+                    state = value.translation
+                }
             }
             .onEnded { value in
-                guard isDraggingToDismiss else { return }
+                guard !isZoomed else {
+                    snapBackDragOffset = .zero
+                    return
+                }
+                let wasVerticalDismiss = value.translation.height > 14
+                    && abs(value.translation.height) > abs(value.translation.width) * 1.6
+                guard wasVerticalDismiss else {
+                    snapBackDragOffset = .zero
+                    return
+                }
                 let distance = max(0, value.translation.height)
                 let velocity = value.velocity.height
                 if AidenMediaDismissDrag.dismisses(distance: distance, velocity: velocity) {
-                    if reduceMotion {
-                        withAidenMotion(.fade, reduceMotion: true) { dismiss() }
-                    } else {
-                        dismiss()
-                    }
+                    closeViewer()
                 } else {
-                    withAidenMotion(.settle, reduceMotion: reduceMotion) {
-                        dismissDragOffset = .zero
-                        isDraggingToDismiss = false
+                    snapBackDragOffset = value.translation
+                    withAnimation(AidenMotion.settle(
+                        from: distance,
+                        to: 0,
+                        velocity: velocity,
+                        reduceMotion: reduceMotion
+                    )) {
+                        snapBackDragOffset = .zero
                     }
                 }
             }
+    }
+
+    private func closeViewer() {
+        guard reduceMotion else {
+            dismiss()
+            return
+        }
+        guard !isDismissingWithFade else { return }
+        withAidenMotion(.fade, reduceMotion: true) {
+            isDismissingWithFade = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { dismiss() }
+        }
+    }
+
+    private func pruneDistantImages() {
+        let keptIDs = Set(attachments.filter { isNearSelection($0) }.map(\.id))
+        loadedImagesByID = loadedImagesByID.filter { keptIDs.contains($0.key) }
     }
 
     private var selectedImage: UIImage? {

@@ -947,6 +947,7 @@ enum AidenMarkdownBareURLCleaner {
         var result: [String] = []
         result.reserveCapacity(lines.count)
         var openFence: (marker: Character, length: Int)?
+        var inCodeSpanRun: Int?
 
         for (lineIndex, rawLine) in lines.enumerated() {
             let line = String(rawLine)
@@ -958,16 +959,26 @@ enum AidenMarkdownBareURLCleaner {
                 }
                 continue
             }
-            if let opened = opensFence(line) {
+            if line.allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+                inCodeSpanRun = nil
+                result.append(line)
+                continue
+            }
+            if inCodeSpanRun == nil, let opened = opensFence(line) {
                 openFence = opened
                 result.append(line)
                 continue
             }
-            if line.hasPrefix("    ") || line.hasPrefix("\t") || looksLikeReferenceDefinition(line) {
+            if inCodeSpanRun == nil,
+               line.hasPrefix("    ") || line.hasPrefix("\t") || looksLikeReferenceDefinition(line) {
                 result.append(line)
                 continue
             }
-            result.append(cleanLine(line, preservesTrailingOpenURL: preservesTrailingOpenURL && isLastLine))
+            result.append(cleanLine(
+                line,
+                inCodeSpanRun: &inCodeSpanRun,
+                preservesTrailingOpenURL: preservesTrailingOpenURL && isLastLine
+            ))
         }
         return result.joined(separator: "\n")
     }
@@ -1001,15 +1012,24 @@ enum AidenMarkdownBareURLCleaner {
         return afterClose < trimmed.endIndex && trimmed[afterClose] == ":"
     }
 
-    private static func cleanLine(_ line: String, preservesTrailingOpenURL: Bool) -> String {
+    private static func cleanLine(
+        _ line: String,
+        inCodeSpanRun: inout Int?,
+        preservesTrailingOpenURL: Bool
+    ) -> String {
         let chars = Array(line)
         var output = ""
         output.reserveCapacity(line.count)
         var i = 0
-        var inCodeSpanRun: Int?
 
         while i < chars.count {
             let ch = chars[i]
+            if inCodeSpanRun == nil, ch == "\\", i + 1 < chars.count {
+                output.append(ch)
+                output.append(chars[i + 1])
+                i += 2
+                continue
+            }
             if ch == "`" {
                 let runStart = i
                 while i < chars.count, chars[i] == "`" { i += 1 }
@@ -1025,6 +1045,14 @@ enum AidenMarkdownBareURLCleaner {
             if inCodeSpanRun != nil {
                 output.append(ch)
                 i += 1
+                continue
+            }
+
+            // Skip Markdown images `![alt](destination)` verbatim without rewriting destination.
+            if ch == "!", i + 1 < chars.count, chars[i + 1] == "[",
+               let (_, _, destEnd) = parseMarkdownLink(chars, from: i + 1) {
+                output.append(contentsOf: chars[i...destEnd])
+                i = destEnd + 1
                 continue
             }
 
@@ -1087,7 +1115,7 @@ enum AidenMarkdownBareURLCleaner {
     }
 
     private static func isBareURLBoundary(_ prev: Character) -> Bool {
-        prev.isWhitespace || "([{\"'*—–:".contains(prev)
+        prev.isWhitespace || "([{\"'*—–:`".contains(prev)
     }
 
     private static func scanBareURLEnd(_ chars: [Character], from start: Int) -> Int {
@@ -1095,7 +1123,7 @@ enum AidenMarkdownBareURLCleaner {
         var openParens = 0
         while end < chars.count {
             let ch = chars[end]
-            if ch.isWhitespace || ch == "<" || ch == ">" || ch == "\"" || ch == "'" { break }
+            if ch.isWhitespace || ch == "<" || ch == ">" || ch == "\"" || ch == "'" || ch == "\\" || ch == "`" { break }
             if ch == "(" {
                 openParens += 1
             } else if ch == ")" {
@@ -1112,14 +1140,30 @@ enum AidenMarkdownBareURLCleaner {
 
     private static func parseMarkdownLink(_ chars: [Character], from start: Int) -> (Int, Int, Int)? {
         guard start < chars.count, chars[start] == "[" else { return nil }
-        if start > 0, chars[start - 1] == "!" { return nil }
-        guard let closeBracket = chars[(start + 1)...].firstIndex(of: "]"),
+        var bracketCursor = start + 1
+        var closeBracket: Int?
+        while bracketCursor < chars.count {
+            if chars[bracketCursor] == "\\", bracketCursor + 1 < chars.count {
+                bracketCursor += 2
+                continue
+            }
+            if chars[bracketCursor] == "]" {
+                closeBracket = bracketCursor
+                break
+            }
+            bracketCursor += 1
+        }
+        guard let closeBracket,
               closeBracket + 1 < chars.count,
               chars[closeBracket + 1] == "("
         else { return nil }
         var depth = 1
         var cursor = closeBracket + 2
         while cursor < chars.count {
+            if chars[cursor] == "\\", cursor + 1 < chars.count {
+                cursor += 2
+                continue
+            }
             if chars[cursor] == "(" { depth += 1 }
             else if chars[cursor] == ")" {
                 depth -= 1
@@ -1287,7 +1331,7 @@ enum AidenSyntaxHighlighter {
         colorScheme: ColorScheme,
         maxUTF8Bytes: Int = maxHighlightedUTF8Bytes
     ) -> AttributedString {
-        let syntaxPalette = AidenSyntaxPalette(palette: palette, colorScheme: colorScheme)
+        let syntaxPalette = AidenSyntaxPalette.cached(palette: palette, colorScheme: colorScheme)
         return highlightWithSafePrefix(
             code,
             language: language,
@@ -1442,9 +1486,8 @@ enum AidenSyntaxHighlighter {
         while index < endLimit {
             if atLineStart {
                 if let afterLongLine = skipLineIfOverBudget(in: code, from: index, limit: endLimit) {
-                    if afterLongLine > index, code[code.index(before: afterLongLine)] == "\n" {
-                        onSafeNewline(afterLongLine)
-                    }
+                    // Never advance `onSafeNewline` across a skipped >1KB line:
+                    // it may have opened a multi-line comment or literal.
                     index = afterLongLine
                     continue
                 }
@@ -1538,7 +1581,7 @@ enum AidenSyntaxHighlighter {
             }
             if ch == "#", language.rustAttributes, peek(code, after: index, limit: endLimit) == "[" {
                 var end = code.index(after: index)
-                while end < endLimit, code[end] != "]", code[end] != "\n" {
+                while end < endLimit, code[end] != "]", !isNewline(code[end]) {
                     end = code.index(after: end)
                 }
                 if end < endLimit, code[end] == "]" { end = code.index(after: end) }
@@ -1547,11 +1590,47 @@ enum AidenSyntaxHighlighter {
                 continue
             }
 
-            // Strings (`"..."`, `'...'`, template `` `...` ``)
-            if ch == "\"" || (ch == "'" && language.singleQuoteStrings) || (ch == "`" && language.backtickStrings) {
+            // Python triple-quoted multi-line strings (`"""..."""` or `'''...'''`)
+            if language.tripleQuoteStrings, ch == "\"" || ch == "'",
+               hasPrefix(code, at: index, limit: endLimit, String(repeating: ch, count: 3)) {
+                let delimiter = String(repeating: ch, count: 3)
+                var end = code.index(index, offsetBy: 3, limitedBy: endLimit) ?? endLimit
+                while end < endLimit {
+                    if code[end] == "\\", code.index(after: end) < endLimit {
+                        end = code.index(end, offsetBy: 2, limitedBy: endLimit) ?? endLimit
+                        continue
+                    }
+                    if hasPrefix(code, at: end, limit: endLimit, delimiter) {
+                        end = code.index(end, offsetBy: 3, limitedBy: endLimit) ?? endLimit
+                        break
+                    }
+                    end = code.index(after: end)
+                }
+                onToken(index..<end, .string)
+                index = end
+                continue
+            }
+
+            // Multi-line backtick template / raw strings (JS/TS/Go)
+            if ch == "`", language.backtickStrings {
+                var end = code.index(after: index)
+                while end < endLimit, code[end] != "`" {
+                    if code[end] == "\\", code.index(after: end) < endLimit {
+                        end = code.index(after: end)
+                    }
+                    end = code.index(after: end)
+                }
+                if end < endLimit, code[end] == "`" { end = code.index(after: end) }
+                onToken(index..<end, .string)
+                index = end
+                continue
+            }
+
+            // Single-line strings (`"..."`, `'...'`)
+            if ch == "\"" || (ch == "'" && language.singleQuoteStrings) {
                 let quote = ch
                 var end = code.index(after: index)
-                while end < endLimit, code[end] != quote, code[end] != "\n" {
+                while end < endLimit, code[end] != quote, !isNewline(code[end]) {
                     if code[end] == "\\", code.index(after: end) < endLimit {
                         end = code.index(after: end)
                     }
@@ -1611,12 +1690,16 @@ enum AidenSyntaxHighlighter {
             }
 
             let next = code.index(after: index)
-            if ch == "\n" {
+            if isNewline(ch) {
                 onSafeNewline(next)
                 atLineStart = true
             }
             index = next
         }
+    }
+
+    private static func isNewline(_ ch: Character) -> Bool {
+        ch == "\n" || ch == "\r\n" || ch == "\r"
     }
 
     private static func peek(_ code: String, after index: String.Index, limit: String.Index) -> Character? {
@@ -1630,7 +1713,7 @@ enum AidenSyntaxHighlighter {
     }
 
     private static func lineEnd(_ code: String, from index: String.Index) -> String.Index {
-        code[index...].firstIndex(of: "\n") ?? code.endIndex
+        code[index...].firstIndex(where: isNewline) ?? code.endIndex
     }
 
     private struct Language {
@@ -1640,6 +1723,7 @@ enum AidenSyntaxHighlighter {
         var dashComments = false
         var singleQuoteStrings = false
         var backtickStrings = false
+        var tripleQuoteStrings = false
         var atAnnotations = false
         var rustAttributes = false
         var caseInsensitiveKeywords = false
@@ -1666,6 +1750,7 @@ enum AidenSyntaxHighlighter {
                 keywords = Self.pythonKeywords
                 hashComments = true
                 singleQuoteStrings = true
+                tripleQuoteStrings = true
                 atAnnotations = true
             case "json", "jsonc":
                 keywords = Self.jsonKeywords

@@ -79,7 +79,7 @@ enum AidenChatScrollPolicy {
     /// Smooth velocity-preserving scroll-to-bottom glide animation for user
     /// sends (both Workspace and Bot chats), disabled under Reduce Motion.
     static func sendScrollAnimation(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .smooth(duration: 0.32)
+        reduceMotion ? nil : AidenMotion.change.animation(reduceMotion: false)
     }
 
     /// Scroll events that drive the follow latch.
@@ -431,7 +431,7 @@ final class AidenTranscriptFollowController {
             dragStartOffsetY = nil
             scrollDecisionCount &+= 1
         case .userScrollEnd(let isAtBottom):
-            if dragStartOffsetY != nil {
+            if isStreaming, dragStartOffsetY != nil {
                 // Drag during streaming ended without ever exceeding the 80pt
                 // upward travel gate: keep following latched on.
                 dragStartOffsetY = nil
@@ -443,6 +443,7 @@ final class AidenTranscriptFollowController {
                 updateJumpButton()
                 return
             }
+            dragStartOffsetY = nil
             _ = isAtBottom
         default:
             break
@@ -466,12 +467,6 @@ final class AidenTranscriptFollowController {
         distanceFromBottom = metrics.distanceFromBottom
         if nearBottom != isNearBottom { isNearBottom = nearBottom }
         let isAtBottom = AidenChatScrollPolicy.isAtBottom(distanceFromBottom: metrics.distanceFromBottom)
-
-        // Immediately hide the Jump-to-Latest button on reaching the bottom
-        // (zero 150ms hang), even mid-drag or during momentum.
-        if isAtBottom || nearBottom {
-            send(.returned)
-        }
 
         var effectiveUserScrolling = metrics.isUserInteracting
         if isStreaming, latch.isFollowing, let startOffsetY = dragStartOffsetY {
@@ -530,6 +525,7 @@ final class AidenTranscriptFollowController {
     func setStreaming(_ streaming: Bool) {
         guard streaming != isStreaming else { return }
         isStreaming = streaming
+        if !streaming { dragStartOffsetY = nil }
         // Recompute proximity when the threshold changes, since the cached
         // isNearBottom was computed with the old streaming state.
         let nearBottom = AidenChatScrollPolicy.isNearBottom(

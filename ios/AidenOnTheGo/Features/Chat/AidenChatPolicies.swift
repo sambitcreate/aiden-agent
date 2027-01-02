@@ -925,6 +925,14 @@ enum AidenLinkAction: String, CaseIterable, Equatable, Hashable, Sendable {
 /// probing strictly to public, non-credentialed web URLs. Never fetches
 /// favicons or remote link metadata.
 enum AidenLinkPolicy {
+    /// Schemes that are never safe to open externally from transcript content
+    /// (App Store/OTA installs, script URLs, local file paths, inline data).
+    static func isUnsafeScheme(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return true }
+        if scheme.hasPrefix("itms") { return true }
+        return ["javascript", "vbscript", "file", "data", "blob", "about"].contains(scheme)
+    }
+
     /// Apple store and OTA install schemes (`itms`, `itms-apps`, `itms-services`, ...).
     /// Blocked to comply with App Review guideline 2.5.2.
     static func isInstallLink(_ url: URL) -> Bool {
@@ -1065,9 +1073,12 @@ struct AidenJustifiedImageRows: Equatable, Sendable {
             height = 0
             return
         }
+        let effectiveLoneMaxHeight = loneMaxHeight.isFinite && loneMaxHeight > 0
+            ? loneMaxHeight
+            : Self.singleMaxHeight
         let spacing = Self.spacing
         if clamped.count == 1 {
-            let h = min(width / clamped[0], loneMaxHeight)
+            let h = min(width / clamped[0], effectiveLoneMaxHeight)
             let w = min(width, h * clamped[0])
             let x = alignment == .trailing ? max(0, width - w) : 0
             frames = [CGRect(x: x, y: 0, width: w, height: h)]

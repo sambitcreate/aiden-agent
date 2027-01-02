@@ -22,6 +22,7 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         typealias Setter = @convention(c) (Int32) -> Void
         guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
               let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
+            XCTFail("_AXSSetAutomationEnabled is missing, so the accessibility tree can't be read")
             return
         }
         unsafeBitCast(symbol, to: Setter.self)(isEnabled ? 1 : 0)
@@ -67,6 +68,18 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         XCTAssertEqual(split.overlays[0].key(holding: true), split.overlays[0].key(holding: true))
     }
 
+    func testSplitChunksAndHeldTextHandleEmojiZWJGraphemeClustersSafely() {
+        let raw = "Hi 👨‍👩‍👧‍👦 café 🇺🇸 done"
+        let text = AttributedString(raw)
+        let arrivals = [AidenStreamingTextArrival(offset: 3, time: 1.0, duration: 0.18)]
+        let split = AidenArrivingText<Text>.splitChunks(text, active: arrivals)
+        XCTAssertEqual(split.overlays.count, 1)
+        XCTAssertEqual(String(split.overlays[0].characters.characters), "👨‍👩‍👧‍👦 café 🇺🇸 done")
+        let held = split.overlays[0].heldText(holding: true)
+        XCTAssertTrue(String(held.characters).hasPrefix(raw))
+        XCTAssertTrue(String(held.characters).hasSuffix("\u{200B}\u{2060}"))
+    }
+
     func testStreamingDeltaTrackerRecordsGrowthExpiresAfterDurationAndResetsOnSettle() {
         var clock: TimeInterval = 100.0
         let tracker = AidenStreamingDeltaTracker(now: { clock })
@@ -95,8 +108,12 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         let newChunk = tracker.record(chunkIndex: 1, characterCount: 6, isStreaming: true)
         XCTAssertEqual(newChunk.map(\.offset), [0])
 
+        // Shrinking / rewinding clears stale arrivals cleanly.
+        clock = 100.32
+        XCTAssertEqual(tracker.record(chunkIndex: 1, characterCount: 2, isStreaming: true), [])
+
         // Settling clears everything immediately.
-        XCTAssertEqual(tracker.record(chunkIndex: 1, characterCount: 6, isStreaming: false), [])
+        XCTAssertEqual(tracker.record(chunkIndex: 1, characterCount: 2, isStreaming: false), [])
         XCTAssertTrue(tracker.activeArrivals().isEmpty)
     }
 
@@ -232,6 +249,71 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         XCTAssertEqual(second.text, fresh)
     }
 
+    func testSyntaxHighlighterHandlesCRLFUnclosedLiteralsMultiLineStringsAndBudgets() {
+        let palette = AidenThemeCatalog.palette(preset: .aiden, scheme: .dark)
+        let syntaxPalette = AidenSyntaxPalette.cached(palette: palette, colorScheme: .dark)
+
+        // CRLF line endings terminate line comments and produce a safe prefix.
+        let crlf = "// comment\r\nlet x = \"hi \\\"quote\\\"\"\r\nreturn x"
+        let crlfResult = AidenSyntaxHighlighter.highlightWithSafePrefix(
+            crlf,
+            language: "swift",
+            syntaxPalette: syntaxPalette
+        )
+        XCTAssertEqual(String(crlfResult.text.characters), crlf)
+        XCTAssertGreaterThan(crlfResult.safePrefixUTF8Count, 0)
+        // `let` on line 2 must still be highlighted (not swallowed by line 1 comment).
+        let letRange = crlf.range(of: "let")!
+        XCTAssertEqual(
+            crlfResult.text[Range(letRange, in: crlfResult.text)!].foregroundColor,
+            syntaxPalette.color(for: .keyword)
+        )
+
+        // Unclosed block comment and unclosed string never crash.
+        let unclosed = "/* unclosed comment\nlet x = \"unclosed"
+        XCTAssertEqual(
+            String(AidenSyntaxHighlighter.highlight(unclosed, language: "swift", palette: palette, colorScheme: .dark).characters),
+            unclosed
+        )
+
+        // Python triple-quoted multi-line string and JS backtick template string stay string-colored across newlines.
+        let py = "x = \"\"\"line1\ndef not_kw:\n\"\"\"\nreturn x"
+        let pyHighlighted = AidenSyntaxHighlighter.highlight(py, language: "python", palette: palette, colorScheme: .dark)
+        let innerDef = py.range(of: "def")!
+        XCTAssertEqual(
+            pyHighlighted[Range(innerDef, in: pyHighlighted)!].foregroundColor,
+            syntaxPalette.color(for: .string)
+        )
+
+        let js = "const s = `hello\nconst fake = 1\n`;\nreturn s;"
+        let jsHighlighted = AidenSyntaxHighlighter.highlight(js, language: "js", palette: palette, colorScheme: .dark)
+        let innerConst = js.range(of: "const fake")!
+        XCTAssertEqual(
+            jsHighlighted[Range(innerConst, in: jsHighlighted)!].foregroundColor,
+            syntaxPalette.color(for: .string)
+        )
+
+        // Empty and >128KB blocks stay bounded and never crash.
+        XCTAssertEqual(
+            String(AidenSyntaxHighlighter.highlight("", language: "swift", palette: palette, colorScheme: .dark).characters),
+            ""
+        )
+        let huge = String(repeating: "let a = 1\n", count: 15_000)
+        XCTAssertEqual(
+            String(AidenSyntaxHighlighter.highlight(huge, language: "swift", palette: palette, colorScheme: .dark).characters),
+            huge
+        )
+
+        // Over-budget >1KB line is skipped without advancing safePrefixUTF8Count.
+        let overBudgetLine = String(repeating: "a", count: 1_200) + "/*\nlet y = 1"
+        let overBudgetResult = AidenSyntaxHighlighter.highlightWithSafePrefix(
+            overBudgetLine,
+            language: "swift",
+            syntaxPalette: syntaxPalette
+        )
+        XCTAssertEqual(overBudgetResult.safePrefixUTF8Count, 0)
+    }
+
     // MARK: - 3. Zero-Network Link Policy & Clean Bare URL Display
 
     func testCleanBareURLDisplayStripsHTTPSWwwAndTrailingRootSlashWhileKeepingHTTPExplicit() {
@@ -266,6 +348,26 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         // CommonMark link reference definitions keep their raw destination URL intact.
         let refDef = "See [the docs][docs].\n\n[docs]: https://example.invalid\n"
         XCTAssertEqual(AidenMarkdownBareURLCleaner.clean(refDef), refDef)
+
+        // Markdown images, multi-line code spans, escaped backticks/brackets,
+        // query strings, and trailing punctuation are handled without corruption.
+        let imageLine = "![preview](https://www.example.com/pic.png)"
+        XCTAssertEqual(AidenMarkdownBareURLCleaner.clean(imageLine), imageLine)
+
+        let multiLineCodeSpan = "Inline `first line\nhttps://www.inside-span.com/\nlast line` end."
+        XCTAssertEqual(AidenMarkdownBareURLCleaner.clean(multiLineCodeSpan), multiLineCodeSpan)
+
+        let escapedBracketLink = "See [a \\[b\\]](https://www.example.com/docs)."
+        XCTAssertEqual(AidenMarkdownBareURLCleaner.clean(escapedBracketLink), escapedBracketLink)
+
+        let escapedBacktick = "Literal \\`https://www.example.com/path?a=1&b=2\\`."
+        XCTAssertTrue(AidenMarkdownBareURLCleaner.clean(escapedBacktick).contains("[example.com/path?a=1&b=2](https://www.example.com/path?a=1&b=2)"))
+
+        let punctuated = "Visit https://www.example.com/docs?q=1, then continue."
+        XCTAssertEqual(
+            AidenMarkdownBareURLCleaner.clean(punctuated),
+            "Visit [example.com/docs?q=1](https://www.example.com/docs?q=1), then continue."
+        )
     }
 
     func testLinkPolicyClassifiesPublicPrivateCredentialedAndInstallURLs() throws {
@@ -321,6 +423,17 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
             return true
         }
         XCTAssertEqual(blocked, .blocked)
+        XCTAssertTrue(calls.isEmpty)
+
+        // Unsafe non-web schemes (`javascript:`, `file:`, `data:`) are also blocked outright.
+        for rawUnsafe in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi"] {
+            let unsafeURL = try XCTUnwrap(URL(string: rawUnsafe))
+            let outcome = await AidenLinkOpener.open(unsafeURL) { url, options in
+                calls.append((url, (options[.universalLinksOnly] as? Bool) == true))
+                return true
+            }
+            XCTAssertEqual(outcome, .blocked, rawUnsafe)
+        }
         XCTAssertTrue(calls.isEmpty)
 
         // Public URL probes universalLinksOnly first, then falls back to Safari.
@@ -385,6 +498,62 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         XCTAssertEqual(corners[1], [.layerMaxXMinYCorner])
         XCTAssertEqual(corners[2], [.layerMinXMaxYCorner])
         XCTAssertEqual(corners[3], [.layerMaxXMaxYCorner])
+
+        // Degenerate inputs (empty, invalid widths/heights, extreme/NaN/negative aspects, 20+ items).
+        XCTAssertEqual(AidenJustifiedImageRows(aspects: [], width: 360).frames, [])
+        XCTAssertEqual(AidenJustifiedImageRows(aspects: [1], width: 0).frames, [])
+        XCTAssertEqual(AidenJustifiedImageRows(aspects: [1], width: -10).frames, [])
+        XCTAssertEqual(AidenJustifiedImageRows(aspects: [1], width: .nan).frames, [])
+
+        let fallbackHeight = AidenJustifiedImageRows(aspects: [1], width: 360, loneMaxHeight: -5)
+        XCTAssertGreaterThan(fallbackHeight.height, 0)
+        let extreme = AidenJustifiedImageRows(aspects: [0.01, 100, .nan, -1], width: 360)
+        XCTAssertEqual(extreme.frames.count, 4)
+        XCTAssertTrue(extreme.frames.allSatisfy { $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 })
+
+        XCTAssertEqual(AidenJustifiedImageRows.visibleCount(for: 25), 12)
+        XCTAssertEqual(AidenJustifiedImageRows.overflowCount(for: 25), 13)
+    }
+
+    func testAttachmentGalleryAndInlineMosaicExposeAccessibleLabelsAnd44ptControls() throws {
+        let attachments = (1...15).map { idx in
+            AidenMessageAttachment(
+                id: "img-\(idx)",
+                name: "Photo \(idx).png",
+                mimeType: "image/png",
+                kind: .image,
+                size: 128
+            )
+        }
+        let mosaicWindow = try show(
+            AidenMessageImageAttachmentsView(
+                attachments: attachments,
+                edge: .leading,
+                loadData: { _ in nil }
+            )
+        )
+        defer { close(mosaicWindow) }
+        let mosaicLabels = accessibleElements(in: mosaicWindow).compactMap(\.accessibilityLabel)
+        XCTAssertTrue(mosaicLabels.contains("Image 1 of 15, Photo 1.png"))
+        XCTAssertTrue(mosaicLabels.contains("Image 12 of 15, Photo 12.png, plus 3 more"))
+
+        let galleryWindow = try show(
+            AidenAttachmentGalleryView(
+                attachments: Array(attachments.prefix(2)),
+                initialAttachmentID: "img-1",
+                loadData: { _ in nil }
+            )
+        )
+        defer { close(galleryWindow) }
+        let galleryElements = accessibleElements(in: galleryWindow)
+        for label in ["Done", "Share image", "Image actions"] {
+            let control = try XCTUnwrap(
+                galleryElements.first { $0.accessibilityLabel == label },
+                "Missing gallery control \(label)"
+            )
+            XCTAssertGreaterThanOrEqual(control.accessibilityFrame.width, 44 - 0.5, label)
+            XCTAssertGreaterThanOrEqual(control.accessibilityFrame.height, 44 - 0.5, label)
+        }
     }
 
     func testDarkTransparentInkDetectionDistinguishesDarkStrokesFromOpaqueAndLightImages() {
@@ -469,6 +638,27 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         XCTAssertFalse(controller.isFollowing, "Upward finger travel >= 80pt must break streaming follow")
     }
 
+    func testStreamingEndingMidDragDoesNotErroneouslyReArmFollowAwayFromBottom() {
+        let controller = AidenTranscriptFollowController(followPause: {}, jumpButtonDelay: {})
+        controller.setStreaming(true)
+        controller.handle(.userDragBegan(offsetY: 1_000))
+        XCTAssertTrue(controller.isFollowing)
+
+        // Streaming ends while finger is still down, and reader is above bottom.
+        controller.setStreaming(false)
+        controller.updateMetrics(AidenChatScrollMetrics(
+            distanceFromBottom: 240,
+            isUserInteracting: true,
+            movedAwayFromBottom: false,
+            offsetY: 760,
+            upwardDragTravel: 240
+        ))
+        XCTAssertFalse(controller.isFollowing)
+
+        controller.handle(.userScrollEnd(isAtBottom: false))
+        XCTAssertFalse(controller.isFollowing, "Ending a non-streaming drag away from bottom must never re-arm follow")
+    }
+
     func testJumpButtonHidesImmediatelyOnReachingBottomWithNo150msHang() async {
         var revealWaiters: [CheckedContinuation<Void, Never>] = []
         let controller = AidenTranscriptFollowController(
@@ -538,6 +728,22 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(showMore.accessibilityFrame.height, 44 - 0.5)
         // VoiceOver still receives the full un-truncated message text.
         XCTAssertTrue(elements.contains { $0.accessibilityLabel == longText })
+
+        // Toggling Show More expands the bubble and switches the button label to Show Less.
+        XCTAssertTrue(showMore.accessibilityActivate())
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertTrue(accessibleElements(in: longWindow).contains { $0.accessibilityLabel == "Show Less" })
+
+        // At AX5, Show More still renders with >= 44pt target height.
+        let ax5Window = try show(
+            AidenUserBubbleFoldView(accessibilityText: longText) {
+                Text(verbatim: longText).font(.body).lineSpacing(AidenUserBubbleFold.lineSpacing)
+            }
+            .dynamicTypeSize(.accessibility5)
+        )
+        defer { close(ax5Window) }
+        let ax5ShowMore = try XCTUnwrap(accessibleElements(in: ax5Window).first { $0.accessibilityLabel == "Show More" })
+        XCTAssertGreaterThanOrEqual(ax5ShowMore.accessibilityFrame.height, 44 - 0.5)
     }
 
     func testTranscriptDayDividerHandlesFirstMessageOneHourPauseAndDayBoundaries() throws {
@@ -629,6 +835,14 @@ final class AidenTranscriptUpgradeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(sizeUncopied.width, 44)
         XCTAssertGreaterThanOrEqual(sizeUncopied.height, 44)
         XCTAssertEqual(sizeUncopied.height, sizeCopied.height, accuracy: 0.001)
+
+        let uncopiedWindow = try show(AidenReplyCopyGlyph(copied: false, onTap: {}))
+        defer { close(uncopiedWindow) }
+        XCTAssertTrue(accessibleElements(in: uncopiedWindow).contains { $0.accessibilityLabel == "Copy response" })
+
+        let copiedWindow = try show(AidenReplyCopyGlyph(copied: true, onTap: {}))
+        defer { close(copiedWindow) }
+        XCTAssertTrue(accessibleElements(in: copiedWindow).contains { $0.accessibilityLabel == "Copied" })
     }
 
     func testSendScrollGlidesSmoothlyEvenWhileStreamingAndSnapsUnderReduceMotion() async {
