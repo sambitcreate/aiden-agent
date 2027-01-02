@@ -36,12 +36,19 @@ function readStored(chatId: string): StoredComposerDraft {
   return { version: 1, text: "" };
 }
 
-function writeStored(chatId: string, record: StoredComposerDraft): void {
+function requestStorageFlush(): void {
+  if (typeof window === "undefined") return;
+  void window.aidenAPI?.storage?.flush?.().catch(() => undefined);
+}
+
+function writeStored(chatId: string, record: StoredComposerDraft): boolean {
   try {
     if (!record.text && !record.unresolvedText) localStorage.removeItem(key(chatId));
     else localStorage.setItem(key(chatId), JSON.stringify(record));
+    return true;
   } catch {
     /* Sending remains available when browser storage is unavailable. */
+    return false;
   }
 }
 
@@ -96,7 +103,11 @@ export function flushComposerDrafts(): void {
   clearPendingTimers();
   const entries = [...pendingDrafts];
   pendingDrafts.clear();
-  for (const [chatId, record] of entries) writeStored(chatId, record);
+  let wrote = false;
+  for (const [chatId, record] of entries) {
+    if (writeStored(chatId, record)) wrote = true;
+  }
+  if (wrote) requestStorageFlush();
 }
 
 /** Write one chat's pending typed draft now, for example when the composer leaves it. */
@@ -104,8 +115,9 @@ export function flushComposerDraft(chatId: string): void {
   const record = pendingDrafts.get(chatId);
   if (!record) return;
   pendingDrafts.delete(chatId);
-  writeStored(chatId, record);
+  const wrote = writeStored(chatId, record);
   if (pendingDrafts.size === 0) clearPendingTimers();
+  if (wrote) requestStorageFlush();
 }
 
 function read(chatId: string): StoredComposerDraft {
@@ -116,7 +128,7 @@ function read(chatId: string): StoredComposerDraft {
 function write(chatId: string, record: StoredComposerDraft): void {
   pendingDrafts.delete(chatId);
   if (pendingDrafts.size === 0) clearPendingTimers();
-  writeStored(chatId, record);
+  if (writeStored(chatId, record)) requestStorageFlush();
 }
 
 export function loadComposerDraft(chatId: string): StoredComposerDraft {
@@ -151,6 +163,7 @@ export function markComposerSubmission(chatId: string, text: string): void {
   } catch {
     throw new Error("Aiden could not save this draft here. Free local storage before sending.");
   }
+  requestStorageFlush();
 }
 
 export function settleComposerSubmission(
@@ -177,6 +190,7 @@ export function discardComposerDraft(chatId: string): void {
   if (pendingDrafts.size === 0) clearPendingTimers();
   try {
     localStorage.removeItem(key(chatId));
+    requestStorageFlush();
   } catch {
     /* Deletion still proceeds. */
   }

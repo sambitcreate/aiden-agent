@@ -349,6 +349,14 @@ export function registerNativeHandlers(): void {
       return true;
     },
   });
+  trustedIpc.handle("aiden:storage:flush", {
+    policy: "main-window",
+    handle: (event) => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.session.flushStorageData();
+      }
+    },
+  });
 
   nativeTheme.on("updated", () => {
     broadcast("aiden:theme:changed", {

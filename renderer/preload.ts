@@ -81,6 +81,10 @@ const aidenAPI = {
     openSettings: (): Promise<boolean> =>
       ipcRenderer.invoke(NATIVE_INVOKE_CHANNELS.accessibilityOpenSettings) as Promise<boolean>,
   },
+  storage: {
+    flush: (): Promise<void> =>
+      ipcRenderer.invoke(NATIVE_INVOKE_CHANNELS.storageFlush) as Promise<void>,
+  },
 };
 
 contextBridge.exposeInMainWorld("aidenAPI", aidenAPI);
