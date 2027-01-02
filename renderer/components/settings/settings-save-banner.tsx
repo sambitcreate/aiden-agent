@@ -19,6 +19,8 @@ export interface SettingsSaveBannerProps {
   retrying?: boolean;
   /** Optional custom accessible label for the Dismiss button. */
   dismissLabel?: string;
+  /** Optional contextual recovery action rendered below the error detail. */
+  action?: React.ReactNode;
   className?: string;
 }
 
@@ -36,6 +38,7 @@ export function SettingsSaveBanner({
   onDismiss,
   retrying,
   dismissLabel = "Dismiss",
+  action,
   className,
 }: SettingsSaveBannerProps): React.ReactElement | null {
   const resolvedError = error ?? save?.error;
@@ -63,6 +66,9 @@ export function SettingsSaveBanner({
               <Text as="p" variant="small" color="status-red">
                 {resolvedError}
               </Text>
+              {action ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2">{action}</div>
+              ) : null}
             </div>
           </div>
           {resolvedRetry || resolvedDismiss ? (
