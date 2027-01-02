@@ -7,7 +7,7 @@ import type {
   DurableJobCheckpoint,
   DurableJobInput,
 } from "../../../renderer/shared/durable-jobs.js";
-import { DurableJobStore } from "./store.js";
+import { DurableJobStore, type CorruptJobRowWarning } from "./store.js";
 import type { RecoveryEvidence } from "./contract.js";
 
 export const input: DurableJobInput = {
@@ -42,12 +42,16 @@ export const evidence = (
   ...overrides,
 });
 
-export function fixture(t: TestContext, maxConcurrent = 3) {
+export function fixture(
+  t: TestContext,
+  maxConcurrent = 3,
+  storeOptions?: { onCorruptRow?: (warning: CorruptJobRowWarning) => void },
+) {
   const root = mkdtempSync(path.join(os.tmpdir(), "aiden-jobs-"));
   let now = 1_000;
   let fail = false;
   const stores: DurableJobStore[] = [];
-  const open = () => {
+  const open = (overrides?: { onCorruptRow?: (warning: CorruptJobRowWarning) => void }) => {
     const store = new DurableJobStore({
       root,
       profileId: input.profileId,
@@ -56,6 +60,7 @@ export function fixture(t: TestContext, maxConcurrent = 3) {
       beforeCommit: () => {
         if (fail) throw new Error("simulated disk failure");
       },
+      onCorruptRow: overrides?.onCorruptRow ?? storeOptions?.onCorruptRow,
     });
     stores.push(store);
     return store;
