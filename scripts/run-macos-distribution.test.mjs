@@ -384,7 +384,10 @@ test(
         writeFile(path.join(staging, "Aiden Agent.dmg"), "not a disk image", "utf8"),
         writeFile(path.join(staging, "Aiden Agent.zip"), "not a zip archive", "utf8"),
       ]);
-      await assert.rejects(verifyMacDistributionArchives(staging, {}), /hdiutil failed/u);
+      // DMG and ZIP verification run concurrently, so whichever tool rejects
+      // first fails the pair: a literal text DMG fails hdiutil and a literal
+      // text ZIP fails ditto.
+      await assert.rejects(verifyMacDistributionArchives(staging, {}), /(?:hdiutil|ditto) failed/u);
     } finally {
       await rm(staging, { recursive: true, force: true });
     }
