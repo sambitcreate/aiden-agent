@@ -44,6 +44,22 @@ enum AidenChatScrollPolicy {
     /// Strict bottom tolerance (pt) that re-arms follow when a gesture ends there.
     static let followReArmThreshold: CGFloat = 12
 
+    /// Minimum upward finger travel (pt) from `dragStartOffsetY` required to
+    /// break auto-follow during active streaming. Prevents accidental tap slips,
+    /// tiny jitters, or downward rubber-banding from pausing streaming follow.
+    static let streamingFollowBreakTravelThreshold: CGFloat = 80
+
+    /// True when a drag has carried the reader upward by at least `threshold`
+    /// points from where the finger started scrolling.
+    static func hasExceededFollowBreakTravel(
+        dragStartOffsetY: CGFloat?,
+        currentOffsetY: CGFloat,
+        threshold: CGFloat = streamingFollowBreakTravelThreshold
+    ) -> Bool {
+        guard let start = dragStartOffsetY else { return false }
+        return (start - currentOffsetY) >= threshold
+    }
+
     /// How long a finished drag waits for momentum to announce itself before
     /// the release position is treated as final. Finger-lift velocity is not a
     /// reliable signal: a gentle fling can report zero and still decelerate.
@@ -60,12 +76,22 @@ enum AidenChatScrollPolicy {
     /// before its landing is checked.
     static let animatedFollowSettleDelay: Duration = .milliseconds(260)
 
+    /// Smooth velocity-preserving scroll-to-bottom glide animation for user
+    /// sends (both Workspace and Bot chats), disabled under Reduce Motion.
+    static func sendScrollAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.32)
+    }
+
     /// Scroll events that drive the follow latch.
     enum FollowEvent: Equatable {
         /// An explicit jump to the latest content: Jump to latest or a send.
         case reset
         /// The user started dragging the transcript.
         case userScrollBegin
+        /// The user started dragging from a known scroll offset, allowing
+        /// streaming follow to gate accidental break on upward finger travel
+        /// (`>= streamingFollowBreakTravelThreshold`).
+        case userDragBegan(offsetY: CGFloat)
         /// The user's gesture settled: a drag with no momentum after
         /// `dragSettleDelay`, or deceleration coming to rest. Re-arms at the
         /// bottom; elsewhere it keeps the current latch, so a send or jump that
@@ -143,7 +169,7 @@ enum AidenChatScrollPolicy {
             latch.isFollowing = true
             latch.ignoresCoastingGesture = true
             latch.holdsPlace = false
-        case .userScrollBegin:
+        case .userScrollBegin, .userDragBegan:
             latch.isFollowing = false
             latch.ignoresCoastingGesture = false
             latch.holdsPlace = false
@@ -333,6 +359,10 @@ final class AidenTranscriptFollowController {
     @ObservationIgnored private let animationSettle: @MainActor () async -> Void
     /// The newest reported distance from the bottom.
     @ObservationIgnored private var distanceFromBottom: CGFloat = 0
+    /// Scroll offset where a streaming-mode drag began while follow was latched
+    /// on. Follow stays latched until upward finger travel reaches
+    /// `AidenChatScrollPolicy.streamingFollowBreakTravelThreshold` (80pt).
+    @ObservationIgnored private(set) var dragStartOffsetY: CGFloat?
     /// Read when a scroll fires: a lazy stack's first estimate can overflow a
     /// screen its settled rows fit, and scrolling then pulls them off the top.
     @ObservationIgnored private var transcriptFits = false
@@ -381,12 +411,41 @@ final class AidenTranscriptFollowController {
 
     func handle(_ event: AidenChatScrollPolicy.FollowEvent) {
         switch event {
-        case .userScrollBegin, .reset: scrollDecisionCount &+= 1
-        default: break
-        }
-        if case .userScrollBegin = event {
+        case .userDragBegan(let startOffsetY):
+            // While streaming and actively following, gate follow-break on actual
+            // upward finger travel (>= 80pt) from `dragStartOffsetY`.
+            if isStreaming, latch.isFollowing {
+                dragStartOffsetY = startOffsetY
+                return
+            }
+            dragStartOffsetY = nil
+            scrollDecisionCount &+= 1
             bottomArrivalGeneration &+= 1
             followGeneration &+= 1
+        case .userScrollBegin:
+            dragStartOffsetY = nil
+            scrollDecisionCount &+= 1
+            bottomArrivalGeneration &+= 1
+            followGeneration &+= 1
+        case .reset:
+            dragStartOffsetY = nil
+            scrollDecisionCount &+= 1
+        case .userScrollEnd(let isAtBottom):
+            if dragStartOffsetY != nil {
+                // Drag during streaming ended without ever exceeding the 80pt
+                // upward travel gate: keep following latched on.
+                dragStartOffsetY = nil
+                let resolved = AidenChatScrollPolicy.resolveFollow(
+                    current: latch,
+                    event: .userScrollEnd(isAtBottom: true)
+                )
+                if resolved != latch { latch = resolved }
+                updateJumpButton()
+                return
+            }
+            _ = isAtBottom
+        default:
+            break
         }
         let resolved = AidenChatScrollPolicy.resolveFollow(current: latch, event: event)
         if resolved != latch { latch = resolved }
@@ -407,13 +466,41 @@ final class AidenTranscriptFollowController {
         distanceFromBottom = metrics.distanceFromBottom
         if nearBottom != isNearBottom { isNearBottom = nearBottom }
         let isAtBottom = AidenChatScrollPolicy.isAtBottom(distanceFromBottom: metrics.distanceFromBottom)
+
+        // Immediately hide the Jump-to-Latest button on reaching the bottom
+        // (zero 150ms hang), even mid-drag or during momentum.
+        if isAtBottom || nearBottom {
+            send(.returned)
+        }
+
+        var effectiveUserScrolling = metrics.isUserInteracting
+        if isStreaming, latch.isFollowing, let startOffsetY = dragStartOffsetY {
+            let upwardTravel: CGFloat? = if let reported = metrics.upwardDragTravel {
+                reported
+            } else if let currentOffsetY = metrics.offsetY {
+                startOffsetY - currentOffsetY
+            } else {
+                nil
+            }
+            if let upwardTravel, upwardTravel >= AidenChatScrollPolicy.streamingFollowBreakTravelThreshold {
+                dragStartOffsetY = nil
+                scrollDecisionCount &+= 1
+                bottomArrivalGeneration &+= 1
+                followGeneration &+= 1
+                effectiveUserScrolling = true
+            } else if metrics.isUserInteracting {
+                // Upward travel is still below the 80pt gate: keep follow latched on.
+                effectiveUserScrolling = false
+            }
+        }
+
         handle(.contentScrolled(
             isAtBottom: isAtBottom,
-            isUserScrolling: metrics.isUserInteracting,
+            isUserScrolling: effectiveUserScrolling,
             movedAwayFromBottom: metrics.movedAwayFromBottom,
             wasNearBottom: wasNearBottom
         ))
-        if metrics.isUserInteracting || metrics.movedAwayFromBottom {
+        if effectiveUserScrolling || metrics.movedAwayFromBottom {
             bottomArrivalGeneration &+= 1
         } else if isAtBottom, !wasNearBottom, !latch.isFollowing {
             confirmBottomArrival()
@@ -491,6 +578,34 @@ final class AidenTranscriptFollowController {
             guard !Task.isCancelled, generation == self.followGeneration, self.latch.isFollowing, !self.transcriptFits,
                   !AidenChatScrollPolicy.isAtBottom(distanceFromBottom: self.distanceFromBottom) else { return }
             perform(false)
+        }
+    }
+
+    /// Smooth velocity-preserving scroll-to-bottom glide triggered when the
+    /// user sends a message (including steering/queued sends while streaming)
+    /// so neither Workspace chat nor Bot chat teleports on send. Honours
+    /// `reduceMotion` by snapping cleanly when enabled, and finishes with one
+    /// non-animated correction if lazy row heights leave it short.
+    @discardableResult
+    func scheduleSendScroll(
+        reduceMotion: Bool = false,
+        perform: @escaping @MainActor (_ animation: Animation?) -> Void
+    ) -> Task<Void, Never> {
+        handle(.reset)
+        followGeneration &+= 1
+        let generation = followGeneration
+        let pause = followPause
+        return Task { @MainActor [weak self] in
+            await pause()
+            guard let self, !Task.isCancelled, generation == self.followGeneration else { return }
+            if self.transcriptFits { return }
+            let animation = AidenChatScrollPolicy.sendScrollAnimation(reduceMotion: reduceMotion)
+            perform(animation)
+            guard animation != nil else { return }
+            await self.animationSettle()
+            guard !Task.isCancelled, generation == self.followGeneration, self.latch.isFollowing, !self.transcriptFits,
+                  !AidenChatScrollPolicy.isAtBottom(distanceFromBottom: self.distanceFromBottom) else { return }
+            perform(nil)
         }
     }
 

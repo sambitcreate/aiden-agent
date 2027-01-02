@@ -10,6 +10,11 @@ struct AidenChatScrollMetrics: Equatable {
     /// A scroll with no gesture carried the reader away from the bottom since
     /// the last delivered report; see `AidenChatScrollPolicy.isScrollingAwayFromBottom`.
     let movedAwayFromBottom: Bool
+    /// Current content offset (adjusted for top content inset), when known.
+    var offsetY: CGFloat? = nil
+    /// Upward travel (in points) from the drag's starting offset during an
+    /// active user drag session, when known.
+    var upwardDragTravel: CGFloat? = nil
 }
 
 /// Reports the transcript's scroll geometry and the gesture events that drive
@@ -96,6 +101,9 @@ struct AidenChatScrollObserver: UIViewRepresentable {
         /// True from the first drag movement until the gesture, including any
         /// momentum, comes to rest.
         private var isUserScrollSessionActive = false
+        /// Scroll offset captured when the current drag began, so streaming
+        /// follow can require >= 80pt of actual upward finger travel.
+        private var dragStartOffsetY: CGFloat?
         private var settleWorkItem: DispatchWorkItem?
 
         init(
@@ -158,7 +166,13 @@ struct AidenChatScrollObserver: UIViewRepresentable {
             case .began:
                 cancelSettle()
                 isUserScrollSessionActive = true
-                onFollowEvent(.userScrollBegin)
+                if let scrollView, let start = geometry(of: scrollView)?.offsetY {
+                    dragStartOffsetY = start
+                    onFollowEvent(.userDragBegan(offsetY: start))
+                } else {
+                    dragStartOffsetY = nil
+                    onFollowEvent(.userScrollBegin)
+                }
             case .ended, .cancelled, .failed:
                 guard isUserScrollSessionActive, let scrollView else { return }
                 // Remember where the finger lifted: streaming growth during the
@@ -209,12 +223,14 @@ struct AidenChatScrollObserver: UIViewRepresentable {
         private func finishUserScrollSession(isAtBottom: Bool) {
             cancelSettle()
             isUserScrollSessionActive = false
+            dragStartOffsetY = nil
             onFollowEvent(.userScrollEnd(isAtBottom: isAtBottom))
         }
 
         private func endUserScrollSessionSilently() {
             cancelSettle()
             isUserScrollSessionActive = false
+            dragStartOffsetY = nil
         }
 
         private func scheduleSettle(after delay: TimeInterval, _ body: @escaping @MainActor () -> Void) {
@@ -257,11 +273,21 @@ struct AidenChatScrollObserver: UIViewRepresentable {
             // pan ends to re-arm follow afterwards. Only a drag that has moved
             // the content, or its momentum, counts as the reader scrolling.
             let isUserInteracting = scrollView.isDragging || scrollView.isDecelerating
+            if isUserInteracting, dragStartOffsetY == nil {
+                dragStartOffsetY = deliveredGeometry?.offsetY ?? geometry.offsetY
+            } else if !isUserInteracting, !isUserScrollSessionActive {
+                dragStartOffsetY = nil
+            }
+            let upwardTravel: CGFloat? = isUserInteracting
+                ? dragStartOffsetY.map { max(0, $0 - geometry.offsetY) }
+                : nil
             let metrics = AidenChatScrollMetrics(
                 distanceFromBottom: geometry.distanceFromBottom,
                 isUserInteracting: isUserInteracting,
                 movedAwayFromBottom: !isUserInteracting
-                    && AidenChatScrollPolicy.isScrollingAwayFromBottom(previous: deliveredGeometry, current: geometry)
+                    && AidenChatScrollPolicy.isScrollingAwayFromBottom(previous: deliveredGeometry, current: geometry),
+                offsetY: geometry.offsetY,
+                upwardDragTravel: upwardTravel
             )
             guard metrics != lastMetrics else { return }
             lastMetrics = metrics
