@@ -622,9 +622,18 @@ function shutdownHasBegun(): boolean {
 let registeredLazyHandlerGroups: LazyIpcGroup[] = [];
 let disposeScheduleResumeWake: (() => void) | undefined;
 
+function flushDefaultSessionStorage(): void {
+  try {
+    session.defaultSession.flushStorageData();
+  } catch (error) {
+    logger.warn("main", "Failed to flush default session storage.", error);
+  }
+}
+
 function cleanupApplication(): void {
   if (cleanupStarted) return;
   cleanupStarted = true;
+  flushDefaultSessionStorage();
   disposeScheduleResumeWake?.();
   disposeScheduleResumeWake = undefined;
   closeLazyIpcGroups(registeredLazyHandlerGroups);
@@ -3147,6 +3156,7 @@ if (!ownsSingleInstanceLock) {
       lifecycleCheckInFlight: lifecycleCheck.inFlight,
       hasMainWindow: Boolean(mainWindow && !mainWindow.isDestroyed()),
     });
+    flushDefaultSessionStorage();
     if (forceAppQuit) return;
     event.preventDefault();
     if (shutdownStarted || lifecycleCheck.inFlight) return;

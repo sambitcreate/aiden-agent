@@ -63,6 +63,7 @@ export const NATIVE_INVOKE_CHANNELS = {
   themeSet: "aiden:theme:set",
   mediaStatus: "aiden:media:status",
   mediaRequest: "aiden:media:request",
+  storageFlush: "aiden:storage:flush",
 } as const;
 
 export const NOTIFICATION_CHANNEL_VALUES = [

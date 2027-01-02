@@ -12,10 +12,12 @@ import {
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
   loadComposerDraftGrabbedThumbnails,
+  markComposerSubmission,
   restoreUnsentMessage,
   saveComposerDraftGrabbedElements,
   saveComposerDraftText,
   seedComposerAttachments,
+  settleComposerSubmission,
   stageComposerText,
   subscribeRestoredUnsentMessage,
   subscribeStagedComposerText,
@@ -389,4 +391,91 @@ test("review comment drafts stay in memory per chat, clear on discard, and resto
   assert.deepEqual(loadComposerDraftReviewComments(chatA), [commentA]);
   discardComposerDraft(chatA);
   discardComposerDraft(chatB);
+});
+
+function installStorageFlushStub(impl: () => Promise<void> = () => Promise.resolve()): {
+  readonly count: number;
+  restore: () => void;
+} {
+  let count = 0;
+  const previousApi = window.aidenAPI;
+  window.aidenAPI = {
+    ...previousApi,
+    storage: {
+      flush: () => {
+        count += 1;
+        return impl();
+      },
+    },
+  } as Window["aidenAPI"];
+  return {
+    get count() {
+      return count;
+    },
+    restore: () => {
+      window.aidenAPI = previousApi;
+    },
+  };
+}
+
+test("committed draft writes request an Electron session storage flush", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const flushes = installStorageFlushStub();
+  try {
+    // No pending drafts: flushing does not issue an unnecessary IPC call.
+    flushComposerDrafts();
+    flushComposerDraft("chat-empty");
+    assert.equal(flushes.count, 0);
+
+    // Debounced typing batches multiple keystrokes and chats into a single flush.
+    saveComposerDraftText("chat-1", "Hello");
+    saveComposerDraftText("chat-1", "Hello world");
+    saveComposerDraftText("chat-2", "Second draft");
+    assert.equal(flushes.count, 0, "no flush before debounced commit");
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
+    assert.equal(flushes.count, 1, "one storage flush per committed batch");
+
+    // pagehide and beforeunload flush pending drafts and request storage flush.
+    saveComposerDraftText("chat-hide", "Leaving page");
+    window.dispatchEvent(new Event("pagehide"));
+    assert.equal(flushes.count, 2);
+
+    saveComposerDraftText("chat-unload", "Closing window");
+    window.dispatchEvent(new Event("beforeunload"));
+    assert.equal(flushes.count, 3);
+
+    // Single-chat flush (e.g. blur or chat switch) requests storage flush.
+    saveComposerDraftText("chat-switch", "Switching away");
+    flushComposerDraft("chat-switch");
+    assert.equal(flushes.count, 4);
+
+    // Direct writes (stageComposerText, markComposerSubmission, settleComposerSubmission) flush.
+    stageComposerText("chat-staged", "Follow-up");
+    assert.equal(flushes.count, 5);
+
+    markComposerSubmission("chat-submit", "Send me");
+    assert.equal(flushes.count, 6);
+
+    settleComposerSubmission("chat-submit", true, "Send me");
+    assert.equal(flushes.count, 7);
+
+    // Discarding a draft requests storage flush.
+    discardComposerDraft("chat-1");
+    assert.equal(flushes.count, 8);
+  } finally {
+    flushes.restore();
+  }
+});
+
+test("rejected storage flush promises are swallowed without failing draft writes", async () => {
+  const flushes = installStorageFlushStub(() => Promise.reject(new Error("window closing")));
+  try {
+    markComposerSubmission("chat-reject", "Still saved");
+    assert.equal(flushes.count, 1);
+    assert.equal(storedText("chat-reject"), "Still saved");
+    // Allow microtasks to settle to ensure no unhandledRejection escapes.
+    await Promise.resolve();
+  } finally {
+    flushes.restore();
+  }
 });
