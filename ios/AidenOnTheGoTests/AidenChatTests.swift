@@ -21609,4 +21609,380 @@ extension AidenChatTests {
         try await recoverOnce(model, mac, failing: "No answer")
         XCTAssertNotNil(model.presentedError, "The warning waited for the error to be read")
     }
+
+    func testOutcomeRecoveryMapsRetryableAndSwitchModelCategoriesOnNewestIdleAssistantOnly() {
+        for retryable in ["network", "timeout", "service_unavailable", "rate_limit", "interrupted", "output_limit"] {
+            let outcome = AidenMessageOutcome(status: .failed, category: retryable, attempts: 1, retryExhausted: true)
+            XCTAssertEqual(
+                AidenMessageOutcomeRecovery.action(for: outcome, isNewestIdleAssistant: true, canRetry: true, canSwitchModel: true),
+                .tryAgain,
+                "\(retryable) should offer Try again"
+            )
+            XCTAssertNil(
+                AidenMessageOutcomeRecovery.action(for: outcome, isNewestIdleAssistant: false, canRetry: true, canSwitchModel: true),
+                "Older messages must not show recovery actions"
+            )
+            XCTAssertNil(
+                AidenMessageOutcomeRecovery.action(for: outcome, isNewestIdleAssistant: true, canRetry: false, canSwitchModel: true),
+                "Read-only or busy chats must suppress Try again"
+            )
+        }
+
+        for modelBound in ["quota", "authentication", "invalid_request", "context_window", "context_management"] {
+            let outcome = AidenMessageOutcome(status: .failed, category: modelBound, attempts: 1, retryExhausted: false)
+            XCTAssertEqual(
+                AidenMessageOutcomeRecovery.action(for: outcome, isNewestIdleAssistant: true, canRetry: true, canSwitchModel: true),
+                .switchModel,
+                "\(modelBound) should offer Switch model"
+            )
+            XCTAssertNil(
+                AidenMessageOutcomeRecovery.action(for: outcome, isNewestIdleAssistant: true, canRetry: true, canSwitchModel: false),
+                "Surfaces without a model picker must hide Switch model"
+            )
+        }
+
+        let cancelled = AidenMessageOutcome(status: .cancelled, category: nil, attempts: nil, retryExhausted: nil)
+        XCTAssertNil(AidenMessageOutcomeRecovery.action(for: cancelled, isNewestIdleAssistant: true, canRetry: true, canSwitchModel: true))
+
+        let details = AidenMessageOutcomeRecovery.detailsText(
+            for: AidenMessageOutcome(status: .failed, category: "timeout", attempts: 2, retryExhausted: true)
+        )
+        XCTAssertTrue(details.contains("The reply stopped"))
+        XCTAssertTrue(details.contains("Category: timeout"))
+    }
+
+    func testHistoryPagingPolicyPrefetchesOnlyWhenScrolledNearTopAndIdle() {
+        XCTAssertTrue(
+            AidenHistoryPagingPolicy.shouldPrefetchEarlier(
+                distanceFromTop: 1200,
+                viewportHeight: 700,
+                contentHeight: 3000,
+                hasOlderMessages: true,
+                isLoading: false,
+                hasError: false,
+                isFollowingLatest: false
+            )
+        )
+        XCTAssertFalse(
+            AidenHistoryPagingPolicy.shouldPrefetchEarlier(
+                distanceFromTop: 1500,
+                viewportHeight: 700,
+                contentHeight: 3000,
+                hasOlderMessages: true,
+                isLoading: false,
+                hasError: false,
+                isFollowingLatest: false
+            ),
+            "More than two screens from the top should not prefetch yet"
+        )
+        XCTAssertFalse(
+            AidenHistoryPagingPolicy.shouldPrefetchEarlier(
+                distanceFromTop: 100,
+                viewportHeight: 700,
+                contentHeight: 3000,
+                hasOlderMessages: true,
+                isLoading: false,
+                hasError: false,
+                isFollowingLatest: true
+            ),
+            "Following the bottom must never trigger upward prefetch"
+        )
+        XCTAssertFalse(
+            AidenHistoryPagingPolicy.shouldPrefetchEarlier(
+                distanceFromTop: 100,
+                viewportHeight: 700,
+                contentHeight: 3000,
+                hasOlderMessages: true,
+                isLoading: false,
+                hasError: true,
+                isFollowingLatest: false
+            ),
+            "After a failure, wait for explicit Retry instead of tight-looping"
+        )
+        XCTAssertFalse(
+            AidenHistoryPagingPolicy.shouldPrefetchEarlier(
+                distanceFromTop: 0,
+                viewportHeight: 700,
+                contentHeight: 500,
+                hasOlderMessages: true,
+                isLoading: false,
+                hasError: false,
+                isFollowingLatest: false
+            ),
+            "Empty or single-page transcripts must not auto-prefetch"
+        )
+        XCTAssertFalse(
+            AidenHistoryPagingPolicy.shouldPrefetchEarlier(
+                distanceFromTop: 100,
+                viewportHeight: 700,
+                contentHeight: 3000,
+                hasOlderMessages: true,
+                isLoading: true,
+                hasError: false,
+                isFollowingLatest: false
+            ),
+            "In-flight paging must not double-fetch"
+        )
+        XCTAssertFalse(
+            AidenHistoryPagingPolicy.shouldPrefetchEarlier(
+                distanceFromTop: 100,
+                viewportHeight: 700,
+                contentHeight: 3000,
+                hasOlderMessages: false,
+                isLoading: false,
+                hasError: false,
+                isFollowingLatest: false
+            ),
+            "Transcripts without older pages must not prefetch"
+        )
+    }
+
+    func testDockActivitySummaryConsolidatesTasksAgentsAndBackgroundJobsIntoOneLine() throws {
+        let tasks = try JSONDecoder().decode(
+            AidenRemoteChatTaskProgress.self,
+            from: Data(
+                """
+                {"version":1,"chatId":"chat-1","availability":"ready","epoch":"epoch-1","revision":1,"updatedAt":"2026-10-05T12:00:00Z","tasks":[
+                  {"id":1,"subject":"Retry chunk","status":"in_progress","activeForm":"Retrying a timed-out chunk"},
+                  {"id":2,"subject":"Run tests","status":"pending"},
+                  {"id":3,"subject":"Report","status":"pending"}
+                ]}
+                """.utf8
+            )
+        )
+        let agents = try JSONDecoder().decode(
+            AidenRemoteChatAgentRoster.self,
+            from: Data(
+                """
+                {"version":1,"chatId":"chat-1","turnId":"turn-1","previousTurns":[],
+                 "availability":"ready","epoch":"epoch-1","revision":1,
+                 "updatedAt":"2026-10-05T12:00:00Z","agents":[
+                 {"agentId":"a1","depth":1,"revision":1,"role":"scout","label":"Builder",
+                  "taskPreview":"Build","state":"running","startedAt":"2026-10-05T12:00:00Z",
+                  "updatedAt":"2026-10-05T12:00:00Z","modelId":"model-a","turns":1,"tools":0,"tokens":10}]}
+                """.utf8
+            )
+        )
+
+        let combined = AidenDockActivitySummary.resolve(
+            taskProgress: tasks,
+            agentRoster: agents,
+            canReadTasks: true,
+            canReadAgents: true,
+            taskIsStale: false,
+            agentIsStale: false,
+            isRunning: true,
+            runningBackgroundJobs: 2
+        )
+        XCTAssertEqual(combined?.isActiveRunStatusLine, true)
+        XCTAssertEqual(combined?.text, "Retrying a timed-out chunk · 0 of 3 · Agents 1 active · 2 background")
+        XCTAssertEqual(combined?.destinations, [.tasks, .agents, .backgroundJobs])
+
+        let jobsOnly = AidenDockActivitySummary.resolve(
+            taskProgress: nil,
+            agentRoster: nil,
+            canReadTasks: false,
+            canReadAgents: false,
+            taskIsStale: false,
+            agentIsStale: false,
+            isRunning: false,
+            runningBackgroundJobs: 1
+        )
+        XCTAssertEqual(jobsOnly?.isActiveRunStatusLine, false)
+        XCTAssertEqual(jobsOnly?.text, "1 running in the background")
+        XCTAssertEqual(jobsOnly?.destinations, [.backgroundJobs])
+    }
+
+    func testBackSwipeGatePolicyArbitratesHorizontalCodeBlocksAgainstEdgePop() {
+        // Not overflowing -> never block back-swipe.
+        XCTAssertFalse(
+            AidenBackSwipeGatePolicy.shouldBlockBackSwipe(
+                contentOffsetX: 0,
+                leadingInset: 0,
+                contentWidth: 320,
+                viewportWidth: 360,
+                touchXInWindow: 100
+            )
+        )
+        // Overflowing and scrolled right -> always block back-swipe so user can scroll back left.
+        XCTAssertTrue(
+            AidenBackSwipeGatePolicy.shouldBlockBackSwipe(
+                contentOffsetX: 48,
+                leadingInset: 0,
+                contentWidth: 800,
+                viewportWidth: 360,
+                touchXInWindow: 10
+            )
+        )
+        // Overflowing at leading edge, touch at left screen edge -> allow back-swipe pop.
+        XCTAssertFalse(
+            AidenBackSwipeGatePolicy.shouldBlockBackSwipe(
+                contentOffsetX: 0,
+                leadingInset: 0,
+                contentWidth: 800,
+                viewportWidth: 360,
+                touchXInWindow: 12
+            )
+        )
+        // Overflowing at leading edge, touch mid-screen -> let horizontal scroll win over content pop.
+        XCTAssertTrue(
+            AidenBackSwipeGatePolicy.shouldBlockBackSwipe(
+                contentOffsetX: 0,
+                leadingInset: 0,
+                contentWidth: 800,
+                viewportWidth: 360,
+                touchXInWindow: 140
+            )
+        )
+    }
+
+    func testMessageWebLinksExtractsSafeWebURLsAndDropsBlockedSchemes() {
+        let urls = AidenMessageWebLinks.extract(
+            from: "Check https://example.com/docs and itms-apps://apps.apple.com/app/id1 and https://apple.com/ios"
+        )
+        XCTAssertEqual(urls.map(\.absoluteString), ["https://example.com/docs", "https://apple.com/ios"])
+        XCTAssertTrue(AidenMessageWebLinks.extract(from: "No links here").isEmpty)
+    }
+
+    @MainActor
+    func testMessagesRevisionBumpsOnlyOnTranscriptMutationsAndDrivesSettledRowsEquality() async throws {
+        let fixture = AidenChatMessagesWindowHTTPFixture(
+            messages: windowMessages(1...120), revision: "window-r1", advertisesWindow: true
+        )
+        let (model, root) = try await windowedChatModel(fixture: fixture)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            AidenChatProgressLifecycleURLProtocol.reset()
+        }
+
+        let initialRevision = model.messagesRevision
+        await model.load(observeProgress: false)
+        let afterLoadRevision = model.messagesRevision
+        XCTAssertGreaterThan(afterLoadRevision, initialRevision, "Loading transcript messages must bump messagesRevision")
+
+        let beforeStreamingRows = AidenSettledMessageRows(
+            model: model,
+            chat: model.chat,
+            messagesRevision: model.messagesRevision,
+            presentationStyle: .workspace,
+            readAloudCandidateID: nil,
+            readAloudActiveID: nil
+        )
+        // Per-token streaming updates must not bump messagesRevision or invalidate settled rows.
+        model.replaceLiveText("Streaming token delta...")
+        XCTAssertEqual(model.messagesRevision, afterLoadRevision)
+        let duringStreamingRows = AidenSettledMessageRows(
+            model: model,
+            chat: model.chat,
+            messagesRevision: model.messagesRevision,
+            presentationStyle: .workspace,
+            readAloudCandidateID: nil,
+            readAloudActiveID: nil
+        )
+        XCTAssertEqual(beforeStreamingRows, duringStreamingRows)
+
+        // Prepending an earlier page must bump messagesRevision and invalidate settled rows.
+        await model.loadEarlierMessages(isAutomatic: true)
+        XCTAssertGreaterThan(model.messagesRevision, afterLoadRevision)
+        let afterPagingRows = AidenSettledMessageRows(
+            model: model,
+            chat: model.chat,
+            messagesRevision: model.messagesRevision,
+            presentationStyle: .workspace,
+            readAloudCandidateID: nil,
+            readAloudActiveID: nil
+        )
+        XCTAssertNotEqual(beforeStreamingRows, afterPagingRows)
+    }
+
+    @MainActor
+    func testAutomaticHistoryPagingFailureRecordsInlineErrorWithoutPoppingAlert() async throws {
+        let fixture = AidenChatMessagesWindowHTTPFixture(
+            messages: windowMessages(1...120), revision: "window-r1", advertisesWindow: true
+        )
+        let failPaging = OSAllocatedUnfairLock(initialState: false)
+        defer {
+            AidenChatProgressLifecycleURLProtocol.reset()
+        }
+        let initial = AidenChat(
+            id: "chat-progress-lifecycle", workspaceId: "workspace-1", title: "Windowed",
+            providerId: nil, modelId: nil, messages: [],
+            createdAt: Self.windowDate, updatedAt: Self.windowDate, revision: "window-r0"
+        )
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied,
+            initialChat: initial,
+            responseOverride: { request in
+                if request.url?.path.hasSuffix("/messages") == true,
+                   request.url?.query?.contains("before=") == true,
+                   failPaging.withLock({ $0 }) {
+                    let payload = Data(#"{"error":{"code":"internal_error","message":"Temporary outage","requestId":"req_page","retryable":true}}"#.utf8)
+                    return (503, "application/json", payload)
+                }
+                return fixture.response(request)
+            }
+        )
+
+        await model.load(observeProgress: false)
+        XCTAssertTrue(model.hasOlderMessages)
+        XCTAssertNil(model.earlierMessagesError)
+
+        failPaging.withLock { $0 = true }
+        await model.loadEarlierMessages(isAutomatic: true)
+        XCTAssertNotNil(model.earlierMessagesError, "Automatic paging failure should show inline Retry state")
+        XCTAssertNil(model.presentedError, "Automatic paging failure must not pop a modal alert")
+
+        failPaging.withLock { $0 = false }
+        await model.loadEarlierMessages(isAutomatic: false)
+        XCTAssertNil(model.earlierMessagesError, "Successful Retry clears inline paging error")
+        XCTAssertEqual(model.chat.messages.first?.id, "m21")
+    }
+
+    @MainActor
+    func testSendRecoveryContinuePreservesDraftAndClearsSendArrivalOnRollback() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let capturedText = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied,
+            responseOverride: { request in
+                guard request.httpMethod == "POST",
+                      request.url?.path.hasSuffix("/turns") == true else { return nil }
+                let bodyData: Data? = if let body = request.httpBody {
+                    body
+                } else if let stream = request.httpBodyStream {
+                    {
+                        stream.open()
+                        defer { stream.close() }
+                        var data = Data()
+                        var buffer = [UInt8](repeating: 0, count: 4_096)
+                        while stream.hasBytesAvailable {
+                            let read = stream.read(&buffer, maxLength: buffer.count)
+                            if read <= 0 { break }
+                            data.append(buffer, count: read)
+                        }
+                        return data
+                    }()
+                } else {
+                    nil
+                }
+                if let bodyData,
+                   let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
+                   let text = json["text"] as? String {
+                    capturedText.withLock { $0 = text }
+                }
+                // Non-retryable refusal rolls back the optimistic message cleanly.
+                let payload = Data(#"{"error":{"code":"invalid_request","message":"Refused","requestId":"req_1","retryable":false}}"#.utf8)
+                return (400, "application/json", payload)
+            }
+        )
+        await model.load(observeProgress: false)
+        model.draft = "Unsent composer draft"
+        XCTAssertTrue(model.canSendRecoveryContinue)
+
+        await model.sendRecoveryContinue()
+
+        XCTAssertEqual(capturedText.withLock { $0 }, "Continue")
+        XCTAssertEqual(model.draft, "Unsent composer draft", "Recovery Continue must never clobber an unsent composer draft")
+        XCTAssertTrue(model.sendArrival.activeIDs.isEmpty, "Failed send rollback must clear stale sendArrival IDs")
+    }
 }

@@ -173,4 +173,30 @@ final class AidenChatTitleBarTests: XCTestCase {
         XCTAssertNotEqual(reading.kind, AidenChatTitleStatus("Paused", tone: .warning).kind)
         XCTAssertNotEqual(reading.kind, AidenChatTitleStatus("Failed", tone: .danger).kind)
     }
+
+    func testBotStatusCarriesOptionalStartedAtForElapsedTimer() {
+        let started = Date(timeIntervalSince1970: 1_793_123_456)
+        let running = AidenChatTitleStatus.bot(
+            state: .running,
+            statusWord: "Reading…",
+            waitsForYou: false,
+            purpose: "Helper",
+            startedAt: started
+        )
+        XCTAssertEqual(
+            running,
+            AidenChatTitleStatus("Reading", tone: .accent, isActive: true, startedAt: started)
+        )
+        let preparing = AidenChatTitleStatus.bot(
+            state: .idle,
+            statusWord: "Getting ready",
+            waitsForYou: false,
+            purpose: "Helper",
+            startedAt: started
+        )
+        XCTAssertEqual(
+            preparing,
+            AidenChatTitleStatus("Getting ready", tone: .accent, isActive: true, startedAt: started)
+        )
+    }
 }

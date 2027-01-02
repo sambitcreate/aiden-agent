@@ -171,8 +171,10 @@ final class AidenChatViewModel {
     }
     func discardPendingSend() async {
         guard !isStarting, !isSubmittingRunInput, let session = draftSession else { return }
+        let discardedKey = pendingSend?.key
         do {
             try await pendingSendCoordinator.discard(session: session)
+            if let discardedKey { recoveryContinueAttemptKeys.remove(discardedKey) }
             // The chip may have shown what the dismissed send meant to keep;
             // with it gone the chat follows its own model and level again.
             resolveModelSelection()
@@ -211,7 +213,45 @@ final class AidenChatViewModel {
     @ObservationIgnored private var uploadRevocationTask: Task<Void, Never>?
     private(set) var isPreparingAttachments = false
 
-    private(set) var chat: AidenChat
+    private(set) var chat: AidenChat {
+        didSet {
+            if chat.messages != oldValue.messages || chat.forkedFrom?.summary != oldValue.forkedFrom?.summary {
+                messagesRevision &+= 1
+            }
+        }
+    }
+    /// Monotonic revision bumped only when `chat.messages` or its fork summary
+    /// changes, so `AidenSettledMessageRows.==` skips settled-row re-diffing in
+    /// O(1) while streaming tokens update `liveText`.
+    private(set) var messagesRevision: UInt64 = 0
+    /// Tracks recently sent user message and image attachment IDs so only
+    /// freshly sent items play the composer-to-transcript arrival transition.
+    let sendArrival = AidenSendArrivalTracker()
+    @ObservationIgnored private var sendArrivalCompletionTasks: [String: Task<Void, Never>] = [:]
+    /// Attempt keys belonging to one-tap `"Continue"` recovery sends so an
+    /// automatic HTTP 429 retry never clears or consumes an unrelated draft.
+    @ObservationIgnored private var recoveryContinueAttemptKeys: Set<UUID> = []
+    /// Defers clearing a completed arrival ID until after the settle transition
+    /// finishes so `.onAppear` never mutates `@Observable activeIDs` synchronously
+    /// during the arrival frame and triggers a redundant settled-row re-diff.
+    func scheduleSendArrivalCompletion(_ id: String, delay: Duration = .milliseconds(350)) {
+        guard sendArrival.activeIDs.contains(id), sendArrivalCompletionTasks[id] == nil else { return }
+        sendArrivalCompletionTasks[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.sendArrivalCompletionTasks.removeValue(forKey: id)
+            self.sendArrival.complete(id)
+        }
+    }
+
+    private func clearSendArrival(messageID: String, attachments: [AidenAttachmentReference]) {
+        sendArrivalCompletionTasks.removeValue(forKey: messageID)?.cancel()
+        sendArrival.complete(messageID)
+        for attachment in attachments where attachment.kind == .image {
+            sendArrivalCompletionTasks.removeValue(forKey: attachment.id)?.cancel()
+            sendArrival.complete(attachment.id)
+        }
+    }
     private(set) var catalog: AidenModelCatalog?
     @ObservationIgnored private var catalogETag: String?
     /// A catalog read has finished, landed or failed. Home's Send waits for
@@ -221,6 +261,8 @@ final class AidenChatViewModel {
     /// The Mac holds visible messages older than the first one on screen.
     private(set) var hasOlderMessages = false
     private(set) var isLoadingEarlierMessages = false
+    /// Inline retryable error from the last upward history page fetch.
+    private(set) var earlierMessagesError: String?
     /// Set once a newest-transcript read has settled what is on screen, so a
     /// later refresh keeps earlier pages the reader loaded.
     @ObservationIgnored private var hasSettledTranscriptWindow = false
@@ -574,6 +616,7 @@ final class AidenChatViewModel {
         stagingWorkerTasks.values.forEach { $0.cancel() }
         runInputReceiptTask?.cancel()
         suggestionReads.values.forEach { $0.task?.cancel() }
+        sendArrivalCompletionTasks.values.forEach { $0.cancel() }
         // uploadRevocationTask is left running on purpose: it hands a revoked
         // credential to the coordinator, which must purge the upload whether
         // or not this chat is still open. attachmentCleanupTasks hold self
@@ -585,6 +628,11 @@ final class AidenChatViewModel {
         // Redact published content synchronously with lifetime invalidation.
         chat.messages = []
         hasOlderMessages = false
+        earlierMessagesError = nil
+        sendArrivalCompletionTasks.values.forEach { $0.cancel() }
+        sendArrivalCompletionTasks.removeAll()
+        recoveryContinueAttemptKeys.removeAll()
+        sendArrival.reset()
         draftPersistenceTask?.cancel()
         draftPersistenceTask = nil
         draftSession = nil
@@ -824,6 +872,12 @@ final class AidenChatViewModel {
 
     var canSend: Bool {
         (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty) && canTakeTurn
+    }
+
+    /// True when the chat is idle and connected enough to send a one-tap
+    /// `"Continue"` recovery turn without touching the composer's draft.
+    var canSendRecoveryContinue: Bool {
+        canTakeTurn
     }
 
     /// Everything Send needs besides something to send.
@@ -1798,21 +1852,39 @@ final class AidenChatViewModel {
     }
 
     func send(retry: Bool = false) async {
-        await send(retry: retry, automatic: false, authority: nil)
+        await send(retry: retry, automatic: false, authority: nil, overrideText: nil)
+    }
+
+    /// Sends a one-tap `"Continue"` message to recover a failed or interrupted
+    /// turn without modifying or clearing any text currently in the composer.
+    func sendRecoveryContinue() async {
+        await send(retry: false, automatic: false, authority: nil, overrideText: "Continue")
     }
 
     /// `authority` is the pairing that authorized an automatic resend; it is
     /// never swapped for a newer pairing of the same Mac.
-    private func send(retry: Bool, automatic: Bool, authority: AidenRemoteRequestContext?) async {
+    private func send(
+        retry: Bool,
+        automatic: Bool,
+        authority: AidenRemoteRequestContext?,
+        overrideText: String? = nil
+    ) async {
         if retry, let mode = pendingSend?.inputMode { await submitRunInput(mode, retry: true); return }
         guard !isReadOnlyPresentation else { return }
         let retryAttempt = retry ? pendingSend : nil
-        guard retry ? canRetrySend : canSend else { return }
-        let text = retryAttempt?.request.text ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFreshRecoveryContinue = overrideText != nil && retryAttempt == nil
+        let isRecoveryContinue = isFreshRecoveryContinue
+            || retryAttempt.map { recoveryContinueAttemptKeys.contains($0.key) } == true
+        if isFreshRecoveryContinue {
+            guard canTakeTurn else { return }
+        } else {
+            guard retry ? canRetrySend : canSend else { return }
+        }
+        let text = retryAttempt?.request.text ?? overrideText ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
         switch aidenImageSendRecovery(
             isBotChat: chat.isBotChat,
             acceptsImages: acceptsImageAttachments,
-            hasPendingImage: pendingAttachments.contains(where: { $0.kind == .image })
+            hasPendingImage: !isRecoveryContinue && pendingAttachments.contains(where: { $0.kind == .image })
         ) {
         case .proceed:
             break
@@ -1825,7 +1897,7 @@ final class AidenChatViewModel {
         }
         // The chat stopped qualifying while the chip was on: keep the message
         // rather than send it to the main checkout.
-        if retryAttempt == nil, startsInNewWorktree, !offersNewWorktree {
+        if retryAttempt == nil, !isRecoveryContinue, startsInNewWorktree, !offersNewWorktree {
             startsInNewWorktree = false
             presentedError = AidenNewWorktreeCopy.noLongerOffered
             return
@@ -1834,8 +1906,10 @@ final class AidenChatViewModel {
               coordinator.isLive(context) else { return }
         // A saved send is only ever sent with the device credential it was made under.
         if let retryAttempt, retryAttempt.deviceId != context.deviceId { return }
-        let submittedAttachments = retryAttempt?.attachments ?? pendingAttachments
-        let submittedSkill = selectedSkill
+        let submittedAttachments: [AidenAttachmentReference] = isRecoveryContinue
+            ? []
+            : (retryAttempt?.attachments ?? pendingAttachments)
+        let submittedSkill = isRecoveryContinue ? nil : selectedSkill
         let modelSelection = turnModelSelection
         // A pick the person made here asks the Mac to keep the level as the
         // chat's own, and so does a new chat's first send: the Mac stores no
@@ -1866,7 +1940,7 @@ final class AidenChatViewModel {
             skill: submittedSkill.map(AidenSkillInvocation.init(entry:)),
             saveSelection: savesSelection
         )
-        let makesWorktree = retryAttempt == nil && startsInNewWorktree && offersNewWorktree
+        let makesWorktree = retryAttempt == nil && !isRecoveryContinue && startsInNewWorktree && offersNewWorktree
         let previousUpdatedAt = chat.updatedAt
         let optimisticID = "local-\(UUID().uuidString.lowercased())"
         let now = Date()
@@ -1901,12 +1975,20 @@ final class AidenChatViewModel {
             if !isRemoved, coordinator.isLive(context), chat.isTitlePending { schedulePendingTitleRefresh(context: context) }
         }
         handleAlert(.runStarted)
-        draftPersistenceTask?.cancel()
-        suppressesDraftPersistence = true
-        if retryAttempt == nil || draft == text { draft = "" }
-        suppressesDraftPersistence = false
+        if !isRecoveryContinue {
+            draftPersistenceTask?.cancel()
+            suppressesDraftPersistence = true
+            if retryAttempt == nil || draft == text { draft = "" }
+            suppressesDraftPersistence = false
+        }
         let clearedDraftGeneration = draftGeneration
-        pendingAttachments = retryAttempt == nil ? [] : pendingAttachments.filter { attachment in !submittedAttachments.contains { $0.id == attachment.id } }
+        if !isRecoveryContinue {
+            pendingAttachments = retryAttempt == nil ? [] : pendingAttachments.filter { attachment in !submittedAttachments.contains { $0.id == attachment.id } }
+        }
+        sendArrival.markSent(optimisticID)
+        for attachment in optimisticMessage.attachments ?? [] where attachment.kind == .image {
+            sendArrival.markSent(attachment.id)
+        }
         chat.messages.append(optimisticMessage)
         chat.updatedAt = now
         streamState = .queued
@@ -1918,6 +2000,7 @@ final class AidenChatViewModel {
             startsWhereNewChatsStart: startsWhereNewChatsStart,
             newChatStart: newChatStart
         )
+        if isRecoveryContinue { recoveryContinueAttemptKeys.insert(attempt.key) }
         modelPick.handle(retryAttempt == nil ? .sendBuilt(attempt.key) : .sendRetried(attempt.key))
         sendInFlight = attempt
         defer { if sendInFlight?.key == attempt.key { sendInFlight = nil } }
@@ -1926,13 +2009,16 @@ final class AidenChatViewModel {
         /// the send (New worktree waits on a fetch), so anything typed meanwhile
         /// stays beside it.
         func restoreFailedSend() {
+            clearSendArrival(messageID: optimisticID, attachments: submittedAttachments)
             chat.messages.removeAll { $0.id == optimisticID }
             chat.updatedAt = previousUpdatedAt
-            draft = AidenDraftSendReconciliation.failedDraft(submitted: text, current: draft)
-            pendingAttachments = AidenDraftSendReconciliation.failedAttachments(
-                submitted: submittedAttachments,
-                current: pendingAttachments
-            )
+            if !isRecoveryContinue {
+                draft = AidenDraftSendReconciliation.failedDraft(submitted: text, current: draft)
+                pendingAttachments = AidenDraftSendReconciliation.failedAttachments(
+                    submitted: submittedAttachments,
+                    current: pendingAttachments
+                )
+            }
             streamState = nil
         }
         /// A revoked machine's chat stays on screen until the person leaves it,
@@ -1942,6 +2028,7 @@ final class AidenChatViewModel {
         func returnToRevokedChat(told: Bool = false) async -> Bool {
             guard !isRemoved, coordinator.isRetained(context), told || isOwnerRevoked else { return false }
             restoreFailedSend()
+            recoveryContinueAttemptKeys.remove(attempt.key)
             await pendingSendCoordinator.clearAfterRevocation(key: attempt.key, session: draftSession)
             presentedError = AidenDockCopy.machineRevoked
             coordinator.haptics.play(.error, scope: hapticScope)
@@ -2086,7 +2173,8 @@ final class AidenChatViewModel {
                 }
                 accepted = (try? await cache.saveActiveStream(stream, instanceId: instanceId, chatId: chat.id, chatWriteToken: acceptedWriteToken)) ?? true
                 guard accepted else { return }
-                if let draftSession,
+                if !isRecoveryContinue,
+                   let draftSession,
                    draftGeneration == clearedDraftGeneration,
                    draft.isEmpty {
                     _ = try? await draftStore.save("", session: draftSession)
@@ -2112,6 +2200,7 @@ final class AidenChatViewModel {
                     await liveActivities.updateStatus(instanceID: instanceId, streamID: stream.streamId, state: .cancelled)
                 }
                 if coordinator.isLive(context) {
+                    clearSendArrival(messageID: optimisticID, attachments: submittedAttachments)
                     chat.messages.removeAll { $0.id == optimisticID }
                     streamState = nil
                 }
@@ -2119,13 +2208,14 @@ final class AidenChatViewModel {
             }
             guard !isRemoved else { return }
             pendingSendCoordinator.markAccepted(resetTurnAttempts: true)
+            recoveryContinueAttemptKeys.remove(attempt.key)
             continueInNewChatRefusal = nil
             if chat.messages.contains(where: { $0.id == optimisticID }) {
                 messageRenderIDs[response.message.id] = optimisticID
             }
             chat = acceptedChat
-            if retryAttempt == nil { selectedSkill = nil }
-            if retryAttempt != nil, draft == text || draft.hasPrefix(text + "\n\n") { consumeRunInputDraft(text) }
+            if retryAttempt == nil, !isRecoveryContinue { selectedSkill = nil }
+            if retryAttempt != nil, !isRecoveryContinue, draft == text || draft.hasPrefix(text + "\n\n") { consumeRunInputDraft(text) }
             guard coordinator.isLive(context) else {
                 // The Mac has the message, but this phone can't follow the reply:
                 // another request found it revoked, or it was paired again.
@@ -2167,6 +2257,9 @@ final class AidenChatViewModel {
                    onReplaced: { freshKey in
                        // The resend still loses to a pick made while it waited.
                        self.modelPick.handle(.sendRekeyed(attempt.key, to: freshKey))
+                       if self.recoveryContinueAttemptKeys.remove(attempt.key) != nil {
+                           self.recoveryContinueAttemptKeys.insert(freshKey)
+                       }
                    },
                    onRetry: { [weak self] in
                        await self?.send(retry: true, automatic: true, authority: context)
@@ -2178,6 +2271,7 @@ final class AidenChatViewModel {
             if case AidenRemoteClientError.server(let status, let body) = error,
                AidenDraftSendReconciliation.refusalSettlesSend(status: status, code: body.code),
                let session = draftSession {
+                recoveryContinueAttemptKeys.remove(attempt.key)
                 await pendingSendCoordinator.settleDefinitiveRefusal(key: attempt.key, session: session)
             }
             continueInNewChatRefusal = AidenContinueInNewChatRefusal(error: error)
@@ -2895,6 +2989,7 @@ final class AidenChatViewModel {
             if lastRunInputAttempt == attempt { lastRunInputAttempt = nil }
             if AidenRunInputPresentation.consumesDraft(result) {
                 if retry { consumeRunInputDraft(text) } else { persistDraftNow() }
+                explicitSendCount &+= 1
                 if let receipt = AidenRunInputPresentation.receipt(for: result) {
                     showRunInputReceipt(receipt)
                 }
@@ -4228,6 +4323,7 @@ final class AidenChatViewModel {
             }
         ) else { return false }
         hasOlderMessages = hasOlder
+        if !hasOlder { earlierMessagesError = nil }
         hasSettledTranscriptWindow = true
         scheduleVisualSnapshotRefresh(context: context)
         return true
@@ -4292,12 +4388,13 @@ final class AidenChatViewModel {
 
     /// Page back one window from the oldest message on screen. If the Mac no
     /// longer has that message (`revision_conflict`), reload from the newest.
-    func loadEarlierMessages() async {
+    func loadEarlierMessages(isAutomatic: Bool = false) async {
         guard !isReadOnlyFixture, hasOlderMessages, !isLoadingEarlierMessages, !isRemoved,
               ownerServer?.supportsChatMessagesWindow == true,
               let context = liveOwner,
               coordinator.isLive(context),
               let cursor = AidenTranscriptWindowing.earlierCursor(in: chat.messages) else { return }
+        earlierMessagesError = nil
         isLoadingEarlierMessages = true
         defer { isLoadingEarlierMessages = false }
         do {
@@ -4312,6 +4409,7 @@ final class AidenChatViewModel {
             let presentation = AidenTranscriptWindowing.prepending(page, to: chat.messages)
             chat.messages = presentation.messages
             hasOlderMessages = presentation.hasOlder
+            earlierMessagesError = nil
         } catch let error where aidenIsCancellation(error) {
             return
         } catch {
@@ -4320,7 +4418,10 @@ final class AidenChatViewModel {
             if Self.isRevisionConflict(error) {
                 await reloadLatestTranscriptWindow(context: context)
             } else {
-                presentedError = error.localizedDescription
+                earlierMessagesError = error.localizedDescription
+                if !isAutomatic {
+                    presentedError = error.localizedDescription
+                }
             }
         }
     }
