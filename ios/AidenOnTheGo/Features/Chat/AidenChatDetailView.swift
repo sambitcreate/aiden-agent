@@ -759,12 +759,9 @@ struct AidenChatDetailView: View {
     private var chatStack: some View {
         ZStack(alignment: .bottom) {
             AidenTranscriptScaffold(dock: dock, showsMachineSubtitle: !showsTitleCapsule) { transcript }
-                // A Bot's name hangs under its avatar in the bar, and a
-                // Workspace chat's plain leading title + status sits cleanly
-                // below the nav bar so it scales across every Dynamic Type
-                // size without UINavigationBar's height clamp. Always applied,
-                // empty elsewhere, so the transcript isn't rebuilt on load.
-                .safeAreaBar(edge: .top, spacing: 0) { stackedChatTitle }
+                // A Bot's name hangs under its avatar in the bar. Always applied,
+                // empty elsewhere, so the transcript isn't rebuilt when it loads.
+                .safeAreaBar(edge: .top, spacing: 0) { stackedBotTitle }
             AidenAttachmentPickerOverlay(
                 picker: attachmentPicker,
                 attachmentCapacity: attachmentCapacity,
@@ -1314,8 +1311,9 @@ struct AidenChatDetailView: View {
     }
 
     /// The chat header: for Bots, the face in the middle and More on the right;
-    /// for Workspace chats, a leading plain title over status and a trailing
-    /// native More menu (including no-workspace chats).
+    /// for Workspace chats, a centred glass title capsule in the navigation bar
+    /// whose tap opens the chat's native actions menu (no trailing avatar or
+    /// ellipsis button).
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         if let coordinator, let botToolsModel {
@@ -1325,12 +1323,9 @@ struct AidenChatDetailView: View {
             ToolbarItem(placement: .topBarTrailing) { sessionSheetButton }
         } else if model.chat.botId == nil, coordinator != nil {
             ToolbarItem(placement: .principal) {
-                Color.clear
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
+                workspaceTitleMenu
             }
             .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .topBarTrailing) { workspaceMoreMenu }
         }
     }
 
@@ -1355,22 +1350,16 @@ struct AidenChatDetailView: View {
         )
     }
 
-    /// Native More menu for Workspace chats (including chats without a folder).
-    private var workspaceMoreMenu: some View {
-        Menu {
-            AidenSessionMenuContent(
-                config: sessionSheetConfig,
-                actions: AidenSessionActions { runSessionAction($0) }
-            )
-        } label: {
-            Label("More", systemImage: AidenChromeSymbols.overflowMenu)
-                .font(.body.weight(.semibold))
-                .contentShape(Circle())
-        }
-        .buttonBorderShape(.circle)
-        .accessibilityLabel("More")
-        .accessibilityHint("Shows this chat’s actions")
-        .accessibilityIdentifier("chat-avatar")
+    /// Centred glass title capsule for Workspace chats; tapping it opens the
+    /// chat's native actions menu (including chats without a folder).
+    private var workspaceTitleMenu: some View {
+        AidenChatTitleMenu(
+            title: model.chat.displayTitle,
+            status: workspaceTitleStatus,
+            accessibilityHint: String(localized: "Opens chat options"),
+            config: sessionSheetConfig,
+            actions: AidenSessionActions { runSessionAction($0) }
+        )
     }
 
     private var sessionSheetButton: some View {
@@ -1447,24 +1436,11 @@ struct AidenChatDetailView: View {
         }
     }
 
-    /// The Bot's name capsule under its avatar, or a Workspace chat's plain
-    /// leading title and coloured status line below the nav bar.
+    /// The Bot's name capsule under its avatar, once the Bot's tools are known.
     @ViewBuilder
-    private var stackedChatTitle: some View {
+    private var stackedBotTitle: some View {
         if let coordinator, let botToolsModel {
             AidenChatStackedTitle(capsule: botHeaderPill(coordinator: coordinator, model: botToolsModel))
-        } else if model.chat.botId == nil, coordinator != nil {
-            AidenChatTitleCapsule(
-                title: model.chat.displayTitle,
-                status: workspaceTitleStatus,
-                style: .plain,
-                accessibilityHint: "Shows this chat’s actions"
-            ) {
-                _ = sessionSheetHandoff.handle(.opened(true))
-            }
-            .padding(.horizontal, AidenSpacing.xl)
-            .padding(.bottom, AidenSpacing.xs)
-            .background { palette.canvas.ignoresSafeArea(edges: .top) }
         }
     }
 
