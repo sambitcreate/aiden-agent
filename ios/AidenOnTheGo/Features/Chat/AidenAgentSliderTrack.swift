@@ -462,17 +462,17 @@ private struct AidenAgentSliderThumbPlace: ViewModifier {
     @AnimatableIgnored var closing: Animation?
 
     func body(content: Content) -> some View {
-        let x = limits.map { AidenAgentSliderRail.held(x, in: $0) } ?? x
-        drawn.place = x
+        let placed = limits.map { AidenAgentSliderRail.held(x, in: $0) } ?? x
+        drawn.place = placed
         drawn.target = target
-        glide.drew(x + drawn.behind - target)
+        glide.drew(placed + drawn.behind - target)
         return content
             .animation(closing) { thumb in
                 thumb.modifier(AidenAgentSliderLeapOffset(
                     closed: count, count: count, distance: distance, drawn: drawn, glide: glide
                 ))
             }
-            .position(x: x, y: AidenAgentSliderRail.thumbSize / 2)
+            .position(x: placed, y: AidenAgentSliderRail.thumbSize / 2)
     }
 }
 
