@@ -166,19 +166,18 @@ test("Settings lists the built-in keys below the ones you can change, and its se
       <ShortcutSettings />
     </QueryClientProvider>,
   );
-  const builtIn = await screen.findByRole("heading", { name: "Built-in keys" });
-  const group = builtIn.closest("section")!;
-  assert.ok(within(group).getByText("Allow once"));
-  assert.ok(within(group).getByText("Next / previous area"));
-  assert.match(group.textContent ?? "", /lists every key at once/u, "points to the ⌘/ list");
+  const builtInTrigger = await screen.findByRole("button", { name: /Built-in keys/u });
+  assert.equal(builtInTrigger.getAttribute("aria-expanded"), "false");
+  const panelId = builtInTrigger.getAttribute("aria-controls")!;
+  const panel = document.getElementById(panelId)!;
+  assert.ok(within(panel).getByText("Allow once"));
+  assert.ok(within(panel).getByText("Next / previous area"));
+  assert.match(panel.textContent ?? "", /lists every key at once/u, "points to the ⌘/ list");
   fireEvent.change(screen.getByRole("searchbox", { name: "Search keyboard shortcuts" }), {
     target: { value: "approval" },
   });
-  assert.ok(
-    within(screen.getByRole("heading", { name: "Built-in keys" }).closest("section")!).getByText(
-      "Allow once",
-    ),
-  );
+  assert.equal(builtInTrigger.getAttribute("aria-expanded"), "true");
+  assert.ok(within(panel).getByText("Allow once"));
   assert.equal(screen.queryByText("Next / previous area"), null);
   queryClient.clear();
 });
@@ -193,7 +192,7 @@ test("Settings offers the design mode shortcut only while design mode is on", as
         </AppCapabilitiesProvider>
       </QueryClientProvider>,
     );
-    await screen.findByRole("heading", { name: "Built-in keys" });
+    await screen.findByRole("button", { name: /Built-in keys/u });
     assert.equal(
       screen.queryByText("Toggle design mode") !== null,
       designMode,
@@ -277,7 +276,8 @@ test("Settings shows Composer shortcuts as editable rows, records bare Return, a
   assert.ok(within(composerGroup).getByText("Insert new line"));
   assert.ok(within(composerGroup).getByText("Alternate busy send"));
 
-  const builtInGroup = screen.getByRole("heading", { name: "Built-in keys" }).closest("section")!;
+  const builtInTrigger = screen.getByRole("button", { name: /Built-in keys/u });
+  const builtInGroup = document.getElementById(builtInTrigger.getAttribute("aria-controls")!)!;
   assert.equal(within(builtInGroup).queryByText("Send / new line"), null);
 
   // Recording bare Return on Insert new line conflicts with Send message and offers Replace.

@@ -1,12 +1,15 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Keyboard, RotateCcw, X } from "lucide-react";
-import { Badge, Button, Callout, FieldSet, Switch, Text, toast } from "../ui";
+import { AlertTriangle, Keyboard, RotateCcw } from "lucide-react";
+import { Badge, Button, Callout, FieldSet, SettingsDisclosure, Switch, Text } from "../ui";
 import { ListSearchField } from "../list-search-field";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { shortcutApi } from "../../lib/ipc";
+import { stripIpcErrorPrefix } from "../../lib/ipc-error";
 import { queryKeys, useShortcuts } from "../../lib/queries";
+import { useSettingsSaveQueue } from "../../lib/use-settings-save";
 import {
   COMMANDS,
   acceleratorFromKeyboardEvent,
@@ -28,11 +31,17 @@ function RuntimeBadge({
   command: CommandDefinition;
   snapshot: KeybindingSnapshot;
 }) {
-  if (!command.global) return <Badge>In app</Badge>;
+  if (!command.global) return null;
   const status = snapshot.global.find((entry) => entry.commandId === command.id);
   if (status?.state === "active") return <Badge color="green">Global · Active</Badge>;
   if (status?.state === "unavailable") return <Badge color="red">Global · Unavailable</Badge>;
   return <Badge>Global · Off</Badge>;
+}
+
+function isCommandCustomized(command: CommandDefinition, snapshot: KeybindingSnapshot): boolean {
+  if (!(command.id in snapshot.overrides.commands)) return false;
+  const defaultEffectiveBinding = command.defaultEnabled === false ? null : command.defaultBinding;
+  return snapshot.effective[command.id] !== defaultEffectiveBinding;
 }
 
 function ShortcutRow({
@@ -58,12 +67,7 @@ function ShortcutRow({
     command.defaultBinding !== null;
   const overridden = command.id in snapshot.overrides.commands;
   const status = snapshot.global.find((entry) => entry.commandId === command.id);
-  const source =
-    binding === null
-      ? "Disabled"
-      : !overridden || binding === command.defaultBinding
-        ? "Default"
-        : "Custom";
+  const customized = isCommandCustomized(command, snapshot);
   const recorderRef = React.useRef<HTMLButtonElement>(null);
 
   React.useEffect(() => {
@@ -95,7 +99,13 @@ function ShortcutRow({
           <div className="flex flex-wrap items-center gap-2">
             <Text variant="strong">{command.title}</Text>
             <RuntimeBadge command={command} snapshot={snapshot} />
-            <Badge>{source}</Badge>
+            {customized ? (
+              binding === null ? (
+                <Badge>Disabled</Badge>
+              ) : (
+                <Badge color="blue">Custom</Badge>
+              )
+            ) : null}
           </div>
           <Text as="p" variant="small" color="secondary" className="mt-0.5 max-w-[38rem]">
             {command.description}
@@ -182,84 +192,110 @@ export function ShortcutSettings() {
   const shortcuts = useShortcuts();
   const [query, setQuery] = React.useState("");
   const [recordingId, setRecordingId] = React.useState<CommandId | null>(null);
-  const [savingId, setSavingId] = React.useState<CommandId | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  const recordingRef = React.useRef<CommandId | null>(null);
+  const [recordingError, setRecordingError] = React.useState<string | null>(null);
   const [pendingReplacement, setPendingReplacement] = React.useState<{
     commandId: CommandId;
     binding: string;
   } | null>(null);
+  const [manualOpen, setManualOpen] = React.useState({ inApp: false, builtIn: false });
+  const [searchClosed, setSearchClosed] = React.useState({
+    query: "",
+    inApp: false,
+    builtIn: false,
+  });
 
-  // One shortcut change saves at a time. A change made while one is saving is ignored, not queued: the rows only
-  // move to what main confirms, so an ignored press leaves them as they were. The controls never disable for a
-  // save, because disabling the focused recorder or switch would drop keyboard focus.
-  const savingRef = React.useRef(false);
+  const saveQueue = useSettingsSaveQueue({
+    formatError: (reason, fallback) => {
+      const detail =
+        reason instanceof Error
+          ? stripIpcErrorPrefix(reason.message).trim()
+          : typeof reason === "string"
+            ? stripIpcErrorPrefix(reason).trim()
+            : "";
+      return detail || fallback;
+    },
+  });
+
+  // Non-optimistic FIFO queue: rapid toggles and recorder edits serialize in order without
+  // disabling focused controls, while rows update only once main confirms each binding.
   const apply = async (mutation: KeybindingMutation) => {
-    if (savingRef.current) return;
-    savingRef.current = true;
-    setSavingId(mutation.commandId);
-    setError(null);
-    setPendingReplacement(null);
-    try {
-      if (recordingId) {
+    setRecordingError(null);
+    setPendingReplacement((current) =>
+      current?.commandId === mutation.commandId ? null : current,
+    );
+    await saveQueue.enqueue({
+      key: mutation.commandId,
+      failure: "The shortcut could not be updated.",
+      write: async () => {
+        if (recordingRef.current) {
+          recordingRef.current = null;
+          setRecordingId(null);
+          const restored = await shortcutApi.setRecording(false);
+          queryClient.setQueryData(queryKeys.shortcuts, restored);
+        }
+        return shortcutApi.set(mutation);
+      },
+      onSuccess: async (snapshot) => {
+        queryClient.setQueryData(queryKeys.shortcuts, snapshot);
+        await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+        recordingRef.current = null;
         setRecordingId(null);
-        const restored = await shortcutApi.setRecording(false);
-        queryClient.setQueryData(queryKeys.shortcuts, restored);
-      }
-      const snapshot = await shortcutApi.set(mutation);
-      queryClient.setQueryData(queryKeys.shortcuts, snapshot);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      setRecordingId(null);
-      toast.success(
-        "binding" in mutation
-          ? `${COMMANDS.find((item) => item.id === mutation.commandId)?.title} set to ${prettyAccelerator(mutation.binding)}`
-          : "Shortcut updated",
-      );
-    } catch (reason) {
-      const message =
-        reason instanceof Error ? reason.message : "The shortcut could not be updated.";
-      setError(message);
-      if ("binding" in mutation && message.includes("already used by")) {
-        setPendingReplacement({
-          commandId: mutation.commandId,
-          binding: mutation.binding,
-        });
-      }
-    } finally {
-      savingRef.current = false;
-      setSavingId(null);
-    }
+        setPendingReplacement((current) =>
+          current?.commandId === mutation.commandId ? null : current,
+        );
+      },
+      onError: (_reason, message) => {
+        if ("binding" in mutation && message.includes("already used by")) {
+          setPendingReplacement({
+            commandId: mutation.commandId,
+            binding: mutation.binding,
+          });
+        } else {
+          setPendingReplacement((current) =>
+            current?.commandId === mutation.commandId ? null : current,
+          );
+        }
+      },
+    });
   };
 
   const beginRecording = async (commandId: CommandId) => {
-    if (savingRef.current || recordingId) return;
-    setError(null);
+    if (recordingRef.current) return;
+    setRecordingError(null);
     try {
       await shortcutApi.setRecording(true);
+      recordingRef.current = commandId;
       setRecordingId(commandId);
     } catch (reason) {
       const message =
         reason instanceof Error
-          ? reason.message
+          ? stripIpcErrorPrefix(reason.message).trim() ||
+            "Global shortcuts could not be released for recording."
           : "Global shortcuts could not be released for recording.";
-      setError(message);
+      setRecordingError(message);
     }
   };
 
   const cancelRecording = async () => {
-    if (!recordingId) return;
+    if (!recordingRef.current) return;
+    recordingRef.current = null;
     setRecordingId(null);
     try {
       const snapshot = await shortcutApi.setRecording(false);
       queryClient.setQueryData(queryKeys.shortcuts, snapshot);
     } catch (reason) {
       const message =
-        reason instanceof Error ? reason.message : "Global shortcuts could not be restored.";
-      setError(message);
+        reason instanceof Error
+          ? stripIpcErrorPrefix(reason.message).trim() || "Global shortcuts could not be restored."
+          : "Global shortcuts could not be restored.";
+      setRecordingError(message);
     }
   };
 
   React.useEffect(
     () => () => {
+      recordingRef.current = null;
       void shortcutApi.setRecording(false).catch(() => undefined);
     },
     [],
@@ -319,17 +355,59 @@ export function ShortcutSettings() {
       .toLocaleLowerCase()
       .includes(normalizedQuery);
   });
-  const groups = [
+  const primaryGroups = [
     { title: "Global shortcuts", commands: visible.filter((command) => command.global) },
     { title: "Composer", commands: visible.filter((command) => command.scope === "composer") },
-    {
-      title: "In-app shortcuts",
-      commands: visible.filter((command) => !command.global && command.scope !== "composer"),
-    },
   ];
+  const inAppCommands = visible.filter(
+    (command) => !command.global && command.scope !== "composer",
+  );
+  const inAppCustomCount = inAppCommands.filter((command) =>
+    isCommandCustomized(command, shortcuts.data),
+  ).length;
+  const inAppSummary = `${inAppCommands.length} ${inAppCommands.length === 1 ? "shortcut" : "shortcuts"} · ${inAppCustomCount} custom`;
+  const builtInSummary = `${builtIn.length} ${builtIn.length === 1 ? "reference key" : "reference keys"}${
+    sheetBinding ? ` · View all with ${prettyAccelerator(sheetBinding)}` : ""
+  }`;
+  const hasQuery = normalizedQuery.length > 0;
+  const inAppDisclosureOpen = hasQuery
+    ? !(searchClosed.query === normalizedQuery && searchClosed.inApp)
+    : manualOpen.inApp;
+  const builtInDisclosureOpen = hasQuery
+    ? !(searchClosed.query === normalizedQuery && searchClosed.builtIn)
+    : manualOpen.builtIn;
 
   return (
     <div>
+      <SettingsSaveBanner
+        save={saveQueue}
+        error={recordingError ?? saveQueue.error}
+        title={saveQueue.errorTitle ?? "Shortcut not changed"}
+        dismissLabel="Dismiss error"
+        onDismiss={() => {
+          saveQueue.dismiss();
+          setRecordingError(null);
+          setPendingReplacement(null);
+        }}
+        action={
+          pendingReplacement ? (
+            <Button
+              size="small"
+              variant="filled"
+              disabled={saveQueue.saving}
+              onClick={() =>
+                void apply({
+                  ...pendingReplacement,
+                  replace: true,
+                })
+              }
+            >
+              Replace existing shortcut
+            </Button>
+          ) : undefined
+        }
+      />
+
       <ListSearchField
         noun="keyboard shortcuts"
         value={query}
@@ -340,55 +418,11 @@ export function ShortcutSettings() {
         className="mb-7"
       />
 
-      {error ? (
-        <Callout
-          role="alert"
-          color="red"
-          className="mb-7 flex-row items-start justify-between gap-3"
-        >
-          <div className="min-w-0 flex-1">
-            <Text variant="small-strong" color="status-red">
-              Shortcut not changed
-            </Text>
-            <Text as="p" variant="small" color="secondary">
-              {error}
-            </Text>
-            {pendingReplacement ? (
-              <Button
-                size="small"
-                variant="filled"
-                disabled={savingId !== null}
-                onClick={() =>
-                  void apply({
-                    ...pendingReplacement,
-                    replace: true,
-                  })
-                }
-                className="mt-2"
-              >
-                Replace existing shortcut
-              </Button>
-            ) : null}
-          </div>
-          <Button
-            size="small"
-            variant="transparent"
-            iconOnly
-            aria-label="Dismiss error"
-            onClick={() => {
-              setError(null);
-              setPendingReplacement(null);
-            }}
-          >
-            <X className="size-4" />
-          </Button>
-        </Callout>
-      ) : null}
       <div className="sr-only" aria-live="polite">
         {recordingId ? `Recording ${COMMANDS.find((item) => item.id === recordingId)?.title}` : ""}
       </div>
 
-      {groups.map((group) =>
+      {primaryGroups.map((group) =>
         group.commands.length > 0 ? (
           <FieldSet key={group.title} title={group.title}>
             {group.commands.map((command) => (
@@ -406,16 +440,64 @@ export function ShortcutSettings() {
         ) : null,
       )}
 
+      {inAppCommands.length > 0 ? (
+        <SettingsDisclosure
+          title="In-app shortcuts"
+          summary={inAppSummary}
+          open={inAppDisclosureOpen}
+          onOpenChange={(nextOpen) => {
+            if (hasQuery) {
+              setSearchClosed((prev) => ({
+                query: normalizedQuery,
+                inApp: !nextOpen,
+                builtIn: prev.query === normalizedQuery ? prev.builtIn : false,
+              }));
+            } else {
+              setManualOpen((prev) => ({ ...prev, inApp: nextOpen }));
+            }
+          }}
+        >
+          {inAppCommands.map((command) => (
+            <ShortcutRow
+              key={command.id}
+              command={command}
+              snapshot={shortcuts.data}
+              recording={recordingId === command.id}
+              onRecord={() => void beginRecording(command.id)}
+              onCancelRecord={() => void cancelRecording()}
+              onApply={apply}
+            />
+          ))}
+        </SettingsDisclosure>
+      ) : null}
+
       {builtIn.length > 0 ? (
-        <FieldSet title="Built-in keys">
-          <Text as="p" variant="small" color="secondary" className="px-4 pb-1 pt-3.5">
-            These can’t be changed.
-            {sheetBinding ? ` ${prettyAccelerator(sheetBinding)} lists every key at once.` : null}
-          </Text>
+        <SettingsDisclosure
+          title="Built-in keys"
+          summary={builtInSummary}
+          description={
+            <>
+              These can’t be changed.
+              {sheetBinding ? ` ${prettyAccelerator(sheetBinding)} lists every key at once.` : null}
+            </>
+          }
+          open={builtInDisclosureOpen}
+          onOpenChange={(nextOpen) => {
+            if (hasQuery) {
+              setSearchClosed((prev) => ({
+                query: normalizedQuery,
+                inApp: prev.query === normalizedQuery ? prev.inApp : false,
+                builtIn: !nextOpen,
+              }));
+            } else {
+              setManualOpen((prev) => ({ ...prev, builtIn: nextOpen }));
+            }
+          }}
+        >
           {builtIn.map((entry) => (
             <BuiltInKeyRow key={entry.id} entry={entry} />
           ))}
-        </FieldSet>
+        </SettingsDisclosure>
       ) : null}
 
       {visible.length === 0 && builtIn.length === 0 ? (

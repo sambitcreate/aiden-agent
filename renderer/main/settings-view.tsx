@@ -149,6 +149,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "subagents",
   "subagentWatchdog",
   "hooks",
+  "shortcut",
   "notifications",
   "storage",
 ]);
