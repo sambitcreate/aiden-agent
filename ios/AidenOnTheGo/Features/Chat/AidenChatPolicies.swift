@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 import UIKit
 
@@ -892,5 +893,315 @@ enum AidenDraftSendReconciliation {
     ) -> [AidenAttachmentReference] {
         var seen = Set<String>()
         return (submitted + current).filter { seen.insert($0.id).inserted }
+    }
+}
+
+// MARK: - Zero-Network Link Ergonomics
+
+enum AidenLinkAction: String, CaseIterable, Equatable, Hashable, Sendable {
+    case openInSafari
+    case copyLink
+    case share
+
+    var title: String {
+        switch self {
+        case .openInSafari: "Open in Safari"
+        case .copyLink: "Copy Link"
+        case .share: "Share…"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .openInSafari: "safari"
+        case .copyLink: "doc.on.doc"
+        case .share: "square.and.arrow.up"
+        }
+    }
+}
+
+/// Zero-network URL classification and display formatting for transcript links.
+/// Blocks App Store / OTA install links (`itms*`) and restricts universal-link
+/// probing strictly to public, non-credentialed web URLs. Never fetches
+/// favicons or remote link metadata.
+enum AidenLinkPolicy {
+    /// Apple store and OTA install schemes (`itms`, `itms-apps`, `itms-services`, ...).
+    /// Blocked to comply with App Review guideline 2.5.2.
+    static func isInstallLink(_ url: URL) -> Bool {
+        url.scheme?.lowercased().hasPrefix("itms") == true
+    }
+
+    /// True for `http` or `https` URLs that are safe to offer link actions for.
+    static func isWebLink(_ url: URL) -> Bool {
+        guard !isInstallLink(url),
+              let scheme = url.scheme?.lowercased()
+        else { return false }
+        return scheme == "https" || scheme == "http"
+    }
+
+    /// Public web pages only: rejects `itms*`, non-`http(s)`, embedded user/password
+    /// credentials, IP literals, single-label local names, private/local/tailnet
+    /// suffixes, and query parameters that carry bearer tokens or signatures.
+    static func isPublicWebURL(_ url: URL, allowsCustomPort: Bool = true) -> Bool {
+        guard !isInstallLink(url),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              components.user == nil,
+              components.password == nil,
+              let rawHost = components.host?.lowercased(),
+              !rawHost.isEmpty
+        else { return false }
+
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !host.isEmpty else { return false }
+        if !allowsCustomPort, let port = components.port, port != 443, port != 80 { return false }
+        if isIPLiteral(host) { return false }
+        guard host.contains(".") else { return false }
+        if privateSuffixes.contains(where: { host == String($0.dropFirst()) || host.hasSuffix($0) }) {
+            return false
+        }
+        return !(components.queryItems ?? []).contains { isCredentialQueryName($0.name) }
+    }
+
+    /// Only public, non-credentialed web URLs may probe installed apps via
+    /// `UIApplication.open(..., options: [.universalLinksOnly: true])`.
+    static func allowsUniversalLinkProbe(_ url: URL) -> Bool {
+        isPublicWebURL(url, allowsCustomPort: true)
+    }
+
+    /// Context menu actions offered for `url`. Blocked (`itms*`) and non-web
+    /// URLs return an empty list.
+    static func actions(for url: URL) -> [AidenLinkAction] {
+        guard isWebLink(url) else { return [] }
+        return [.openInSafari, .copyLink, .share]
+    }
+
+    /// Display text for a bare URL: strips `https://`, leading `www.`, and a
+    /// bare root trailing `/`. Keeps `http://` explicit (returns `nil`).
+    static func cleanBareURLDisplay(_ url: URL) -> String? {
+        cleanBareURLDisplay(url.absoluteString)
+    }
+
+    static func cleanBareURLDisplay(_ written: String) -> String? {
+        guard written.lowercased().hasPrefix("https://") else { return nil }
+        var rest = String(written.dropFirst("https://".count))
+        if rest.lowercased().hasPrefix("www.") {
+            rest.removeFirst(4)
+        }
+        if rest.hasSuffix("/"),
+           rest.firstIndex(of: "/") == rest.index(before: rest.endIndex) {
+            rest.removeLast()
+        }
+        return rest.isEmpty ? nil : rest
+    }
+
+    static func displayHost(of url: URL) -> String? {
+        guard let host = url.host(percentEncoded: false), !host.isEmpty else { return nil }
+        let lowered = host.lowercased()
+        return lowered.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    private static let privateSuffixes = [
+        ".localhost", ".local", ".internal", ".intranet", ".lan", ".home",
+        ".corp", ".home.arpa", ".test", ".invalid", ".ts.net", ".onion",
+    ]
+
+    private static let credentialQueryNames: Set<String> = [
+        "key", "apikey", "api_key", "auth", "authorization", "bearer", "code",
+        "sig", "signature", "sid", "session", "sessionid", "jwt", "otp", "ticket",
+        "token", "access_token", "id_token", "refresh_token", "secret",
+        "pass", "password", "pwd", "credential", "credentials",
+        "x-amz-credential", "x-amz-signature", "x-amz-security-token",
+        "x-goog-credential", "x-goog-signature",
+    ]
+
+    private static func isIPLiteral(_ host: String) -> Bool {
+        if host.contains(":") || host.hasPrefix("[") { return true }
+        var address = in_addr()
+        if inet_aton(host, &address) != 0 { return true }
+        let labels = host.split(separator: ".")
+        return !labels.isEmpty && labels.allSatisfy { $0.allSatisfy(\.isNumber) }
+    }
+
+    private static func isCredentialQueryName(_ name: String) -> Bool {
+        let lowered = name.lowercased()
+        if credentialQueryNames.contains(lowered) { return true }
+        return lowered.hasSuffix("_token")
+            || lowered.hasSuffix("_secret")
+            || lowered.hasSuffix("_key")
+            || lowered.hasSuffix("_sig")
+            || lowered.hasSuffix("_signature")
+    }
+}
+
+// MARK: - Justified Natural-Aspect Inline Images
+
+/// Packs inline images into natural-aspect justified rows where images in a row
+/// share a height and fill the column width, while a lone image sits at its
+/// natural aspect ratio up to `singleMaxHeight`.
+struct AidenJustifiedImageRows: Equatable, Sendable {
+    static let spacing: CGFloat = 4
+    static let outerCornerRadius: CGFloat = AidenRadius.control
+    static let innerCornerRadius: CGFloat = 4
+    static let aspects: ClosedRange<CGFloat> = 0.2...8
+    static let singleMaxHeight: CGFloat = 420
+    static let maxVisibleTiles = 12
+
+    let frames: [CGRect]
+    let height: CGFloat
+
+    init(
+        aspects raw: [CGFloat],
+        width: CGFloat,
+        loneMaxHeight: CGFloat = Self.singleMaxHeight,
+        alignment: Alignment = .leading
+    ) {
+        let clamped = raw.map {
+            $0.isFinite && $0 > 0 ? min(max($0, Self.aspects.lowerBound), Self.aspects.upperBound) : 1
+        }
+        guard !clamped.isEmpty, width.isFinite, width > 0 else {
+            frames = []
+            height = 0
+            return
+        }
+        let spacing = Self.spacing
+        if clamped.count == 1 {
+            let h = min(width / clamped[0], loneMaxHeight)
+            let w = min(width, h * clamped[0])
+            let x = alignment == .trailing ? max(0, width - w) : 0
+            frames = [CGRect(x: x, y: 0, width: w, height: h)]
+            height = h
+            return
+        }
+        let target = width * 0.6
+        let maxHeight = width * 0.9
+        func rowHeight(_ range: Range<Int>) -> CGFloat {
+            let gaps = spacing * CGFloat(range.count - 1)
+            return max(0, width - gaps) / clamped[range].reduce(0, +)
+        }
+        func cost(_ range: Range<Int>) -> CGFloat {
+            let h = rowHeight(range)
+            var c = (h - target) * (h - target)
+            if h > maxHeight { c += (h - maxHeight) * (h - maxHeight) * 20 }
+            if range.count > 4 { c += 1e9 }
+            return c
+        }
+        let count = clamped.count
+        var best = [CGFloat](repeating: .infinity, count: count + 1)
+        var from = [Int](repeating: 0, count: count + 1)
+        best[0] = 0
+        for end in 1...count {
+            for start in max(0, end - 4)..<end where best[start] < .infinity {
+                let total = best[start] + cost(start..<end)
+                if total < best[end] {
+                    best[end] = total
+                    from[end] = start
+                }
+            }
+        }
+        var ranges: [Range<Int>] = []
+        var end = count
+        while end > 0 {
+            ranges.insert(from[end]..<end, at: 0)
+            end = from[end]
+        }
+        var computed: [CGRect] = []
+        computed.reserveCapacity(count)
+        var y: CGFloat = 0
+        for range in ranges {
+            let h = min(rowHeight(range), maxHeight)
+            let widths = range.map { h * clamped[$0] }
+            let rowWidth = widths.reduce(0, +) + spacing * CGFloat(range.count - 1)
+            var x: CGFloat = alignment == .trailing ? max(0, width - rowWidth) : 0
+            for tileWidth in widths {
+                computed.append(CGRect(x: x, y: y, width: tileWidth, height: h))
+                x += tileWidth + spacing
+            }
+            y += h + spacing
+        }
+        frames = computed
+        height = max(0, y - spacing)
+    }
+
+    static func visibleCount(for total: Int, limit: Int = maxVisibleTiles) -> Int {
+        guard total > 0, limit > 0 else { return 0 }
+        return min(total, limit)
+    }
+
+    static func overflowCount(for total: Int, limit: Int = maxVisibleTiles) -> Int {
+        max(0, total - visibleCount(for: total, limit: limit))
+    }
+
+    static func corners(aspects: [CGFloat], width: CGFloat = 360) -> [CACornerMask] {
+        let frames = Self(aspects: aspects, width: width).frames
+        guard let top = frames.first?.minY, let bottom = frames.last?.minY else {
+            return aspects.map { _ in Self.allCorners }
+        }
+        return frames.map { frame in
+            let row = frames.filter { abs($0.minY - frame.minY) < 0.5 }
+            let minX = row.map(\.minX).min() ?? 0
+            let maxX = row.map(\.maxX).max() ?? 0
+            let isFirst = frame.minX <= minX + 0.5
+            let isLast = frame.maxX >= maxX - 0.5
+            var mask: CACornerMask = []
+            if isFirst, abs(frame.minY - top) < 0.5 { mask.insert(.layerMinXMinYCorner) }
+            if isFirst, abs(frame.minY - bottom) < 0.5 { mask.insert(.layerMinXMaxYCorner) }
+            if isLast, abs(frame.minY - top) < 0.5 { mask.insert(.layerMaxXMinYCorner) }
+            if isLast, abs(frame.minY - bottom) < 0.5 { mask.insert(.layerMaxXMaxYCorner) }
+            return mask
+        }
+    }
+
+    static let allCorners: CACornerMask = [
+        .layerMinXMinYCorner, .layerMaxXMinYCorner,
+        .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
+    ]
+
+    static func tileShape(
+        for mask: CACornerMask,
+        outer: CGFloat = outerCornerRadius,
+        inner: CGFloat = innerCornerRadius
+    ) -> UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: mask.contains(.layerMinXMinYCorner) ? outer : inner,
+            bottomLeadingRadius: mask.contains(.layerMinXMaxYCorner) ? outer : inner,
+            bottomTrailingRadius: mask.contains(.layerMaxXMaxYCorner) ? outer : inner,
+            topTrailingRadius: mask.contains(.layerMaxXMinYCorner) ? outer : inner,
+            style: .continuous
+        )
+    }
+}
+
+/// Interactive downward drag-to-dismiss geometry for full-screen media.
+struct AidenMediaDismissDrag: Equatable, Sendable {
+    var range: CGFloat
+
+    static let minimumScale: CGFloat = 0.6
+    static let dismissDistance: CGFloat = 120
+    static let dismissVelocity: CGFloat = 900
+
+    init(screenHeight: CGFloat) {
+        range = max(screenHeight * 0.5, 1)
+    }
+
+    func progress(at distance: CGFloat) -> CGFloat {
+        min(max(distance / range, 0), 1)
+    }
+
+    func scale(at distance: CGFloat) -> CGFloat {
+        1 - (1 - Self.minimumScale) * progress(at: distance)
+    }
+
+    func backdropAlpha(at distance: CGFloat) -> CGFloat {
+        1 - progress(at: distance)
+    }
+
+    func cornerRadius(at distance: CGFloat, toward radius: CGFloat = 20) -> CGFloat {
+        radius * progress(at: distance)
+    }
+
+    static func dismisses(distance: CGFloat, velocity: CGFloat) -> Bool {
+        (distance > dismissDistance && velocity > -300) || velocity > dismissVelocity
     }
 }
