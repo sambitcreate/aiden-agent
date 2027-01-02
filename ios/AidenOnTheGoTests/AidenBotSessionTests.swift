@@ -2464,6 +2464,123 @@ final class AidenBotSessionTests: XCTestCase {
         tracker.complete(id)
         XCTAssertFalse(tracker.shouldAnimate(id))
     }
+
+    func testEntriesRevisionCoversCachedInitHydrateAndWindowTrim() async throws {
+        let key = AidenBotSessionKey(
+            instanceId: "inst_rev_\(UUID().uuidString)",
+            deviceId: "dev_rev",
+            botID: botID
+        )
+        let seed = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "cached_1", role: .user, text: "From cache", createdAt: nil, label: nil, interrupted: false
+        ))
+        let cache = AidenBotSessionCache()
+        cache.store([seed], for: key)
+
+        let transport = FakeBotSessionTransport()
+        let cachedModel = AidenBotSessionModel(
+            botID: botID,
+            transport: transport,
+            owner: botOwner(of: key),
+            cacheKey: key,
+            cache: cache
+        )
+        XCTAssertGreaterThan(cachedModel.entriesRevision, 0, "non-empty cached init bumps entriesRevision")
+
+        // Exceeding the 200-entry rolling window trims older entries and advances entriesRevision.
+        let initialEntries = (1...200).map { i in
+            AidenBotSessionEntry.message(AidenBotSessionMessage(
+                id: "m_\(i)", role: .user, text: "Msg \(i)", createdAt: nil, label: nil, interrupted: false
+            ))
+        }
+        transport.queueSession(.success(try session(seq: 2, entries: initialEntries)))
+        await cachedModel.load()
+        let beforeTrim = cachedModel.entriesRevision
+        let overflow = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "m_201", role: .assistant, text: "Overflow", createdAt: nil, label: nil, interrupted: false
+        ))
+        _ = await cachedModel.apply(event(seq: 3, .entry(overflow)))
+        XCTAssertEqual(cachedModel.entries.count, 200)
+        XCTAssertTrue(cachedModel.hasOlderEntries)
+        XCTAssertGreaterThan(cachedModel.entriesRevision, beforeTrim)
+    }
+
+    func testStatusLineImmediateStoppingYieldsToReconnectingAndClearsAfterStop() async throws {
+        let transport = FakeBotSessionTransport()
+        let runningSession = AidenBotSession(
+            botId: botID,
+            epoch: "epoch_stop",
+            seq: 1,
+            stateView: try AidenBotSessionStateView(state: .running),
+            partial: nil,
+            entries: [],
+            hasOlder: false,
+            question: nil,
+            approval: nil,
+            activity: AidenBotSessionActivity(phase: "thinking", startedAt: 1_700_000_000_000),
+            queued: []
+        )
+        let idleSession = AidenBotSession(
+            botId: botID,
+            epoch: "epoch_stop",
+            seq: 2,
+            stateView: try AidenBotSessionStateView(state: .idle),
+            partial: nil,
+            entries: [],
+            hasOlder: false,
+            question: nil,
+            approval: nil,
+            activity: nil,
+            queued: []
+        )
+        transport.queueStream([event(seq: 1, .snapshot(runningSession))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStream([event(seq: 2, .snapshot(idleSession))], staysOpen: true)
+        transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
+
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        model.activitySupported = true
+        let listener = Task { await model.listen() }
+        defer { listener.cancel() }
+
+        try await eventually("running snapshot loaded") { model.seq == 1 && model.isRunning }
+        XCTAssertFalse(AidenBotStatusLineView.showsImmediateStopping(model: model))
+
+        // Tapping Stop immediately activates Stopping… while the turn is still running.
+        await model.stop()
+        XCTAssertTrue(AidenBotStatusLineView.showsImmediateStopping(model: model))
+
+        // When the stream drops mid-stop, immediate stopping must yield to Reconnecting.
+        model.reopenFeed()
+        try await eventually("stream down mid-stop") { model.isStreamDown }
+        XCTAssertFalse(
+            AidenBotStatusLineView.showsImmediateStopping(model: model),
+            "stream drop mid-stop must yield to Reconnecting"
+        )
+        XCTAssertEqual(model.statusLine(nowMs: 1_700_000_002_000)?.display.phase, "reconnecting")
+
+        // Once reconnected as idle, immediate stopping stays cleared.
+        try await eventually("reconnected idle") { model.seq == 2 && !model.isStreamDown }
+        XCTAssertFalse(AidenBotStatusLineView.showsImmediateStopping(model: model))
+        listener.cancel()
+        await listener.value
+    }
+
+    func testSendArrivalCleanupClearsMessageAndImageIDsOnFailedOrDiscardedSend() async throws {
+        let tracker = AidenSendArrivalTracker()
+        let messageID = "out_refused_1"
+        let imageKey = "att:img_1"
+        tracker.markSent(messageID)
+        tracker.markSent(imageKey)
+        XCTAssertTrue(tracker.shouldAnimate(messageID))
+        XCTAssertTrue(tracker.shouldAnimate(imageKey))
+
+        // Simulates rollback on refused send / discardSend / reattach.
+        tracker.complete(messageID)
+        tracker.complete(imageKey)
+        XCTAssertFalse(tracker.shouldAnimate(messageID))
+        XCTAssertFalse(tracker.shouldAnimate(imageKey))
+    }
 }
 
 /// The Bot chat's quick-reply question: the snapshot and `question` events show

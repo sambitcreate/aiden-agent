@@ -120,6 +120,7 @@ struct AidenBotSessionChatView: View {
     @Environment(\.aidenConversationMachine) private var conversationMachine
     @State private var isChatVisible = false
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var sceneRefreshGate = AidenSceneRefreshGate(refreshOnFirstActivation: false)
@@ -141,6 +142,9 @@ struct AidenBotSessionChatView: View {
     @State private var isConfirmingDelete = false
     /// A settings Save that didn't reach the Mac after its page closed (R15).
     @State private var settingsSaveError: String?
+    /// Dedicated local alert state for file-import errors so they never misroute
+    /// as a pre-load connection banner or vanish when the first snapshot arrives.
+    @State private var fileImportError: String?
     /// The Bot's conversation tools, loaded once it has a conversation; Files
     /// is offered only when they grant file access.
     @State private var filesTools: AidenBotChatToolsModel?
@@ -408,7 +412,7 @@ struct AidenBotSessionChatView: View {
                     attachImportedFiles(urls)
                 },
                 onFileImportError: { _ in
-                    model?.errorMessage = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
+                    fileImportError = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
                 }
             )
         .preference(key: AidenChatHoldsAttachmentsKey.self, value: composerSession.holdsAttachments)
@@ -472,7 +476,7 @@ struct AidenBotSessionChatView: View {
             ZStack(alignment: .top) {
                 palette.canvas.ignoresSafeArea()
                 if let bot {
-                    AidenBotTintWash(color: bot.avatar.semantic.recipe.color)
+                    AidenBotTint.wash(bot.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark)
                         .mask {
                             LinearGradient(
                                 colors: [.black, .black.opacity(0)],
@@ -614,10 +618,11 @@ struct AidenBotSessionChatView: View {
     /// (shown even before the first snapshot), then the chat's own error once
     /// loaded. A refused delete is the app-wide alert's: the chat has closed.
     private var alertMessage: String? {
-        settingsSaveError ?? model?.restoreNotice ?? (model?.hasLoaded == true ? model?.errorMessage : nil)
+        fileImportError ?? settingsSaveError ?? model?.restoreNotice ?? (model?.hasLoaded == true ? model?.errorMessage : nil)
     }
 
     private func clearErrors() {
+        fileImportError = nil
         settingsSaveError = nil
         model?.restoreNotice = nil
         // Before the first snapshot the chat's error is the connection hint, not this alert.
@@ -823,6 +828,7 @@ struct AidenBotSessionChatView: View {
                                 supportsBotPeerExchanges: ownerConnection?.server?.supportsBotPeerExchanges == true,
                                 retryableFailedTurnID: model.retryableFailedTurn?.id,
                                 canRetryFailedTurn: canWrite && model.canSend && model.hasLoaded,
+                                canSwitchModelOnFailedTurn: canWrite && !model.isRunning && model.hasLoaded,
                                 isRetryingFailedTurn: model.inFlight.contains(.retry),
                                 sentConnectionRequests: model.sentConnectionRequests,
                                 respondingProposals: model.respondingProposals,
@@ -917,9 +923,7 @@ struct AidenBotSessionChatView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .gesture(AidenTranscriptTap {
                     composerSession.putAwayKeyboard()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        revealFooter { $0.tapTranscript() }
-                    }
+                    revealFooter { $0.tapTranscript() }
                 })
                 .aidenReportsTranscriptFit(to: follow)
                 .aidenOnComposerInsetChange { followIfAtEnd(proxy) }
@@ -946,7 +950,7 @@ struct AidenBotSessionChatView: View {
                             jumpToLatest(proxy)
                         }
                         .padding(.bottom, 10)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
                     }
                 }
                 .aidenAnimation(.fade, value: follow.showsJumpButton)
@@ -1276,46 +1280,64 @@ struct AidenBotSessionChatView: View {
             case .failed:
                 let expired = model.attachmentsExpired(message)
                 pendingBubble(message.text, faded: false, corners: corners, attachments: message.attachments) {
-                    HStack(spacing: 6) {
-                        Label(
-                            expired ? AidenBotSessionCopy.attachmentsExpired : AidenBotSessionCopy.couldNotSend,
-                            systemImage: "exclamationmark.circle.fill"
-                        )
-                        .labelStyle(.titleAndIcon)
-                        .foregroundStyle(palette.dangerText)
-                        Text("·")
-                            .accessibilityHidden(true)
-                        Button {
-                            if expired {
-                                // The words go back in the composer; the files are picked again.
-                                if let text = model.reattach(message.id, into: composerSession.text) {
-                                    composerSession.text = text
-                                    composerSession.raiseKeyboard()
-                                }
-                            } else {
-                                Task { await model.retrySend(message.id) }
-                            }
-                        } label: {
-                            Text(expired ? AidenBotSessionCopy.attachAgain : AidenBotSessionCopy.tryAgain)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .disabled(!canCompose)
-                        Button {
+                    let statusLabel = Label(
+                        expired ? AidenBotSessionCopy.attachmentsExpired : AidenBotSessionCopy.couldNotSend,
+                        systemImage: "exclamationmark.circle.fill"
+                    )
+                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(palette.dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    let retryButton = Button {
+                        if expired {
                             sendArrivalTracker.complete(message.id)
                             for attachment in message.attachments where attachment.kind == .image {
                                 sendArrivalTracker.complete("att:\(attachment.id)")
                             }
-                            model.discardSend(message.id)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.weight(.semibold))
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
+                            // The words go back in the composer; the files are picked again.
+                            if let text = model.reattach(message.id, into: composerSession.text) {
+                                composerSession.text = text
+                                composerSession.raiseKeyboard()
+                            }
+                        } else {
+                            Task { await model.retrySend(message.id) }
                         }
-                        .accessibilityLabel(AidenBotSessionCopy.removeMessage)
+                    } label: {
+                        Text(expired ? AidenBotSessionCopy.attachAgain : AidenBotSessionCopy.tryAgain)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!canCompose)
+                    let discardButton = Button {
+                        sendArrivalTracker.complete(message.id)
+                        for attachment in message.attachments where attachment.kind == .image {
+                            sendArrivalTracker.complete("att:\(attachment.id)")
+                        }
+                        model.discardSend(message.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(AidenBotSessionCopy.removeMessage)
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            statusLabel
+                            Text("·")
+                                .accessibilityHidden(true)
+                            retryButton
+                            discardButton
+                        }
+                        VStack(alignment: .trailing, spacing: AidenSpacing.xs) {
+                            statusLabel
+                            HStack(spacing: 6) {
+                                retryButton
+                                discardButton
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                 }
@@ -2172,6 +2194,7 @@ private struct AidenBotSettledTranscriptRows: View, Equatable {
     let supportsBotPeerExchanges: Bool
     let retryableFailedTurnID: String?
     let canRetryFailedTurn: Bool
+    let canSwitchModelOnFailedTurn: Bool
     let isRetryingFailedTurn: Bool
     let sentConnectionRequests: Set<String>
     let respondingProposals: Set<String>
@@ -2193,7 +2216,8 @@ private struct AidenBotSettledTranscriptRows: View, Equatable {
     @Environment(\.locale) private var locale
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.entriesRevision == rhs.entriesRevision
+        lhs.model === rhs.model
+            && lhs.entriesRevision == rhs.entriesRevision
             && lhs.introStartedAt == rhs.introStartedAt
             && lhs.botName == rhs.botName
             && lhs.hasBot == rhs.hasBot
@@ -2204,6 +2228,7 @@ private struct AidenBotSettledTranscriptRows: View, Equatable {
             && lhs.supportsBotPeerExchanges == rhs.supportsBotPeerExchanges
             && lhs.retryableFailedTurnID == rhs.retryableFailedTurnID
             && lhs.canRetryFailedTurn == rhs.canRetryFailedTurn
+            && lhs.canSwitchModelOnFailedTurn == rhs.canSwitchModelOnFailedTurn
             && lhs.isRetryingFailedTurn == rhs.isRetryingFailedTurn
             && lhs.sentConnectionRequests == rhs.sentConnectionRequests
             && lhs.respondingProposals == rhs.respondingProposals
@@ -2275,11 +2300,13 @@ private struct AidenBotSettledTranscriptRows: View, Equatable {
                 .foregroundStyle(palette.secondary)
                 .frame(maxWidth: .infinity)
         case let .failedTurn(turn):
+            let isNewestTurn = retryableFailedTurnID == turn.id || model.entries.last?.id == turn.id
+            let canRetryThisTurn = retryableFailedTurnID == turn.id && canRetryFailedTurn
             AidenBotFailedTurnCard(
-                canRetry: retryableFailedTurnID == turn.id && canRetryFailedTurn,
-                isBusy: isRetryingFailedTurn,
+                canRetry: canRetryThisTurn,
+                isBusy: isNewestTurn && isRetryingFailedTurn,
                 onRetry: { Task { await model.retry() } },
-                onSwitchModel: onSwitchModel
+                onSwitchModel: isNewestTurn && canSwitchModelOnFailedTurn ? onSwitchModel : nil
             )
         case .memoryUpdate:
             EmptyView()
@@ -2507,9 +2534,13 @@ private struct AidenBotMessageFooter: View {
             if canCopy {
                 Button(action: onCopy) {
                     Image(systemName: "doc.on.doc")
-                        .frame(minWidth: 32, minHeight: 32)
+                        .frame(
+                            minWidth: AidenSettingsTokens.minimumHitSize,
+                            minHeight: AidenSettingsTokens.minimumHitSize
+                        )
                         .contentShape(Rectangle())
                 }
+                .padding(.vertical, -AidenSpacing.s)
                 .accessibilityLabel(isUser ? "Copy message" : "Copy response")
             }
             if !isUser { Spacer(minLength: 0) }
@@ -2545,8 +2576,15 @@ struct AidenBotStatusLineView: View {
         )
     }
 
+    /// True when the person just tapped Stop and the stream is still reachable;
+    /// yields to `"Reconnecting"` if the stream drops mid-stop so reconnect
+    /// status and retry affordances are never masked.
+    static func showsImmediateStopping(model: AidenBotSessionModel) -> Bool {
+        (model.isStopping || model.inFlight.contains(.stop)) && !model.isStreamDown
+    }
+
     private var isStoppingImmediately: Bool {
-        model.isStopping || model.inFlight.contains(.stop)
+        Self.showsImmediateStopping(model: model)
     }
 
     var body: some View {
@@ -2631,7 +2669,10 @@ struct AidenBotStatusLineView: View {
         } else if let retry = offer.retryAfter {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(retry))
-                if let latest = model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000))?.display.word {
+                let latest: String? = isStoppingImmediately
+                    ? String(localized: "Stopping…")
+                    : model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000))?.display.word
+                if let latest {
                     announce(latest)
                 }
             }

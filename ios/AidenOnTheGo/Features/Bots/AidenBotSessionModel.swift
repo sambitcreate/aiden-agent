@@ -1202,9 +1202,7 @@ final class AidenBotSessionModel {
 
     private(set) var entries: [AidenBotSessionEntry] = [] {
         didSet {
-            if entries != oldValue {
-                entriesRevision &+= 1
-            }
+            entriesRevision &+= 1
         }
     }
     /// Monotonic revision bumped whenever `entries` changes, letting settled

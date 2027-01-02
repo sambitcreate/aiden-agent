@@ -501,17 +501,56 @@ struct AidenBotPeerTranscriptRow: View {
     let peer: AidenBotPeerEntry
     let open: () -> Void
 
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private var captionText: String {
         peer.isFinal ? "\(peer.caption) · Final update" : peer.caption
     }
 
     var body: some View {
-        AidenInlineActionRow(
-            symbol: "bubble.left.and.bubble.right",
-            text: "\(captionText)",
-            actionTitle: "View exchange",
-            action: open
-        )
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                    captionLabel
+                    openButton
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
+                    captionLabel
+                    Spacer(minLength: AidenSpacing.s)
+                    openButton
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, AidenSpacing.xs)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var captionLabel: some View {
+        Label {
+            Text(captionText)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "bubble.left.and.bubble.right")
+        }
+        .aidenType(.footnote)
+        .foregroundStyle(palette.secondary)
+    }
+
+    private var openButton: some View {
+        Button(action: open) {
+            Text("View exchange")
+                .aidenType(.footnote)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.accent)
+                .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -AidenSpacing.s)
         .accessibilityLabel("View exchange with \(peer.peerName)")
+        .accessibilityHint(captionText)
     }
 }
