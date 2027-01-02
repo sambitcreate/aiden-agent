@@ -285,6 +285,64 @@ final class AidenFoundationComponentsTests: XCTestCase {
         XCTAssertFalse(AidenGitReviewScreen.canCommit(message: "Fix upload", included: ["gone.swift"], files: files))
     }
 
+    // MARK: Bot tint
+
+    func testBotWashKeepsPageTextReadableInEveryThemeColourAndHighContrast() {
+        for preset in AidenThemePresetID.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let isDark = scheme == .dark
+                let base = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                let baseline = isDark ? 60 : 45
+                let variants: [(String, AidenPalette)] = [
+                    ("default", base),
+                    ("highContrast", base.applyingContrast(min(baseline + 20, 100), baseline: baseline)),
+                ]
+                for (variant, palette) in variants {
+                    let page = AidenSettingsTokens.pageBackgroundHex(palette)
+                    for color in AidenBotAvatarColor.allCases {
+                        let wash = AidenBotTint.washHex(color, palette: palette, isDark: isDark)
+                        let secondary = AidenBotTint.secondaryTextHex(on: wash, palette: palette)
+                        let mid = Color.mixHex(wash, page, fraction: 0.5)
+                        let softPill = palette.softFillHex(over: wash)
+                        let label = "\(preset)/\(scheme)/\(variant)/\(color)"
+                        for ground in [wash, mid, page] {
+                            XCTAssertGreaterThanOrEqual(
+                                Color.contrastRatio(palette.foregroundHex, ground),
+                                AidenBotTint.minimumTextContrast,
+                                "\(label) primary"
+                            )
+                            XCTAssertGreaterThanOrEqual(
+                                Color.contrastRatio(secondary, ground),
+                                AidenBotTint.minimumTextContrast,
+                                "\(label) secondary"
+                            )
+                        }
+                        XCTAssertGreaterThanOrEqual(
+                            Color.contrastRatio(palette.foregroundHex, softPill),
+                            AidenBotTint.minimumTextContrast,
+                            "\(label) soft pill"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    func testBotWashActuallyTintsEveryThemeAndDistinguishesEveryColour() {
+        for preset in AidenThemePresetID.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                let page = AidenSettingsTokens.pageBackgroundHex(palette).uppercased()
+                let washes = Set(AidenBotAvatarColor.allCases.map {
+                    AidenBotTint.washHex($0, palette: palette, isDark: scheme == .dark).uppercased()
+                })
+                let label = "\(preset)/\(scheme)"
+                XCTAssertFalse(washes.contains(page), "\(label): a colour fell back to the plain page")
+                XCTAssertEqual(washes.count, AidenBotAvatarColor.allCases.count, "\(label): two colours wash the same")
+            }
+        }
+    }
+
     // MARK: Fleet scenario
 
     func testFleetScenarioServesEveryBotAndLeavesSleepingComputersUnreachable() async throws {

@@ -24,11 +24,13 @@ struct AidenBotHatchView: View {
     let onClose: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .title) private var heroSize: CGFloat = 120
     @State private var flow = AidenBotHatchFlow()
     @State private var movesForward = true
     @State private var showsEverything = false
+    @State private var isScrolledUnderBar = false
     @State private var scroll = ScrollPosition(edge: .top)
     @FocusState private var nameIsFocused: Bool
 
@@ -40,6 +42,10 @@ struct AidenBotHatchView: View {
     private var canContinue: Bool {
         flow.canContinue(showsComputer: showsComputer, nameIsValid: nameIsValid, machineCanStart: picker.canStart)
             && (!isLast || canCreate)
+    }
+
+    private var washHex: String {
+        AidenBotTint.washHex(avatar.color, palette: palette, isDark: colorScheme == .dark)
     }
 
     var body: some View {
@@ -59,11 +65,22 @@ struct AidenBotHatchView: View {
             .scrollPosition($scroll)
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
-            .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+            // Keep the bar clear on the wash at rest; once scrolled (such as
+            // AX5), back it with the wash so content never overlaps controls.
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top > 1
+            } action: { _, scrolled in
+                isScrolledUnderBar = scrolled
+            }
+            .background {
+                AidenBotTintWash(color: avatar.color, fadeStop: 0.78)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+            }
             .aidenBottomActionBar { footer }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(AidenSettingsTokens.pageBackground(palette), for: .navigationBar)
-            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            .toolbarBackground(Color(aidenHex: washHex), for: .navigationBar)
+            .toolbarBackgroundVisibility(isScrolledUnderBar ? .visible : .hidden, for: .navigationBar)
             .toolbar { bar }
         }
         .onChange(of: flow.step) { _, step in
@@ -253,7 +270,7 @@ struct AidenBotHatchView: View {
             if let detail {
                 Text(verbatim: detail)
                     .aidenType(.control)
-                    .foregroundStyle(palette.secondary)
+                    .foregroundStyle(AidenBotTint.secondaryText(on: washHex, palette: palette))
             }
         }
         .multilineTextAlignment(.center)

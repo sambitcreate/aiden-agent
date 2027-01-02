@@ -119,6 +119,7 @@ struct AidenBotProfileView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
@@ -151,6 +152,9 @@ struct AidenBotProfileView: View {
     @State private var catalogRead = 0
     /// The Edit field being typed in; a read of the Bot leaves its text alone.
     @State private var editingField: AidenBotProfileField?
+    /// The hero has scrolled up under the bar, which then shows its background.
+    @State private var headerScrolledAway = false
+    @State private var headerHeight: CGFloat = 0
     /// The pairing this page last started over for.
     @State private var startedPairing: AidenBotCustomAccessSessionIdentity.Pairing?
 
@@ -353,32 +357,67 @@ struct AidenBotProfileView: View {
     // MARK: Glance
 
     private func glance(_ detail: AidenBotDetail) -> some View {
-        ScrollView {
-            VStack(spacing: AidenSpacing.xl) {
-                header(detail)
-                actions
-                if loading.isOffline {
-                    Text("Offline — showing saved details")
-                        .aidenType(.footnote)
-                        .foregroundStyle(palette.secondary)
+        let botColor = detail.avatar.semantic.recipe.color
+        let wash = AidenBotTint.wash(botColor, palette: palette, isDark: colorScheme == .dark)
+        let page = AidenSettingsTokens.pageBackground(palette)
+        return ScrollView {
+            VStack(spacing: 0) {
+                VStack(spacing: AidenSpacing.xl) {
+                    header(detail)
+                    actions
                 }
-                AidenBotProfileCards(
-                    coordinator: coordinator,
-                    machine: machine,
-                    detail: detail,
-                    routines: routines,
-                    memory: memoryModel,
-                    allowed: aidenBotAllowedSupported(coordinator.botInstallation(on: machine)) ? allowedModel : nil,
-                    open: open
-                )
+                .padding(.horizontal, AidenSpacing.l)
+                .padding(.top, AidenSpacing.s)
+                .padding(.bottom, AidenSpacing.xl)
+                .frame(maxWidth: AidenSettingsTokens.readableWidth)
+                .frame(maxWidth: .infinity)
+                .background {
+                    AidenBotTintWash(color: botColor)
+                        .ignoresSafeArea(edges: .top)
+                }
+                // The wash carries on above the hero, behind the bar and into
+                // any pull-down, and scrolls away with it.
+                .background(alignment: .top) {
+                    wash
+                        .frame(height: 800)
+                        .offset(y: -800)
+                        .aidenAnimation(.change, value: botColor)
+                        .accessibilityHidden(true)
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+
+                VStack(spacing: AidenSpacing.xl) {
+                    if loading.isOffline {
+                        Text("Offline — showing saved details")
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                    }
+                    AidenBotProfileCards(
+                        coordinator: coordinator,
+                        machine: machine,
+                        detail: detail,
+                        routines: routines,
+                        memory: memoryModel,
+                        allowed: aidenBotAllowedSupported(coordinator.botInstallation(on: machine)) ? allowedModel : nil,
+                        open: open
+                    )
+                }
+                .padding(.horizontal, AidenSpacing.l)
+                .padding(.bottom, AidenSpacing.xxl)
+                .frame(maxWidth: AidenSettingsTokens.readableWidth)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, AidenSpacing.l)
-            .padding(.top, AidenSpacing.s)
-            .padding(.bottom, AidenSpacing.xxl)
-            .frame(maxWidth: AidenSettingsTokens.readableWidth)
-            .frame(maxWidth: .infinity)
         }
-        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+        // Over the hero the bar is clear on the wash; once the hero has
+        // scrolled away the bar takes its background back, so rows never
+        // run under bare buttons.
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            headerHeight > 0 && geometry.contentOffset.y + geometry.contentInsets.top > headerHeight - 44
+        } action: { _, scrolledAway in
+            headerScrolledAway = scrolledAway
+        }
+        .background(page.ignoresSafeArea())
+        .toolbarBackgroundVisibility(headerScrolledAway ? .visible : .hidden, for: .navigationBar)
         .refreshable {
             let expectedSession = sessionIdentity
             readRoutines()
@@ -405,7 +444,8 @@ struct AidenBotProfileView: View {
                 lastActive: shownSummary.lastActiveAt,
                 now: Date()
             ),
-            state: state == .running ? .thinking : nil
+            state: state == .running ? .thinking : nil,
+            drawsWash: false
         ) { size in
             AnyView(AidenBotCanonicalAvatarView(
                 coordinator: coordinator,
@@ -514,6 +554,8 @@ struct AidenBotProfileView: View {
         routines = nil
         _ = route.handle(.startedOver)
         editingField = nil
+        headerScrolledAway = false
+        headerHeight = 0
         catalog = nil
         _ = pausing.handle(.startedOver)
         avatarModel?.clearForDismissal()
