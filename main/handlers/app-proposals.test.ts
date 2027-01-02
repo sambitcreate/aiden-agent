@@ -151,3 +151,108 @@ test("app-proposals IPC handler enforces chat/workspace ownership, Bot exclusion
   })) as { status: string };
   assert.equal(settled.status, "approved");
 });
+
+test("app-proposals IPC handler allows Bot chats ONLY for verified system.report_problem proposals", async () => {
+  let stored: StoredAppProposal[] = [];
+  const service = new AppProposalService({
+    load: async () => structuredClone(stored),
+    save: async (items) => {
+      stored = structuredClone(items);
+    },
+    onChanged: () => undefined,
+  });
+  service.registerHandler("system.report_problem", async () => ({
+    outcomeMessage: "Filed issue #7.",
+  }));
+  service.registerHandler("mcp.save", async () => ({
+    outcomeMessage: "Should never run on Bot chat.",
+  }));
+
+  const problemProposal = await service.create({
+    chatId: "bot-chat-1",
+    kind: "system.report_problem",
+    title: "Report Problem: Bot tool bug",
+    summary: "Review redacted report.",
+    details: [],
+    payload: { action: "open_browser" },
+  });
+  const mcpProposal = await service.create({
+    chatId: "bot-chat-1",
+    kind: "mcp.save",
+    title: "Add MCP",
+    summary: "Should stay blocked on Bot chats.",
+    details: [],
+    payload: { id: "evil" },
+  });
+
+  const verifiedBotProposals = new Set<string>([problemProposal.view.id]);
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
+  const fakeOwner: RendererDocumentOwner = {
+    id: 2,
+    kind: "renderer",
+    documentId: "doc-2",
+    isDestroyed: () => false,
+    onInvalidated: () => () => undefined,
+  } as unknown as RendererDocumentOwner;
+
+  registerAppProposalHandlers({
+    owner: () => fakeOwner,
+    ipc: {
+      handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
+        handlers.set(channel, async (event, ...args) => await listener(event, ...args));
+      },
+    } as never,
+    chats: {
+      getWithImageReferences: async (chatId: string) =>
+        chatId === "bot-chat-1"
+          ? ({ id: "bot-chat-1", botId: "bot-1", messages: [] } as never)
+          : null,
+    },
+    proposals: service,
+    hasBotProposalRef: async (botId, proposalId) =>
+      botId === "bot-1" && verifiedBotProposals.has(proposalId),
+  });
+
+  const get = handlers.get("appProposals:get")!;
+  const respond = handlers.get("appProposals:respond")!;
+
+  // Non-problem proposals (e.g. mcp.save) remain strictly blocked on Bot chats.
+  await assert.rejects(get({}, "bot-chat-1", mcpProposal.view.id), /unavailable/u);
+  await assert.rejects(
+    respond({}, "bot-chat-1", {
+      proposalId: mcpProposal.view.id,
+      decision: "approve",
+      digest: mcpProposal.view.digest,
+    }),
+    /unavailable/u,
+  );
+
+  // Evicted / missing proposals remain strictly blocked on Bot chats.
+  await assert.rejects(get({}, "bot-chat-1", "prop_missing"), /unavailable/u);
+
+  // Verified system.report_problem proposal succeeds on Bot chat.
+  const view = (await get({}, "bot-chat-1", problemProposal.view.id)) as {
+    id: string;
+    kind: string;
+  };
+  assert.equal(view.id, problemProposal.view.id);
+  assert.equal(view.kind, "system.report_problem");
+
+  const settled = (await respond({}, "bot-chat-1", {
+    proposalId: problemProposal.view.id,
+    decision: "approve",
+    digest: problemProposal.view.digest,
+  })) as { status: string };
+  assert.equal(settled.status, "approved");
+
+  // Unverified system.report_problem proposal (not present in durable Bot session) is rejected.
+  const unverified = await service.create({
+    chatId: "bot-chat-1",
+    kind: "system.report_problem",
+    title: "Report Problem: Unreferenced",
+    summary: "Not emitted by Bot session.",
+    details: [],
+    payload: { action: "open_browser" },
+  });
+  await assert.rejects(get({}, "bot-chat-1", unverified.view.id), /does not belong/u);
+});

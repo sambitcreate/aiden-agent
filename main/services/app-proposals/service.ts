@@ -9,16 +9,19 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   APP_PROPOSAL_WIRE_BOUNDS,
   canonicalProposalJson,
+  isSafeProposalExternalUrl,
   isWireSafeProposalSecretKey,
   scrubSecretValues,
   type AppProposalDecisionInput,
   type AppProposalDetailRow,
+  type AppProposalExternalLink,
   type AppProposalKind,
   type AppProposalRef,
   type AppProposalScopeOption,
   type AppProposalSecretField,
   type AppProposalStatus,
   type AppProposalView,
+  type AppProposalWorkspaceHandoff,
 } from "../../../renderer/shared/app-proposals.js";
 import { persistedChatWorkspaceId } from "../../../renderer/shared/chat-workspace.js";
 
@@ -28,6 +31,10 @@ const MAX_PROPOSAL_PAYLOAD_BYTES = 256 * 1024;
 const MAX_STORE_JSON_BYTES = 1800 * 1024;
 /** Phones reject a whole card whose outcome is longer than this. */
 const MAX_OUTCOME_CHARS = 1000;
+const MAX_EXTERNAL_LINK_LABEL_CHARS = 120;
+const MAX_HANDOFF_LABEL_CHARS = 120;
+const MAX_HANDOFF_TEXT_CHARS = 8_000;
+const MAX_HANDOFF_WORKSPACE_ID_CHARS = 128;
 
 export interface StoredAppProposal {
   version: 1;
@@ -45,6 +52,8 @@ export interface StoredAppProposal {
   defaultScopeId?: string;
   secretFields?: AppProposalSecretField[];
   oauthServerId?: string;
+  externalLink?: AppProposalExternalLink;
+  workspaceHandoff?: AppProposalWorkspaceHandoff;
   approveLabel?: string;
   payload: unknown;
   createdAt: number;
@@ -82,6 +91,8 @@ export interface AppProposalCommitContext {
 export interface AppProposalCommitResult {
   outcomeMessage: string;
   oauthServerId?: string;
+  externalLink?: AppProposalExternalLink;
+  workspaceHandoff?: AppProposalWorkspaceHandoff;
 }
 
 export type AppProposalCommitHandler = (
@@ -128,11 +139,59 @@ export function computeProposalDigest(kind: AppProposalKind, payload: unknown): 
   return createHash("sha256").update(canonicalProposalJson({ kind, payload })).digest("hex");
 }
 
+function sanitizeCommitExternalLink(
+  link: AppProposalExternalLink | undefined,
+  kind: AppProposalKind,
+  secrets: Record<string, string>,
+): AppProposalExternalLink | undefined {
+  if (!link) return undefined;
+  const url = link.url?.trim() ?? "";
+  if (!isSafeProposalExternalUrl(url, kind)) return undefined;
+  const scrubbedUrl = scrubSecretValues(url, secrets);
+  if (!isSafeProposalExternalUrl(scrubbedUrl, kind)) return undefined;
+  const label = scrubSecretValues(link.label ?? "", secrets)
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, MAX_EXTERNAL_LINK_LABEL_CHARS);
+  if (!label) return undefined;
+  return { label, url: scrubbedUrl };
+}
+
+function sanitizeCommitWorkspaceHandoff(
+  handoff: AppProposalWorkspaceHandoff | undefined,
+  secrets: Record<string, string>,
+): AppProposalWorkspaceHandoff | undefined {
+  if (!handoff) return undefined;
+  const label = scrubSecretValues(handoff.label ?? "", secrets)
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, MAX_HANDOFF_LABEL_CHARS);
+  const initialText = scrubSecretValues(handoff.initialText ?? "", secrets)
+    .trim()
+    .slice(0, MAX_HANDOFF_TEXT_CHARS);
+  if (!label || !initialText) return undefined;
+  const workspaceId =
+    typeof handoff.workspaceId === "string" &&
+    handoff.workspaceId.trim().length > 0 &&
+    handoff.workspaceId.trim().length <= MAX_HANDOFF_WORKSPACE_ID_CHARS
+      ? handoff.workspaceId.trim()
+      : undefined;
+  return {
+    label,
+    initialText,
+    ...(workspaceId ? { workspaceId } : {}),
+  };
+}
+
 function toView(item: StoredAppProposal): AppProposalView {
   const effectiveRemoteSupported =
     item.remoteSupported === undefined
       ? undefined
       : item.remoteSupported === true && isProposalRemotelyEligible(item.kind, item.payload);
+  const externalLink =
+    item.externalLink && isSafeProposalExternalUrl(item.externalLink.url, item.kind)
+      ? item.externalLink
+      : undefined;
   return {
     version: 1,
     id: item.id,
@@ -158,6 +217,8 @@ function toView(item: StoredAppProposal): AppProposalView {
     ...(item.defaultScopeId ? { defaultScopeId: item.defaultScopeId } : {}),
     ...(item.secretFields?.length ? { secretFields: item.secretFields } : {}),
     ...(item.oauthServerId ? { oauthServerId: item.oauthServerId } : {}),
+    ...(externalLink ? { externalLink } : {}),
+    ...(item.workspaceHandoff ? { workspaceHandoff: item.workspaceHandoff } : {}),
     ...(item.approveLabel ? { approveLabel: item.approveLabel } : {}),
     createdAt: item.createdAt,
     ...(item.settledAt !== undefined ? { settledAt: item.settledAt } : {}),
@@ -492,6 +553,15 @@ export class AppProposalService {
       return await this.serialize(async () => {
         const items = [...(await this.ensureCache())];
         const index = items.findIndex((item) => item.id === prepared.proposal.id);
+        const safeExternalLink = sanitizeCommitExternalLink(
+          commitResult.externalLink,
+          prepared.proposal.kind,
+          secrets,
+        );
+        const safeWorkspaceHandoff = sanitizeCommitWorkspaceHandoff(
+          commitResult.workspaceHandoff,
+          secrets,
+        );
         const updated: StoredAppProposal = {
           ...(index !== -1 ? items[index]! : prepared.proposal),
           status: "approved",
@@ -501,6 +571,8 @@ export class AppProposalService {
             MAX_OUTCOME_CHARS,
           ),
           ...(commitResult.oauthServerId ? { oauthServerId: commitResult.oauthServerId } : {}),
+          ...(safeExternalLink ? { externalLink: safeExternalLink } : {}),
+          ...(safeWorkspaceHandoff ? { workspaceHandoff: safeWorkspaceHandoff } : {}),
         };
         if (index !== -1) items[index] = updated;
         else items.push(updated);

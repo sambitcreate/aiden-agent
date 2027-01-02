@@ -85,6 +85,12 @@ test("redactUrlCredentials masks userinfo and secret query values only", () => {
     redactUrlCredentials("ssh://git@host/repo and https://host/a?Signature=s1&KEY=k2&page=2"),
     "ssh://***@host/repo and https://host/a?Signature=***&KEY=***&page=2",
   );
+  assert.equal(
+    redactUrlCredentials(
+      "https://bucket.s3.amazonaws.com/obj?X-Amz-Signature=deadbeef0123456789abcdef&sig=s9&apikey=k1&api_key=k2&signal=ok&design=3",
+    ),
+    "https://bucket.s3.amazonaws.com/obj?X-Amz-Signature=***&sig=***&apikey=***&api_key=***&signal=ok&design=3",
+  );
   assert.equal(redactUrlCredentials("https://host/path?monkey=1"), "https://host/path?monkey=1");
 });
 

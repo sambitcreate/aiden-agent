@@ -49,6 +49,7 @@ import { NewChatHeadline } from "../components/new-chat-headline";
 import type { WorkspaceMenuRequest } from "../components/workspace-picker";
 import {
   registerDraftWorkspaceMenu,
+  type DraftWorkspaceMenuOptions,
   type DraftWorkspaceMenuView,
 } from "../lib/draft-workspace-menu";
 import { adoptWorkspace } from "../lib/use-workspace-path-intake";
@@ -4570,9 +4571,16 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // The headline name and app-level entry points open the composer's menu.
   const [cloningProject, setCloningProject] = React.useState(false);
   const [workspaceMenuRequest, setWorkspaceMenuRequest] = React.useState<WorkspaceMenuRequest>();
-  const openWorkspaceMenu = React.useCallback((view: DraftWorkspaceMenuView) => {
-    setWorkspaceMenuRequest((current) => ({ nonce: (current?.nonce ?? 0) + 1, view }));
-  }, []);
+  const openWorkspaceMenu = React.useCallback(
+    (view: DraftWorkspaceMenuView, options?: DraftWorkspaceMenuOptions) => {
+      setWorkspaceMenuRequest((current) => ({
+        nonce: (current?.nonce ?? 0) + 1,
+        view,
+        ...(options?.initialUrl ? { initialUrl: options.initialUrl } : {}),
+      }));
+    },
+    [],
+  );
   const workspaceMenuAvailable = isNewChat && !documentAppendReconciliationRequired;
   React.useEffect(() => {
     if (!workspaceMenuAvailable) return;
@@ -4581,10 +4589,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       openFolder: openFolderForDraft,
       // Let a pending composer focus request settle first, so it cannot pull
       // focus out of (and dismiss) the menu that is opening.
-      openMenu: (view) => {
+      openMenu: (view, options) => {
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(() => {
-          frame = requestAnimationFrame(() => openWorkspaceMenu(view));
+          frame = requestAnimationFrame(() => openWorkspaceMenu(view, options));
         });
       },
     });

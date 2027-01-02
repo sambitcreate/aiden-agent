@@ -312,3 +312,86 @@ test("URL credential smuggling detection and secret scrubbing catch inline token
     "failed with [redacted] and [redacted]",
   );
 });
+
+test("system.report_problem stays host-only and validates/scrubs externalLink and workspaceHandoff", async () => {
+  let stored: StoredAppProposal[] = [];
+  const service = new AppProposalService({
+    load: async () => structuredClone(stored),
+    save: async (items) => {
+      stored = structuredClone(items);
+    },
+    onChanged: () => undefined,
+  });
+
+  service.registerHandler("system.report_problem", async ({ payload }) => {
+    const mode = (payload as { mode: string }).mode;
+    if (mode === "unsafe_link") {
+      return {
+        outcomeMessage: "Done.",
+        externalLink: { label: "Bad", url: "https://evil.example.com/phish" },
+      };
+    }
+    return {
+      outcomeMessage: "Filed issue #42 on sambitcreate/aiden-agent.",
+      externalLink: {
+        label: "View issue #42",
+        url: "https://github.com/sambitcreate/aiden-agent/issues/42",
+      },
+      workspaceHandoff: {
+        label: "Open fix workspace",
+        initialText: "Investigate issue #42",
+        workspaceId: "ws-aiden",
+      },
+    };
+  });
+
+  // Even if caller passes remoteSupported: true, system.report_problem is authoritatively host-only.
+  const created = await service.create({
+    chatId: "chat-1",
+    kind: "system.report_problem",
+    title: "Report Problem: Broken tool",
+    summary: "Review redacted report.",
+    details: [{ label: "Target", value: "sambitcreate/aiden-agent" }],
+    payload: { mode: "safe" },
+    remoteSupported: true,
+  });
+  assert.equal(created.view.remoteSupported, false);
+
+  await assert.rejects(
+    service.respond(
+      { proposalId: created.view.id, decision: "approve", digest: created.view.digest },
+      { isCurrent: () => true, remote: true },
+    ),
+    /confirmed on your desktop computer/u,
+  );
+
+  const approved = await service.respond(
+    { proposalId: created.view.id, decision: "approve", digest: created.view.digest },
+    { isCurrent: () => true, remote: false },
+  );
+  assert.equal(approved.status, "approved");
+  assert.deepEqual(approved.externalLink, {
+    label: "View issue #42",
+    url: "https://github.com/sambitcreate/aiden-agent/issues/42",
+  });
+  assert.deepEqual(approved.workspaceHandoff, {
+    label: "Open fix workspace",
+    initialText: "Investigate issue #42",
+    workspaceId: "ws-aiden",
+  });
+
+  // Unsafe non-Aiden external URLs are dropped rather than persisted or exposed.
+  const unsafe = await service.create({
+    chatId: "chat-1",
+    kind: "system.report_problem",
+    title: "Report Problem: Bad link",
+    summary: "Test link filtering.",
+    details: [],
+    payload: { mode: "unsafe_link" },
+  });
+  const approvedUnsafe = await service.respond(
+    { proposalId: unsafe.view.id, decision: "approve", digest: unsafe.view.digest },
+    { isCurrent: () => true, remote: false },
+  );
+  assert.equal(approvedUnsafe.externalLink, undefined);
+});

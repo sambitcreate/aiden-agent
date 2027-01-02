@@ -758,3 +758,29 @@ test("routine_no_update is restricted to real routine turns and await_event refu
     false,
   );
 });
+
+test("aiden_report_problem allows person and routine turns, blocks non-owner ingress, and needs no baseline approval card", async () => {
+  const tool = "aiden_report_problem";
+  const botMsg = "bot:ada:1:00112233-4455-4677-8899-aabbccddeeff";
+  const chatBridge = "chat-bridge:chat-1:turn-1";
+
+  for (const ids of [[DESK], [PHONE], [ROUTINE]]) {
+    assert.equal(botIngressAllowsTool(tool, ids), true, `expected allow for ${ids}`);
+  }
+  for (const ids of [[], [INTRO], ["peer:accepted"], [RETIRED], [botMsg], [chatBridge]]) {
+    assert.equal(botIngressAllowsTool(tool, ids), false, `expected block for ${ids}`);
+  }
+
+  assert.equal((await botToolVerdict(tool, bareFacts(), { offer: true })).allowed, true);
+  assert.equal((await botToolVerdict(tool, bareFacts(), {})).allowed, true);
+  assert.equal((await botToolVerdict(tool, bareFacts(), { routine: true })).allowed, true);
+  for (const turn of [
+    { peer: true },
+    { botMessage: true },
+    { retiredIngress: true },
+    { chatBridge: true },
+  ]) {
+    assert.equal((await botToolVerdict(tool, bareFacts(), turn)).allowed, false);
+  }
+  assert.equal(await botToolApprovalSummary(tool, { title: "Bug" }, bareFacts()), undefined);
+});

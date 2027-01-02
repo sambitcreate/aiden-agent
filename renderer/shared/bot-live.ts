@@ -336,6 +336,14 @@ export type BotTranscriptEntry =
       truncated?: boolean;
       unverifiedTools?: string[];
       at?: number;
+    }
+  /** A host-owned App Proposal card staged by the Bot (e.g. `aiden_report_problem`), desktop-only. */
+  | {
+      id: string;
+      type: "app_proposal";
+      chatId: string;
+      proposal: import("./app-proposals.js").AppProposalRef;
+      at?: number;
     };
 
 /** What a failed turn says, on every client. */

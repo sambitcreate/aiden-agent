@@ -120,6 +120,12 @@ export type BotTranscriptRow =
       truncated?: boolean;
       unverifiedTools?: string[];
       at?: number;
+    }
+  | {
+      kind: "app_proposal";
+      id: string;
+      chatId: string;
+      proposal: import("../../shared/app-proposals").AppProposalRef;
     };
 
 /**
@@ -363,6 +369,14 @@ export function botTranscriptRows(
             ...(entry.truncated ? { truncated: true } : {}),
             ...(entry.unverifiedTools?.length ? { unverifiedTools: entry.unverifiedTools } : {}),
             ...(entry.at === undefined ? {} : { at: entry.at }),
+          });
+          break;
+        case "app_proposal":
+          rows.push({
+            kind: "app_proposal",
+            id: entry.id,
+            chatId: entry.chatId,
+            proposal: entry.proposal,
           });
           break;
         // An open "Needs you" issue waits in the Needs-you slot above the

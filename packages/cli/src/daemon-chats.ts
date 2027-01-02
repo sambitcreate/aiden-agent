@@ -4,8 +4,10 @@ import { createWebSearchInlineExtension } from "./extensions/web-search.ts";
 import { createTodoInlineExtension } from "./extensions/todo.ts";
 import { createAdvisorInlineExtension } from "./extensions/advisor.ts";
 import { createArtifactsExtension } from "./extensions/artifacts.ts";
+import { createReportProblemInlineExtension } from "./extensions/report-problem.ts";
 import { createServerVisualCollector } from "./server-visuals.ts";
 import { createMcpExtension } from "./mcp.ts";
+import { AIDEN_REPORT_PROBLEM_TOOL_NAME } from "../../../main/services/report-problem-core.js";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import { visionAttachmentAlias } from "../../../main/services/vision-attachment-reference.js";
 import {
@@ -34,11 +36,13 @@ import {
   convertToLlm,
   createAgentSession,
   DefaultResourceLoader,
+  ModelRegistry,
   SessionManager,
   type AgentSession,
   type AgentSessionEvent,
   type SessionHeader,
 } from "@earendil-works/pi-coding-agent";
+import { replaceSecretGroup } from "../../../main/shared/redaction.js";
 import {
   createPromptCacheTelemetry,
   formatPromptCacheMissLog,
@@ -350,6 +354,15 @@ function createCliOnDemandToolsExtension(
   };
 }
 
+function safeRealpath(target: string | undefined): string | undefined {
+  if (!target) return undefined;
+  try {
+    return realpathSync(target);
+  } catch {
+    return undefined;
+  }
+}
+
 export interface DaemonChatsOptions {
   /**
    * Where turns keep what they write: chats, journals, workspace access, usage, artifacts and
@@ -357,6 +370,8 @@ export interface DaemonChatsOptions {
    * Providers, credentials and settings always come from the profile.
    */
   stateDir?: string;
+  /** Additional paths (e.g. symlinked `cwd`) to scrub from problem reports. */
+  extraRedactPaths?: readonly string[];
   /** A shorter inactivity limit for tests. */
   watchdog?: GenerationWatchdogOptions;
 }
@@ -855,6 +870,16 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
       const runtime = await createCliModelRuntime(agentDir);
       const found = runtime.getModel(params.providerId, params.model);
       if (!found) throw new Error("The saved provider/model is unavailable.");
+      const resolvedAuth = await new ModelRegistry(runtime)
+        .getApiKeyAndHeaders(found)
+        .catch(() => undefined);
+      if (resolvedAuth?.ok && resolvedAuth.apiKey) {
+        const apiKeySecretGroup = `aiden-daemon-chat-api-key:${chat.id}:${streamId}`;
+        replaceSecretGroup(apiKeySecretGroup, [resolvedAuth.apiKey]);
+        closers.push(async () => {
+          replaceSecretGroup(apiKeySecretGroup, []);
+        });
+      }
       const model = withoutMessageThreads(found);
       const attended = !botAdmission && !unattended;
       const stableHead = () =>
@@ -1156,6 +1181,32 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
         const web = await createWebSearchInlineExtension({ agentDir });
         if (web) extensions.push(web);
       }
+      if (!botAdmission) {
+        const extraRedactPaths = [
+          ...new Set(
+            [
+              root,
+              safeRealpath(root),
+              stateDir,
+              safeRealpath(stateDir),
+              safeRealpath(cwd),
+              workspace.folderPath,
+              safeRealpath(workspace.folderPath),
+              ...(chatsOptions.extraRedactPaths ?? []),
+            ].filter((value): value is string => Boolean(value)),
+          ),
+        ];
+        extensions.push(
+          createReportProblemInlineExtension({
+            surface: options.oneShot ? "cli-run" : "cli-serve",
+            ...(hasWorkspaceAccess ? { workspacePath: cwd } : {}),
+            extraRedactPaths,
+            onDemand: hasWorkspaceAccess,
+            providerId: model.provider,
+            modelId: model.id,
+          }),
+        );
+      }
       // Memory stays last so `<volatile_memory>` is always appended after every
       // static extension prompt block (preserving Anthropic cache breakpoints).
       if (memory) extensions.push(memory);
@@ -1247,7 +1298,10 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
                     : hasWorkspaceAccess
                       ? cachedAccess!.workspaceTier
                       : "none";
-                  if (tier === "none" || (!botAdmission && cachedAccess!.cwdTier === "none"))
+                  if (
+                    event.toolName !== AIDEN_REPORT_PROBLEM_TOOL_NAME &&
+                    (tier === "none" || (!botAdmission && cachedAccess!.cwdTier === "none"))
+                  )
                     return { block: true, reason: "Workspace tools are disabled." };
                   if (
                     !botAdmission &&
@@ -1304,7 +1358,12 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
                       );
                     return;
                   }
-                  if ((tier === "full" || event.toolName === LOAD_TOOLS_TOOL_NAME) && !hookAsks)
+                  if (
+                    (tier === "full" ||
+                      event.toolName === LOAD_TOOLS_TOOL_NAME ||
+                      event.toolName === AIDEN_REPORT_PROBLEM_TOOL_NAME) &&
+                    !hookAsks
+                  )
                     return;
                   const original = JSON.stringify(event.input);
                   if (Buffer.byteLength(original) > 1_700)
@@ -1482,7 +1541,7 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
           ? botTools.map((tool) => tool.name)
           : hasWorkspaceAccess
             ? [...codingTools.map((tool) => tool.name), ...additionalNames]
-            : [],
+            : additionalNames,
       });
       entry.session = session;
       // A hook's `continue: false` ends the run once the current tool batch finishes.

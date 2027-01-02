@@ -71,6 +71,8 @@ import {
 import { BOT_BROWSER_GATEWAY_TOOL } from "./bot-tool-disclosure.js";
 import { BOT_COMPUTER_SHELL_TOOL_NAME, BOT_COMPUTER_TOOL_NAME } from "../bot-computers/types.js";
 
+import { AIDEN_REPORT_PROBLEM_TOOL_NAME } from "../report-problem-core.js";
+
 export const WEB_SEARCH_TOOL = "web_search";
 export const SUBAGENT_TOOL = "subagent";
 export const ROUTINE_TOOL = BOT_ROUTINES_TOOL_NAME;
@@ -78,6 +80,8 @@ export const ROUTINE_TOOL = BOT_ROUTINES_TOOL_NAME;
 export const ROUTINE_NOTES_TOOL = "routine_notes";
 /** A Bot's own bounded wake-ups (`bot-wake-ups/`); offered only on turns a person started. */
 export const WAKE_UP_TOOL = BOT_WAKE_UP_TOOL_NAME;
+/** Redacted Aiden Agent bug report tool: proposal card on attended desktop turns, draft-only on routines/CLI. */
+export const REPORT_PROBLEM_TOOL = AIDEN_REPORT_PROBLEM_TOOL_NAME;
 
 /** Everything the policy needs about one Bot, read fresh for each decision. */
 export interface BotToolFacts {
@@ -271,6 +275,7 @@ export function botIngressAllowsTool(
       );
     });
   }
+  if (name === REPORT_PROBLEM_TOOL && requestIds.length === 0) return false;
   return requestIds.every((requestId) => {
     const turn = botTurnOf(requestId);
     if (turn.intro) return false;
@@ -279,11 +284,17 @@ export function botIngressAllowsTool(
         name !== "bot_memory" &&
         name !== "aiden_usage" &&
         name !== "bot_list_rules" &&
+        name !== REPORT_PROBLEM_TOOL &&
         name !== SUGGEST_CONNECTION_TOOL_NAME &&
         !UNATTENDED_WITHHELD.has(name)
       );
     if (turn.retiredIngress || turn.botMessage || turn.chatBridge)
-      return name !== "aiden_usage" && name !== "bot_list_rules" && !UNATTENDED_WITHHELD.has(name);
+      return (
+        name !== "aiden_usage" &&
+        name !== "bot_list_rules" &&
+        name !== REPORT_PROBLEM_TOOL &&
+        !UNATTENDED_WITHHELD.has(name)
+      );
     if (turn.routine) return !UNATTENDED_WITHHELD.has(name);
     return true;
   });
@@ -326,6 +337,8 @@ export function botIngressRefusal(
     return `${unavailable}: waits are unavailable on intro, peer, or Bot-message turns.`;
   if (name === WAKE_UP_TOOL)
     return `${unavailable}: only a turn that answers the person can set a wake-up.`;
+  if (name === REPORT_PROBLEM_TOOL)
+    return `${unavailable}: problem reports are only available on person-started or routine turns.`;
   if (unattended) {
     return `${unavailable}: nobody is here to answer it on a routine, Bot-message or peer turn. Continue without it.`;
   }
@@ -399,6 +412,7 @@ export async function botToolVerdict(
         "bot_memory",
         "aiden_usage",
         "bot_list_rules",
+        REPORT_PROBLEM_TOOL,
         SUGGEST_CONNECTION_TOOL_NAME,
       ].includes(name))
   )
@@ -450,6 +464,11 @@ export async function botToolVerdict(
     return verdict(
       !turn.botMessage && !turn.retiredIngress && !turn.chatBridge,
       "Rules readout is unavailable on this Bot turn.",
+    );
+  if (name === REPORT_PROBLEM_TOOL)
+    return verdict(
+      !turn.botMessage && !turn.retiredIngress && !turn.chatBridge,
+      "Problem reporting is unavailable on this Bot turn.",
     );
   if (name === WEB_SEARCH_TOOL)
     return verdict(hasCapability(facts, "web"), "Web search is off for this Bot.");
@@ -639,7 +658,8 @@ export async function botToolApprovalSummary(
     name === "run_command" ||
     name === WEB_SEARCH_TOOL ||
     name === BOT_OPEN_WORK_TOOL ||
-    name === UPDATE_BOT_TOOL_NAME
+    name === UPDATE_BOT_TOOL_NAME ||
+    name === REPORT_PROBLEM_TOOL
   )
     return undefined;
   // The browser asks through its live tab and page (`bot-browser-approval.ts`).

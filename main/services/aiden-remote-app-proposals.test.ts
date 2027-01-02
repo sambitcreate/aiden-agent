@@ -4,8 +4,10 @@ import { AppProposalService, type StoredAppProposal } from "./app-proposals/serv
 import { webSearchProposalUsesCustomEndpoint } from "./app-proposals/web-search-remote-policy.js";
 import {
   createRemoteAppProposals,
+  sanitizeProposalViewForRemote,
   type RemoteAppProposalAuthority,
 } from "./aiden-remote-app-proposals-core.js";
+import type { AidenRemoteCapability } from "./aiden-remote-protocol.js";
 
 test("remoteAppProposals enforces auth, IDOR, workspace, host-only gate, secret scrubbing, and digest-pinned approval", async () => {
   let stored: StoredAppProposal[] = [];
@@ -547,4 +549,108 @@ test("remoteAppProposals derives system.web_search eligibility from payload so a
     /Finish this approval on your computer/u,
   );
   assert.equal(commitCalls, 3);
+});
+
+test("sanitizeProposalViewForRemote strips desktop-only externalLink and workspaceHandoff and Remote rejects system.report_problem", async () => {
+  let stored: StoredAppProposal[] = [];
+  const service = new AppProposalService({
+    load: async () => stored,
+    save: async (next) => {
+      stored = next;
+    },
+    onChanged: () => {},
+  });
+
+  const reportCard = await service.create({
+    chatId: "chat-report",
+    workspaceId: "ws-1",
+    kind: "system.report_problem",
+    title: "Report broken tool",
+    summary: "Built-in tool threw an error.",
+    details: [{ label: "Target", value: "sambitcreate/aiden-agent" }],
+    payload: { action: "file_issue", title: "Report broken tool" },
+    remoteSupported: false,
+  });
+
+  const sanitized = sanitizeProposalViewForRemote({
+    ...reportCard.view,
+    details: [
+      { label: "Repo", value: "sambitcreate/aiden-agent (public)" },
+      { label: "Summary", value: "Short note", collapsible: true },
+      { label: "Preview full report", value: "Line 1\nLine 2", multiline: true, collapsible: true },
+    ],
+    externalLink: {
+      label: "View issue #42",
+      url: "https://github.com/sambitcreate/aiden-agent/issues/42",
+    },
+    workspaceHandoff: {
+      label: "Open fix workspace",
+      workspaceId: "ws-aiden",
+      initialText: "Fix #42",
+    },
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(sanitized, "externalLink"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(sanitized, "workspaceHandoff"), false);
+  assert.equal(sanitized.remoteSupported, false);
+  assert.equal(sanitized.details.length, 2);
+  for (const row of sanitized.details) {
+    assert.equal(Object.prototype.hasOwnProperty.call(row, "collapsible"), false);
+  }
+
+  // Remotely-approvable proposals also strip `collapsible` so wire ExactObject checks stay clean.
+  const remoteCard = await service.create({
+    chatId: "chat-report",
+    workspaceId: "ws-1",
+    kind: "system.spending",
+    title: "Update spending limit",
+    summary: "Set monthly cap.",
+    details: [{ label: "Cap", value: "$25", collapsible: true }],
+    payload: { monthlyLimitUsd: 25 },
+    remoteSupported: true,
+  });
+  const sanitizedRemote = sanitizeProposalViewForRemote(remoteCard.view);
+  assert.equal(sanitizedRemote.remoteSupported, true);
+  assert.equal(sanitizedRemote.details.length, 1);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(sanitizedRemote.details[0], "collapsible"),
+    false,
+  );
+
+  const remote = createRemoteAppProposals({
+    isRemoteControlsEnabled: async () => true,
+    isAppControlPolicyEnabled: async () => true,
+    getChat: async () => ({
+      id: "chat-report",
+      workspaceId: "ws-1",
+      messages: [{ role: "assistant", appProposals: [reportCard.ref] }],
+    }),
+    getProposal: (id) => service.get(id),
+    respondProposal: (input, opts) => service.respond(input, opts),
+  });
+
+  const authority = {
+    deviceId: "phone-1",
+    current: () => true,
+    capabilities: new Set<AidenRemoteCapability>([
+      "chat:read",
+      "chat:write",
+      "workspace:manage",
+      "app-controls:read",
+      "app-controls:respond",
+      "app-proposals:read",
+    ]),
+    authorize: async () => {},
+  };
+
+  await assert.rejects(remote.get(authority, "chat-report", reportCard.view.id), {
+    code: "not_found",
+    status: 404,
+  });
+  await assert.rejects(
+    remote.respond(authority, "chat-report", reportCard.view.id, {
+      decision: "approve",
+      digest: reportCard.view.digest,
+    }),
+    { code: "not_found", status: 404 },
+  );
 });

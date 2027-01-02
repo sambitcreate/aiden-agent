@@ -6520,3 +6520,51 @@ test("chatCache byte estimate accounts for visibleIndexById Map overhead on long
   assert.equal(afterSecond.chatCache.has("long-b"), true);
   assert.ok(afterSecond.chatCacheBytes <= MAX_BUDGET_BYTES);
 });
+
+test("projectAidenRemoteChat filters desktop-only system.report_problem proposals to fallback text while keeping rev-75 proposals", () => {
+  const rev75Ref = {
+    version: 1 as const,
+    id: "prop_spending_1",
+    kind: "system.spending" as const,
+    title: "Update spending limit",
+    summary: "Raise monthly limit to $50.",
+    fallback: "Spending limit proposal — review on desktop.",
+  };
+  const desktopOnlyRef = {
+    version: 1 as const,
+    id: "prop_report_1",
+    kind: "system.report_problem" as const,
+    title: "Report broken tool",
+    summary: "Tool crashed on startup.",
+    fallback: "Report broken tool — open on desktop to submit to sambitcreate/aiden-agent.",
+  };
+
+  const projected = projectAidenRemoteChat(
+    chat({
+      messages: [
+        {
+          id: "msg-1",
+          role: "assistant",
+          content: "Here are the proposals.",
+          createdAt: 1_500,
+          appProposals: [rev75Ref, desktopOnlyRef],
+        },
+        {
+          id: "msg-2",
+          role: "assistant",
+          content: "Drafted a bug report.",
+          createdAt: 1_600,
+          appProposals: [desktopOnlyRef],
+        },
+      ],
+    }),
+  );
+
+  assert.equal(projected.messages.length, 2);
+  assert.deepEqual(projected.messages[0]?.appProposals, [rev75Ref]);
+  assert.match(projected.messages[0]?.text ?? "", /Here are the proposals\./u);
+  assert.match(projected.messages[0]?.text ?? "", /open on desktop to submit/u);
+  assert.equal(projected.messages[1]?.appProposals, undefined);
+  assert.match(projected.messages[1]?.text ?? "", /Drafted a bug report\./u);
+  assert.match(projected.messages[1]?.text ?? "", /open on desktop to submit/u);
+});

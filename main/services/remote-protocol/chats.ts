@@ -12,7 +12,10 @@ import {
   MAX_FORK_SUMMARY_TEXT_CHARS,
 } from "../../../renderer/shared/chat-copy-contract.js";
 import { parseAppControlPanels } from "../../../renderer/shared/app-controls.js";
-import { parseAppProposalRefs } from "../../../renderer/shared/app-proposals.js";
+import {
+  parseAppProposalRefs,
+  REMOTE_APP_PROPOSAL_KINDS,
+} from "../../../renderer/shared/app-proposals.js";
 import { parseChatInputSource } from "../../../renderer/shared/chat-input-source.js";
 import { parseGenerationTimeline } from "../../../renderer/shared/generation-timeline.js";
 import { GENERATION_THINKING_LEVELS } from "../../../renderer/shared/generation-thinking.js";
@@ -412,7 +415,11 @@ export function parseAidenRemoteChatProjection(
         : {}),
       ...(hasOwn(entry, "appPanels") ? { appPanels: parseAppControlPanels(entry.appPanels) } : {}),
       ...(hasOwn(entry, "appProposals")
-        ? { appProposals: parseAppProposalRefs(entry.appProposals) }
+        ? {
+            appProposals: parseAppProposalRefs(entry.appProposals, {
+              allowedKinds: REMOTE_APP_PROPOSAL_KINDS,
+            }),
+          }
         : {}),
       ...(hasOwn(entry, "htmlArtifacts")
         ? {

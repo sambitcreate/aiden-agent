@@ -1253,6 +1253,8 @@ const extension: BotExtensionDeps = {
         true,
         tools.skillSnapshot(bot.id),
         toolNames,
+        false,
+        { bot: true },
       );
       return composeBotSystemSections({
         base,

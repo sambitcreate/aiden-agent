@@ -5,7 +5,7 @@
 // - URL credential-smuggling detection (bb `findCredentials`)
 // - Two-phase zero-leak secret fields & secret scrubbing (bb `SecretCard`, T3 `SecretRequestCard`, OpenCode `env-secret.ts`)
 
-export const APP_PROPOSAL_KINDS = [
+const REMOTE_APP_PROPOSAL_KIND_LIST = [
   "mcp.save",
   "mcp.remove",
   "mcp.enable",
@@ -28,7 +28,22 @@ export const APP_PROPOSAL_KINDS = [
   "system.update_restart",
 ] as const;
 
+export const PROBLEM_REPORT_PROPOSAL_KIND = "system.report_problem" as const;
+
+export const PROBLEM_REPORT_REPO_CLONE_URL =
+  "https://github.com/sambitcreate/aiden-agent.git" as const;
+
+export const APP_PROPOSAL_KINDS = [
+  ...REMOTE_APP_PROPOSAL_KIND_LIST,
+  PROBLEM_REPORT_PROPOSAL_KIND,
+] as const;
+
 export type AppProposalKind = (typeof APP_PROPOSAL_KINDS)[number];
+
+/** Revision 75 proposal kinds supported on the paired mobile Remote API wire contract. */
+export const REMOTE_APP_PROPOSAL_KINDS: ReadonlySet<AppProposalKind> = new Set<AppProposalKind>(
+  REMOTE_APP_PROPOSAL_KIND_LIST,
+);
 
 export type AppProposalStatus = "pending" | "approved" | "declined" | "cancelled" | "failed";
 
@@ -55,6 +70,21 @@ export interface AppProposalDetailRow {
   monospace?: boolean;
   /** Render full multi-line content in a scrollable block instead of single-line truncation. */
   multiline?: boolean;
+  /** Desktop-only: render as a collapsed-by-default disclosure toggle (stripped on Remote API). */
+  collapsible?: boolean;
+}
+
+export interface AppProposalExternalLink {
+  label: string;
+  url: string;
+}
+
+export interface AppProposalWorkspaceHandoff {
+  label: string;
+  initialText: string;
+  workspaceId?: string;
+  /** Optional HTTPS Git clone URL to pre-fill when `workspaceId` is absent. */
+  repoUrl?: string;
 }
 
 export interface AppProposalRef {
@@ -84,6 +114,10 @@ export interface AppProposalView {
   secretFields?: AppProposalSecretField[];
   /** When set after approval, the card offers a 1-click OAuth sign-in action for this MCP server. */
   oauthServerId?: string;
+  /** Desktop-only settled action to open a validated HTTPS link (stripped on Remote API). */
+  externalLink?: AppProposalExternalLink;
+  /** Desktop-only settled action to open a seeded draft in a fix workspace (stripped on Remote API). */
+  workspaceHandoff?: AppProposalWorkspaceHandoff;
   approveLabel?: string;
   createdAt: number;
   settledAt?: number;
@@ -113,6 +147,12 @@ export const APP_PROPOSAL_WIRE_BOUNDS = {
 
 const PROPOSAL_SECRET_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/u;
 const FORBIDDEN_PROPOSAL_SECRET_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+/* eslint-disable no-control-regex -- rejecting control characters in external proposal links */
+const PROPOSAL_URL_CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
+/* eslint-enable no-control-regex */
+const MAX_PROPOSAL_EXTERNAL_URL_CHARS = 8192;
+const PROBLEM_REPORT_ISSUE_PATH_PATTERN = /^\/sambitcreate\/aiden-agent\/issues\/\d+$/u;
+const PROBLEM_REPORT_NEW_ISSUE_PATH = "/sambitcreate/aiden-agent/issues/new";
 
 export function isWireSafeProposalSecretKey(key: string): boolean {
   return (
@@ -127,6 +167,41 @@ const APP_PROPOSAL_KIND_SET: ReadonlySet<string> = new Set<string>(APP_PROPOSAL_
 
 export function isAppProposalKind(value: unknown): value is AppProposalKind {
   return typeof value === "string" && APP_PROPOSAL_KIND_SET.has(value);
+}
+
+/**
+ * Validates an external link attached to a settled App Proposal before persisting or opening.
+ * Always requires clean `https:` without embedded credentials; for `system.report_problem`,
+ * strictly pins the URL to `https://github.com/sambitcreate/aiden-agent/issues/{<id>|new}`.
+ */
+export function isSafeProposalExternalUrl(url: string, kind?: AppProposalKind): boolean {
+  if (
+    typeof url !== "string" ||
+    url.length === 0 ||
+    url.length > MAX_PROPOSAL_EXTERNAL_URL_CHARS ||
+    PROPOSAL_URL_CONTROL_CHAR_PATTERN.test(url)
+  ) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    return false;
+  }
+  if (kind === PROBLEM_REPORT_PROPOSAL_KIND) {
+    if (parsed.origin !== "https://github.com" || parsed.hash) {
+      return false;
+    }
+    if (parsed.pathname === PROBLEM_REPORT_NEW_ISSUE_PATH) {
+      return true;
+    }
+    return PROBLEM_REPORT_ISSUE_PATH_PATTERN.test(parsed.pathname) && !parsed.search;
+  }
+  return true;
 }
 
 /** Deterministic canonical JSON serialization with sorted object keys for SHA-256 digest pinning. */
@@ -253,8 +328,12 @@ export function scrubSecretValues(text: string, secrets?: Record<string, string>
   return out;
 }
 
-export function parseAppProposalRefs(value: unknown): AppProposalRef[] | undefined {
+export function parseAppProposalRefs(
+  value: unknown,
+  options?: { allowedKinds?: ReadonlySet<AppProposalKind> },
+): AppProposalRef[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > 8) return undefined;
+  const allowedKinds = options?.allowedKinds;
   const ids = new Set<string>();
   const refs: AppProposalRef[] = [];
   for (const item of value) {
@@ -266,6 +345,7 @@ export function parseAppProposalRefs(value: unknown): AppProposalRef[] | undefin
       !/^[a-zA-Z0-9_-]{1,128}$/u.test(r.id) ||
       ids.has(r.id) ||
       !isAppProposalKind(r.kind) ||
+      (allowedKinds && !allowedKinds.has(r.kind)) ||
       typeof r.title !== "string" ||
       r.title.length === 0 ||
       r.title.length > 200 ||

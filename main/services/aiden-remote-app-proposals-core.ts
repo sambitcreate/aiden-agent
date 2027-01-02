@@ -2,6 +2,7 @@
 
 import {
   APP_PROPOSAL_WIRE_BOUNDS,
+  REMOTE_APP_PROPOSAL_KINDS,
   inspectUrlForCredentials,
   isWireSafeProposalSecretKey,
   looksLikeSecretValue,
@@ -117,14 +118,17 @@ export function sanitizeProposalViewForRemote(view: AppProposalView): AppProposa
     }
     const cleanValue = sanitizeDetailValueForRemote(row.value);
     if (!remotelyApprovable && cleanValue.startsWith("[")) continue;
+    const { collapsible: _collapsible, ...wireRow } = row;
     sanitizedDetails.push({
-      ...row,
+      ...wireRow,
       value: cleanValue,
     });
   }
 
+  const { externalLink: _externalLink, workspaceHandoff: _workspaceHandoff, ...wireView } = view;
+
   return {
-    ...view,
+    ...wireView,
     details: sanitizedDetails,
     remoteSupported: remotelyApprovable,
     ...(remotelyApprovable ? {} : { secretFields: undefined }),
@@ -257,7 +261,12 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
     await assertRemotePoliciesEnabled(authority);
     // Check O(1) in-memory proposal cache BEFORE loading full chat transcript from disk.
     const view = await deps.getProposal(proposalId);
-    if (!view || view.chatId !== chatId || !authority.current()) {
+    if (
+      !view ||
+      view.chatId !== chatId ||
+      !REMOTE_APP_PROPOSAL_KINDS.has(view.kind) ||
+      !authority.current()
+    ) {
       throw new AidenRemoteServiceError("not_found", "This proposal is unavailable.", 404);
     }
     const chat = await deps.getChat(chatId);
@@ -273,7 +282,9 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
     for (let i = chat.messages.length - 1; i >= 0; i -= 1) {
       const message = chat.messages[i]!;
       if (message.role !== "assistant" || message.appProposals === undefined) continue;
-      const refs = parseAppProposalRefs(message.appProposals);
+      const refs = parseAppProposalRefs(message.appProposals, {
+        allowedKinds: REMOTE_APP_PROPOSAL_KINDS,
+      });
       if (refs?.some((ref) => ref.id === proposalId)) {
         refExists = true;
         break;

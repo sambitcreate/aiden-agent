@@ -137,14 +137,88 @@ import {
   type BotSessionState,
 } from "./bot-session-service.js";
 import {
+  parseAppProposalRefs,
+  type AppProposalRef,
+} from "../../../renderer/shared/app-proposals.js";
+import {
   BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS,
   BotLiveEventCoalescer,
 } from "./live-stream-coalescer.js";
 
 export const BOT_CONNECT_CARD_ENTRY_KIND = "aiden.connect-card";
+export const BOT_APP_PROPOSAL_ENTRY_KIND = "aiden.bot-app-proposal";
 export const BOT_LIVE_MAX_PENDING_EVENTS = 100;
 export const BOT_LIVE_MAX_PENDING_BYTES = 8 * 1024 * 1024;
 export const BOT_LIVE_COALESCE_WINDOW_MS = BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS;
+
+export interface BotAppProposalEntryData {
+  chatId: string;
+  proposal: AppProposalRef;
+}
+
+/** Validates a persisted `aiden.bot-app-proposal` durable entry payload. */
+export function botAppProposalEntryOf(value: unknown): BotAppProposalEntryData | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const data = value as Record<string, unknown>;
+  if (typeof data.chatId !== "string" || data.chatId.length === 0 || data.chatId.length > 128) {
+    return null;
+  }
+  const refs = parseAppProposalRefs([data.proposal]);
+  const proposal = refs?.[0];
+  if (!proposal) return null;
+  return { chatId: data.chatId, proposal };
+}
+
+/** Checks whether a slice of Bot durable entries references `proposalId` (optionally matching `expectedChatId`). */
+export function botEntriesContainProposalRef(
+  entries: readonly EntryRecord[],
+  proposalId: string,
+  expectedChatId?: string,
+): boolean {
+  for (const record of entries) {
+    if (record.kind !== BOT_APP_PROPOSAL_ENTRY_KIND) continue;
+    const parsed = botAppProposalEntryOf(record.data);
+    if (!parsed || parsed.proposal.id !== proposalId) continue;
+    if (expectedChatId !== undefined && parsed.chatId !== expectedChatId) continue;
+    return true;
+  }
+  return false;
+}
+
+const BOT_PROPOSAL_REF_SCAN_PAGE_SIZE = 200;
+const BOT_PROPOSAL_REF_SCAN_MAX_PAGES = 25;
+
+/**
+ * Creates a fail-closed verifier checking whether a Bot's durable conversation
+ * actually holds an `aiden.bot-app-proposal` entry for `proposalId`.
+ * Never starts the Bot scheduler; scans newest-first with bounded pagination.
+ */
+export function createHasBotProposalRef(
+  conversationOf: (botId: string) => Promise<Conversation>,
+): (botId: string, proposalId: string, expectedChatId?: string) => Promise<boolean> {
+  return async (botId: string, proposalId: string, expectedChatId?: string): Promise<boolean> => {
+    try {
+      const conversation = await conversationOf(botId);
+      let cursor: Cursor | undefined;
+      for (let pageIndex = 0; pageIndex < BOT_PROPOSAL_REF_SCAN_MAX_PAGES; pageIndex += 1) {
+        const page = await conversation.entries(
+          { order: "descending" },
+          BOT_PROPOSAL_REF_SCAN_PAGE_SIZE,
+          cursor,
+          BACKGROUND_CONTEXT,
+        );
+        if (botEntriesContainProposalRef(page.items, proposalId, expectedChatId)) {
+          return true;
+        }
+        if (!page.next || page.items.length === 0) break;
+        cursor = page.next;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+}
 
 /* ------------------------------------------------------------------------- */
 /* Transcript mapping                                                        */
@@ -254,6 +328,7 @@ const OUTLIVES_SILENT_TURN = new Set<BotTranscriptEntry["type"]>([
   "memory_tidy",
   "routine_report",
   "wake_up",
+  "app_proposal",
 ]);
 
 /** Host-owned saved notices still validate and bound text before reaching any display. */
@@ -1115,6 +1190,21 @@ function projectRange(
       continue;
     }
     if (record.kind === BOT_SKILL_PROPOSAL_STATUS_ENTRY_KIND) continue;
+    if (record.kind === BOT_APP_PROPOSAL_ENTRY_KIND) {
+      const entry = botAppProposalEntryOf(record.data);
+      if (entry) {
+        mapped.push({
+          entry: {
+            id,
+            type: "app_proposal",
+            chatId: entry.chatId,
+            proposal: entry.proposal,
+          },
+          turn,
+        });
+      }
+      continue;
+    }
     if (record.kind === BOT_SETTINGS_CHANGE_ENTRY_KIND) {
       const change = botSettingsChangeOf(record.data);
       if (change)

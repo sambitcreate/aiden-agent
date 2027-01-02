@@ -27,7 +27,7 @@ const GOOGLE_OAUTH_TOKEN =
   /(?<![A-Za-z0-9])(?:ya29\.[A-Za-z0-9._-]{4,}|1\/\/[A-Za-z0-9._-]{20,})/gu;
 
 const URL_SECRET_QUERY =
-  /([?&](?:access_token|auth|client_id|code|code_challenge|code_verifier|key|password|private_token|signature|state|token)=)[^&\s"'<>]+/giu;
+  /([?&](?:access_token|api_key|apikey|auth|client_id|code|code_challenge|code_verifier|key|password|private_token|sig|signature|state|token|x-amz-signature)=)[^&\s"'<>]+/giu;
 
 const ALREADY_MASKED_VALUE = /^["']?(?:\*{3,}|\[(?:redacted|withheld|credential redacted)\])/iu;
 

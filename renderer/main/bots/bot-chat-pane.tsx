@@ -1978,6 +1978,7 @@ export function BotChatPane({ botId }: { botId: string }) {
             onRespondToLesson={handleRespondToLesson}
             onUndoLearning={handleUndoLearning}
             onUndoSettings={handleUndoSettings}
+            allowAppProposals
           />
         </McpAppsTranscriptProvider>
         {shownSends.map((send) => {

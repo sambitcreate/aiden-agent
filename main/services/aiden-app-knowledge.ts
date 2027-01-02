@@ -58,11 +58,43 @@ export function readAidenHelp(query: unknown): {
 }
 
 /**
+ * Formats surface-accurate guidance for `aiden_report_problem`.
+ *
+ * - `onDemand: true` (default): for surfaces with `load_tools` (coding workspace chats).
+ * - `onDemand: false`: for surfaces where `aiden_report_problem` is declared directly
+ *   (Aiden Assistant, folderless/`none` chats, Desktop Bots) — never mentions loading.
+ * - `bot: true`: describes Desktop Bot turn behavior (attended owner chats show a 1-click
+ *   confirmation card, routine turns return a redacted draft only, and peer/bridged/Bot-message/intro
+ *   turns cannot use it).
+ */
+export function formatAidenReportProblemGuidance(
+  options: { onDemand?: boolean; bot?: boolean } = {},
+): string {
+  const onDemand = options.onDemand ?? true;
+  const bot = options.bot ?? false;
+  const invoke = onDemand
+    ? "proactively load and call aiden_report_problem"
+    : "proactively call aiden_report_problem";
+  const delivery = bot
+    ? "Calling it never submits anything on its own: on attended owner chats it surfaces a redacted 1-click confirmation card the user can approve or decline (with an optional fix workspace handoff), on routine turns it returns a redacted draft and pre-filled GitHub link only, and on peer, bridged, Bot-message, or self-introduction turns it is unavailable."
+    : "Calling it never submits anything on its own: on desktop it surfaces a redacted 1-click confirmation card the user can approve or decline (with an optional fix workspace handoff), and on headless runs it returns a redacted draft and pre-filled GitHub link.";
+  return `When you try to do something in Aiden Agent and hit a genuine Aiden defect—a broken built-in tool, an Aiden crash or IPC error, a missing bundled file, or a missing Aiden capability blocking the user's request—${invoke} right away without waiting for the user to ask. ${delivery} Never use it for bugs in the user's own project, ordinary user mistakes, or unpatched security vulnerabilities, and never include secrets, raw chat transcripts, or unredacted personal paths.`;
+}
+
+/**
+ * Default on-demand guidance for `aiden_report_problem`.
+ */
+export const AIDEN_REPORT_PROBLEM_GUIDANCE = formatAidenReportProblemGuidance({ onDemand: true });
+
+/**
  * App guidance for the tools this conversation actually has. A phone chat
  * gets help and read-only control panels, so it must not be told it can read
  * or change settings.
  */
-export function aidenAppGuidance(tools?: ReadonlySet<string>): string {
+export function aidenAppGuidance(
+  tools?: ReadonlySet<string>,
+  options?: { reportProblemOnDemand?: boolean; bot?: boolean },
+): string {
   const has = (name: string) => !tools || tools.has(name);
   const parts = ["You can answer questions about Aiden using aiden_help."];
   if (has("aiden_get_state"))
@@ -85,6 +117,14 @@ export function aidenAppGuidance(tools?: ReadonlySet<string>): string {
   } else {
     parts.push(
       `You cannot ${has("aiden_get_state") ? "change settings yourself" : "read live values or change settings yourself"} in this chat${has("aiden_show_controls") ? "; show the controls so the user can" : ""}.`,
+    );
+  }
+  if (tools?.has("aiden_report_problem")) {
+    parts.push(
+      formatAidenReportProblemGuidance({
+        onDemand: options?.reportProblemOnDemand ?? true,
+        bot: options?.bot ?? false,
+      }),
     );
   }
   parts.push(

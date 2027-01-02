@@ -8,10 +8,20 @@
 // - Lazily loads via IntersectionObserver and unsubscribes from IPC once settled.
 
 import * as React from "react";
+import { ChevronDown, ChevronRight, ExternalLink, FolderGit2 } from "lucide-react";
 import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui";
+import { browserApi } from "../lib/ipc";
 import { appProposalsApi } from "../lib/ipc-app-proposals";
 import { mcpApi } from "../lib/ipc-settings";
-import type { AppProposalRef, AppProposalView } from "../shared/app-proposals";
+import { useOptionalNewChatActions } from "../lib/new-chat-actions";
+import {
+  isSafeProposalExternalUrl,
+  PROBLEM_REPORT_PROPOSAL_KIND,
+  PROBLEM_REPORT_REPO_CLONE_URL,
+  type AppProposalDetailRow,
+  type AppProposalRef,
+  type AppProposalView,
+} from "../shared/app-proposals";
 
 export function AppProposalCard({
   proposalRef,
@@ -36,6 +46,7 @@ function AppProposalCardContent({
   proposalRef: AppProposalRef;
   chatId: string;
 }) {
+  const newChatActions = useOptionalNewChatActions();
   const [view, setView] = React.useState<AppProposalView | null>(null);
   const [loadState, setLoadState] = React.useState<"idle" | "loading" | "ready" | "not_found">(
     "idle",
@@ -45,6 +56,7 @@ function AppProposalCardContent({
   const [error, setError] = React.useState<string>("");
   const [oauthBusy, setOauthBusy] = React.useState(false);
   const [oauthDone, setOauthDone] = React.useState(false);
+  const [postActionBusy, setPostActionBusy] = React.useState(false);
   const [visible, setVisible] = React.useState(() => typeof IntersectionObserver === "undefined");
   const rootRef = React.useRef<HTMLElement | null>(null);
   const passwordRefs = React.useRef<Map<string, HTMLInputElement>>(new Map());
@@ -195,6 +207,55 @@ function AppProposalCardContent({
     }
   };
 
+  const safeExternalLink = React.useMemo(() => {
+    if (view?.status !== "approved" || !view.externalLink) return null;
+    const label = view.externalLink.label.trim();
+    const url = view.externalLink.url.trim();
+    if (!label || !isSafeProposalExternalUrl(url, view.kind)) return null;
+    return { label, url };
+  }, [view?.status, view?.externalLink, view?.kind]);
+
+  const handleOpenExternalLink = async () => {
+    if (!safeExternalLink || postActionBusy) return;
+    setPostActionBusy(true);
+    setError("");
+    try {
+      await browserApi.openExternal(safeExternalLink.url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open external link.");
+    } finally {
+      setPostActionBusy(false);
+    }
+  };
+
+  const handleWorkspaceHandoff = async () => {
+    const handoff = view?.status === "approved" ? view.workspaceHandoff : undefined;
+    if (!handoff || !newChatActions || postActionBusy) return;
+    setPostActionBusy(true);
+    setError("");
+    try {
+      if (handoff.workspaceId) {
+        await newChatActions.openNewChatIn(handoff.workspaceId, {
+          newWorktree: true,
+          initialText: handoff.initialText,
+        });
+      } else {
+        const cloneUrl =
+          view?.kind === PROBLEM_REPORT_PROPOSAL_KIND
+            ? PROBLEM_REPORT_REPO_CLONE_URL
+            : handoff.repoUrl?.trim() || undefined;
+        await newChatActions.cloneRepositoryForNewChat({
+          ...(cloneUrl ? { url: cloneUrl } : {}),
+          ...(handoff.initialText.trim() ? { initialText: handoff.initialText } : {}),
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open fix workspace.");
+    } finally {
+      setPostActionBusy(false);
+    }
+  };
+
   // Compact calm receipt while loading or if proposal was pruned/expired.
   if (loadState === "idle" || loadState === "loading") {
     return (
@@ -226,8 +287,16 @@ function AppProposalCardContent({
     );
   }
 
-  // Calm 1-line receipt once settled (with optional OAuth Sign-In action if required).
+  // Calm 1-line receipt once settled (with optional post-approval actions).
   if (view.status !== "pending") {
+    const showWorkspaceHandoff = Boolean(
+      view.status === "approved" && view.workspaceHandoff?.label.trim() && newChatActions,
+    );
+    const hasPostActions = Boolean(
+      (view.status === "approved" && view.oauthServerId) ||
+      safeExternalLink ||
+      showWorkspaceHandoff,
+    );
     return (
       <section
         ref={rootRef}
@@ -240,17 +309,49 @@ function AppProposalCardContent({
             {view.outcomeMessage ?? (view.status === "approved" ? "Applied." : "Declined.")}
           </span>
         </div>
-        {view.status === "approved" && view.oauthServerId && !oauthDone ? (
-          <Button size="small" disabled={oauthBusy} onClick={() => void handleOAuthSignIn()}>
-            {oauthBusy ? "Signing in…" : "Sign in"}
-          </Button>
-        ) : oauthDone ? (
-          <span className="text-mini text-secondary">Signed in</span>
+        {hasPostActions ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {view.status === "approved" && view.oauthServerId && !oauthDone ? (
+              <Button size="small" disabled={oauthBusy} onClick={() => void handleOAuthSignIn()}>
+                {oauthBusy ? "Signing in…" : "Sign in"}
+              </Button>
+            ) : oauthDone ? (
+              <span className="text-mini text-secondary">Signed in</span>
+            ) : null}
+            {safeExternalLink ? (
+              <Button
+                size="small"
+                variant="muted"
+                disabled={postActionBusy}
+                onClick={() => void handleOpenExternalLink()}
+              >
+                <ExternalLink className="size-3.5" aria-hidden="true" />
+                {safeExternalLink.label}
+              </Button>
+            ) : null}
+            {showWorkspaceHandoff && view.workspaceHandoff ? (
+              <Button
+                size="small"
+                variant="muted"
+                disabled={postActionBusy}
+                onClick={() => void handleWorkspaceHandoff()}
+              >
+                <FolderGit2 className="size-3.5" aria-hidden="true" />
+                {view.workspaceHandoff.label}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
-        {error ? <p className="w-full text-mini text-destructive">{error}</p> : null}
+        {error ? (
+          <p role="alert" className="w-full text-mini text-status-red">
+            {error}
+          </p>
+        ) : null}
       </section>
     );
   }
+
+  const scopeFieldLabel = view.kind === PROBLEM_REPORT_PROPOSAL_KIND ? "Action" : "Scope";
 
   return (
     <section
@@ -264,7 +365,7 @@ function AppProposalCardContent({
       </div>
 
       {view.warnings?.length ? (
-        <div className="space-y-1 rounded bg-surface px-3 py-2 text-mini text-warning">
+        <div className="space-y-1 rounded-menu bg-status-warning-surface px-3 py-2 text-mini text-status-warning">
           {view.warnings.map((warning, idx) => (
             <p key={idx}>{warning}</p>
           ))}
@@ -274,15 +375,21 @@ function AppProposalCardContent({
       {view.details.length ? (
         <dl className="space-y-1.5 text-mini">
           {view.details.map((row, idx) =>
-            row.multiline ? (
+            row.collapsible ? (
+              <CollapsibleDetailRow key={idx} row={row} />
+            ) : row.multiline ? (
               <div key={idx} className="space-y-1">
                 <dt className="text-secondary">{row.label}</dt>
                 <dd>
-                  <pre
-                    className={`max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-surface px-2.5 py-2 text-mini ${row.monospace ? "font-mono" : ""}`}
-                  >
-                    {row.value}
-                  </pre>
+                  {row.monospace ? (
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-menu bg-input px-2.5 py-2 font-mono text-mini text-primary">
+                      {row.value}
+                    </pre>
+                  ) : (
+                    <div className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-menu bg-input px-2.5 py-2 text-mini text-primary">
+                      {row.value}
+                    </div>
+                  )}
                 </dd>
               </div>
             ) : (
@@ -300,20 +407,25 @@ function AppProposalCardContent({
       ) : null}
 
       {view.scopeOptions && view.scopeOptions.length > 1 ? (
-        <div className="flex items-center justify-between gap-3 pt-1">
-          <span className="text-mini text-secondary">Scope</span>
-          <Select value={activeScope?.id ?? ""} onValueChange={(v) => setScopeId(v)}>
-            <SelectTrigger className="max-w-52">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {view.scopeOptions.map((opt) => (
-                <SelectItem key={opt.id} value={opt.id}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <div className="space-y-1 pt-1">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-mini text-secondary">{scopeFieldLabel}</span>
+            <Select value={activeScope?.id ?? ""} onValueChange={(v) => setScopeId(v)}>
+              <SelectTrigger aria-label={scopeFieldLabel} className="max-w-60">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {view.scopeOptions.map((opt) => (
+                  <SelectItem key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {activeScope?.description ? (
+            <p className="text-mini text-secondary">{activeScope.description}</p>
+          ) : null}
         </div>
       ) : null}
 
@@ -348,7 +460,7 @@ function AppProposalCardContent({
       ) : null}
 
       {error ? (
-        <p role="alert" className="text-mini text-destructive">
+        <p role="alert" className="text-mini text-status-red">
           {error}
         </p>
       ) : null}
@@ -367,5 +479,44 @@ function AppProposalCardContent({
         </Button>
       </div>
     </section>
+  );
+}
+
+function CollapsibleDetailRow({ row }: { row: AppProposalDetailRow }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const panelId = React.useId();
+
+  return (
+    <div className="space-y-1.5 pt-0.5">
+      <dt>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={panelId}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="inline-flex items-center gap-1 rounded-sm py-0.5 text-mini text-secondary transition-colors duration-(--motion-duration) ease-standard hover:text-primary"
+        >
+          {expanded ? (
+            <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span>{row.label}</span>
+        </button>
+      </dt>
+      {expanded ? (
+        <dd id={panelId}>
+          {row.monospace ? (
+            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-menu bg-input px-2.5 py-2 font-mono text-mini text-primary">
+              {row.value}
+            </pre>
+          ) : (
+            <div className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-menu bg-input px-2.5 py-2 text-mini text-primary">
+              {row.value}
+            </div>
+          )}
+        </dd>
+      ) : null}
+    </div>
   );
 }
