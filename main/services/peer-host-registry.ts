@@ -238,6 +238,67 @@ export interface PeerPairingOptions {
 }
 
 const REPIN_TIMEOUT_MS = 10_000;
+/** Overall head-start budget for LAN routes before a responding Tailscale route wins. */
+const ROUTE_CHECK_HEAD_START_MS = 500;
+/** Remaining LAN patience cap once a lower-priority Tailscale route answers. */
+const NEARBY_ROUTE_GRACE_MS = 100;
+
+interface ParsedServerVerification {
+  server: Record<string, unknown>;
+  capabilities: string[];
+  features: string[];
+  advertised: string[] | undefined;
+}
+
+function parseServerVerification(rawServer: unknown, hostId: string): ParsedServerVerification {
+  let server: Record<string, unknown>;
+  try {
+    server = peerRecord(rawServer);
+  } catch {
+    throw new PeerTransportError("invalid_response");
+  }
+  if (server.protocolVersion !== 1) throw new PeerTransportError("unsupported_protocol");
+  if (server.instanceId !== hostId) {
+    // The pinned key answered as another installation: never re-pin or retry this.
+    throw new PeerTransportError("identity_changed", undefined, undefined, undefined, {
+      identitySource: "instance",
+      retryableIdentity: false,
+    });
+  }
+  try {
+    const capabilities = peerStrings(server.capabilities, PEER_MAX_CAPABILITIES);
+    const features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
+    const advertised = Array.isArray(server.serverCapabilities)
+      ? peerStrings(server.serverCapabilities, PEER_MAX_CAPABILITIES)
+      : undefined;
+    return { server, capabilities, features, advertised };
+  } catch {
+    throw new PeerTransportError("invalid_response");
+  }
+}
+
+function isTerminalRouteError(error: unknown, route: PeerRoute): boolean {
+  if (!(error instanceof PeerTransportError)) return false;
+  const terminalIdentity =
+    error.code === "identity_changed" &&
+    (error.identitySource === "instance" ||
+      (route.origin === "paired" && !route.addresses?.length && error.retryableIdentity !== true));
+  return (
+    error.code === "authentication_required" ||
+    error.code === "unsupported_protocol" ||
+    terminalIdentity
+  );
+}
+
+function isAnsweredClientError(error: unknown): boolean {
+  return (
+    error instanceof PeerTransportError &&
+    error.code === "request_failed" &&
+    error.status !== undefined &&
+    error.status >= 400 &&
+    error.status < 500
+  );
+}
 
 function failed(message: string): PeerPairingOutcomeError {
   return new PeerPairingOutcomeError({ status: "failed", message });
@@ -552,32 +613,19 @@ export class PeerHostRegistry {
       timeoutMs: 5_000,
     });
     if (!current()) throw new Error("Device operation was superseded.");
-    let server: Record<string, unknown>;
-    try {
-      server = peerRecord(rawServer);
-    } catch {
-      throw new PeerTransportError("invalid_response");
-    }
-    if (server.protocolVersion !== 1) throw new PeerTransportError("unsupported_protocol");
-    if (server.instanceId !== host.id) {
-      // The pinned key answered as another installation: never re-pin or retry this.
-      throw new PeerTransportError("identity_changed", undefined, undefined, undefined, {
-        identitySource: "instance",
-        retryableIdentity: false,
-      });
-    }
-    let capabilities: string[];
-    let features: string[];
-    let advertised: string[] | undefined;
-    try {
-      capabilities = peerStrings(server.capabilities, PEER_MAX_CAPABILITIES);
-      features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
-      advertised = Array.isArray(server.serverCapabilities)
-        ? peerStrings(server.serverCapabilities, PEER_MAX_CAPABILITIES)
-        : undefined;
-    } catch {
-      throw new PeerTransportError("invalid_response");
-    }
+    const parsed = parseServerVerification(rawServer, host.id);
+    await this.completeVerification(host, client, verificationKey, parsed, signal, current);
+  }
+
+  private async completeVerification(
+    host: StoredPeerHost,
+    client: PeerClient,
+    verificationKey: string,
+    parsed: ParsedServerVerification,
+    signal: AbortSignal,
+    current: () => boolean,
+  ): Promise<void> {
+    const { server, capabilities, features, advertised } = parsed;
     await this.refreshGrants(host.id, capabilities, features, current);
     if (features.includes("peer-routes-v1") && server.peerRoutes !== undefined) {
       // Route hints are optional: a malformed one is ignored, never a reason to drop the host.
@@ -1155,10 +1203,68 @@ export class PeerHostRegistry {
   async connect(id: string, signal?: AbortSignal): Promise<PeerHostView> {
     const stored = (await this.load()).find((entry) => entry.id === id);
     if (!stored?.enabled) throw new Error("This device is disabled or unavailable.");
+    const candidates = this.routes(stored);
+    if (candidates.length <= 1) {
+      return this.connectSequential(id, candidates, signal);
+    }
+    return this.connectConcurrent(id, candidates, signal);
+  }
+
+  private async cleanupStaleLanAddresses(
+    id: string,
+    deviceId: string,
+    route: PeerRoute,
+    error: unknown,
+  ): Promise<void> {
+    if (
+      error instanceof PeerTransportError &&
+      error.code === "identity_changed" &&
+      error.identitySource !== "instance" &&
+      route.kind === "lan" &&
+      (route.origin === "learned" || route.addresses?.length)
+    ) {
+      this.lanAddresses.forget(id);
+      await this.locked(async () => {
+        const hosts = await this.load();
+        const next = hosts.map((host) =>
+          host.id === id && host.deviceId === deviceId
+            ? {
+                ...host,
+                routes: host.routes?.map((candidate) =>
+                  candidate.id === route.id ? { ...candidate, addresses: [] } : candidate,
+                ),
+              }
+            : host,
+        );
+        await this.options.storage.save(next);
+        this.hosts = next;
+      });
+    }
+  }
+
+  private finalizeConnectedRoute(id: string, route: PeerRoute): PeerHostView {
+    const latest = this.hosts?.find((entry) => entry.id === id);
+    if (!latest?.enabled) throw new Error("This device is disabled or unavailable.");
+    const resolvedRoute =
+      this.routes(latest).find((candidate) => candidate.id === route.id) ?? route;
+    this.activeRoutes.set(id, resolvedRoute);
+    this.routePolicy.recordConnectedRoute(
+      id,
+      resolvedRoute.kind,
+      this.options.now?.() ?? Date.now(),
+    );
+    this.notify();
+    return this.view(latest);
+  }
+
+  private async connectSequential(
+    id: string,
+    candidates: PeerRoute[],
+    signal?: AbortSignal,
+  ): Promise<PeerHostView> {
     let lastError: unknown;
     let pairedError: unknown;
-    let connected = false;
-    for (const route of this.routes(stored)) {
+    for (const route of candidates) {
       if (signal?.aborted) throw new Error("Device operation was superseded.");
       const admitted = await this.admit(id, "unary");
       admitted.host = routeHost(admitted.host, route);
@@ -1166,76 +1272,390 @@ export class PeerHostRegistry {
       if (route.addresses?.length) this.lanAddresses.rememberAll(id, route.addresses);
       try {
         await this.run(id, admitted, signal, async () => undefined);
-        const latest = this.hosts?.find((entry) => entry.id === id);
-        const resolvedRoute = latest
-          ? (this.routes(latest).find((candidate) => candidate.id === route.id) ?? route)
-          : route;
-        this.activeRoutes.set(id, resolvedRoute);
-        this.routePolicy.recordConnectedRoute(
-          id,
-          resolvedRoute.kind,
-          this.options.now?.() ?? Date.now(),
-        );
-        connected = true;
-        this.notify();
-        break;
+        return this.finalizeConnectedRoute(id, route);
       } catch (error) {
         lastError = error;
         if (route.origin === "paired") pairedError = error;
-        if (
-          error instanceof PeerTransportError &&
-          error.code === "identity_changed" &&
-          error.identitySource !== "instance" &&
-          route.kind === "lan" &&
-          (route.origin === "learned" || route.addresses?.length)
-        ) {
-          this.lanAddresses.forget(id);
-          await this.locked(async () => {
-            const hosts = await this.load();
-            const next = hosts.map((host) =>
-              host.id === id && host.deviceId === admitted.host.deviceId
-                ? {
-                    ...host,
-                    routes: host.routes?.map((candidate) =>
-                      candidate.id === route.id ? { ...candidate, addresses: [] } : candidate,
-                    ),
-                  }
-                : host,
-            );
-            await this.options.storage.save(next);
-            this.hosts = next;
-          });
-        }
-        const terminalIdentity =
-          error instanceof PeerTransportError &&
-          error.code === "identity_changed" &&
-          (error.identitySource === "instance" ||
-            (route.origin === "paired" &&
-              !route.addresses?.length &&
-              error.retryableIdentity !== true));
-        if (
-          error instanceof PeerTransportError &&
-          (error.code === "authentication_required" ||
-            error.code === "unsupported_protocol" ||
-            terminalIdentity)
-        )
-          throw error;
+        await this.cleanupStaleLanAddresses(id, admitted.host.deviceId, route, error);
+        if (isTerminalRouteError(error, route)) throw error;
       }
     }
-    if (!connected) {
-      // A non-retryable TLS failure on a learned fallback must not turn a
-      // retryable paired route failure into a permanent identity block.
-      const fallbackBlocked =
-        lastError instanceof PeerTransportError &&
-        lastError.code === "identity_changed" &&
-        lastError.retryableIdentity !== true &&
-        pairedError !== undefined &&
-        pairedError !== lastError;
-      throw (fallbackBlocked ? pairedError : lastError) ?? new PeerTransportError("unavailable");
+    // A non-retryable TLS failure on a learned fallback must not turn a
+    // retryable paired route failure into a permanent identity block.
+    const fallbackBlocked =
+      lastError instanceof PeerTransportError &&
+      lastError.code === "identity_changed" &&
+      lastError.retryableIdentity !== true &&
+      pairedError !== undefined &&
+      pairedError !== lastError;
+    throw (fallbackBlocked ? pairedError : lastError) ?? new PeerTransportError("unavailable");
+  }
+
+  private releaseAdmitted(id: string, admitted: Admitted): void {
+    admitted.pool.get(id)?.delete(admitted.controller);
+    if (admitted.pool.get(id)?.size === 0) admitted.pool.delete(id);
+  }
+
+  private async connectConcurrent(
+    id: string,
+    candidates: PeerRoute[],
+    signal?: AbortSignal,
+  ): Promise<PeerHostView> {
+    if (signal?.aborted || this.closed) throw new Error("Device operation was superseded.");
+    const startEpoch = this.epochs.get(id) ?? 0;
+    this.clearVerification(id);
+
+    interface ProbeSuccess {
+      route: PeerRoute;
+      attempt: StoredPeerHost;
+      client: PeerClient;
+      parsed: ParsedServerVerification;
+      admitted: Admitted;
+      release: () => void;
     }
-    const host = this.hosts?.find((entry) => entry.id === id);
-    if (!host?.enabled) throw new Error("This device is disabled or unavailable.");
-    return this.view(host);
+
+    type ProbeOutcome =
+      | { ok: true; winner: ProbeSuccess }
+      | { ok: false; error: unknown; terminal: boolean };
+
+    const raceStartedAt = Date.now();
+    const headStartDeadline = raceStartedAt + ROUTE_CHECK_HEAD_START_MS;
+    const routeControllers = candidates.map(() => new AbortController());
+    const outcomes: Array<ProbeOutcome | undefined> = candidates.map(() => undefined);
+    const cleanupPromises: Promise<void>[] = [];
+    const staggerTimers: Array<ReturnType<typeof setTimeout> | undefined> = candidates.map(
+      () => undefined,
+    );
+    const started = candidates.map(() => false);
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+
+    const clearTimers = () => {
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer);
+        graceTimer = undefined;
+      }
+      for (let i = 0; i < staggerTimers.length; i++) {
+        if (staggerTimers[i] !== undefined) {
+          clearTimeout(staggerTimers[i]);
+          staggerTimers[i] = undefined;
+        }
+      }
+    };
+
+    const abortOthers = (keepIndex = -1) => {
+      for (let i = 0; i < routeControllers.length; i++) {
+        if (i !== keepIndex) routeControllers[i]!.abort();
+      }
+    };
+
+    const winner = await new Promise<ProbeSuccess>((resolve, reject) => {
+      const detachCallerAbort = () => {
+        signal?.removeEventListener("abort", onCallerAbort);
+      };
+
+      const settleError = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        detachCallerAbort();
+        abortOthers();
+        for (const outcome of outcomes) {
+          if (outcome?.ok) outcome.winner.release();
+        }
+        reject(error);
+      };
+
+      const settleWinner = (winIndex: number) => {
+        if (settled) return;
+        const chosen = outcomes[winIndex];
+        if (!chosen?.ok) return;
+        settled = true;
+        clearTimers();
+        detachCallerAbort();
+        abortOthers(winIndex);
+        for (let i = 0; i < outcomes.length; i++) {
+          if (i !== winIndex) {
+            const other = outcomes[i];
+            if (other?.ok) other.winner.release();
+          }
+        }
+        resolve(chosen.winner);
+      };
+
+      const onCallerAbort = () => {
+        settleError(new Error("Device operation was superseded."));
+      };
+      if (signal?.aborted) {
+        onCallerAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onCallerAbort, { once: true });
+
+      const evaluate = () => {
+        if (settled) return;
+        if (signal?.aborted || this.closed || (this.epochs.get(id) ?? 0) !== startEpoch) {
+          settleError(new Error("Device operation was superseded."));
+          return;
+        }
+        for (const outcome of outcomes) {
+          if (outcome && !outcome.ok && outcome.terminal) {
+            settleError(outcome.error);
+            return;
+          }
+        }
+        const winIndex = outcomes.findIndex((outcome) => outcome?.ok === true);
+        if (winIndex !== -1) {
+          const hasPendingLan = candidates.some(
+            (candidate, index) =>
+              index < winIndex && candidate.kind === "lan" && outcomes[index] === undefined,
+          );
+          if (!hasPendingLan) {
+            settleWinner(winIndex);
+            return;
+          }
+          if (graceTimer === undefined) {
+            const remainingHeadStart = Math.max(0, headStartDeadline - Date.now());
+            const graceMs = Math.min(NEARBY_ROUTE_GRACE_MS, remainingHeadStart);
+            if (graceMs <= 0) {
+              settleWinner(winIndex);
+              return;
+            }
+            graceTimer = setTimeout(() => {
+              graceTimer = undefined;
+              if (settled) return;
+              const bestIndex = outcomes.findIndex((outcome) => outcome?.ok === true);
+              if (bestIndex !== -1) settleWinner(bestIndex);
+            }, graceMs);
+          }
+          return;
+        }
+        if (outcomes.every((outcome) => outcome !== undefined)) {
+          const lastOutcome = outcomes[candidates.length - 1];
+          const lastError = lastOutcome && !lastOutcome.ok ? lastOutcome.error : undefined;
+          const pairedIndex = candidates.findIndex((candidate) => candidate.origin === "paired");
+          const pairedOutcome = pairedIndex >= 0 ? outcomes[pairedIndex] : undefined;
+          const pairedError = pairedOutcome && !pairedOutcome.ok ? pairedOutcome.error : undefined;
+          const fallbackBlocked =
+            lastError instanceof PeerTransportError &&
+            lastError.code === "identity_changed" &&
+            lastError.retryableIdentity !== true &&
+            pairedError !== undefined &&
+            pairedError !== lastError;
+          const finalError =
+            (fallbackBlocked ? pairedError : lastError) ?? new PeerTransportError("unavailable");
+          settleError(finalError);
+        }
+      };
+
+      const startProbe = (index: number) => {
+        if (started[index] || settled) return;
+        started[index] = true;
+        if (staggerTimers[index] !== undefined) {
+          clearTimeout(staggerTimers[index]);
+          staggerTimers[index] = undefined;
+        }
+        const route = candidates[index]!;
+        const routeController = routeControllers[index]!;
+
+        void (async () => {
+          if (
+            routeController.signal.aborted ||
+            settled ||
+            this.closed ||
+            (this.epochs.get(id) ?? 0) !== startEpoch
+          ) {
+            outcomes[index] = {
+              ok: false,
+              error: new Error("Device operation was superseded."),
+              terminal: false,
+            };
+            evaluate();
+            return;
+          }
+          let admitted: Admitted | undefined;
+          let released = false;
+          let abortAdmitted: (() => void) | undefined;
+          const release = () => {
+            if (abortAdmitted) {
+              routeController.signal.removeEventListener("abort", abortAdmitted);
+              abortAdmitted = undefined;
+            }
+            if (admitted && !released) {
+              released = true;
+              this.releaseAdmitted(id, admitted);
+            }
+          };
+          try {
+            admitted = await this.admit(id, "unary");
+            if (
+              routeController.signal.aborted ||
+              settled ||
+              this.closed ||
+              (this.epochs.get(id) ?? 0) !== startEpoch
+            ) {
+              admitted.controller.abort();
+              release();
+              outcomes[index] = {
+                ok: false,
+                error: new Error("Device operation was superseded."),
+                terminal: false,
+              };
+              evaluate();
+              return;
+            }
+            abortAdmitted = () => {
+              admitted?.controller.abort();
+              release();
+            };
+            routeController.signal.addEventListener("abort", abortAdmitted, { once: true });
+
+            const current = () =>
+              !this.closed &&
+              !settled &&
+              !routeController.signal.aborted &&
+              !admitted!.controller.signal.aborted &&
+              (this.epochs.get(id) ?? 0) === admitted!.epoch;
+
+            let attempt = routeHost(admitted.host, route);
+            if (route.addresses?.length) this.lanAddresses.rememberAll(id, route.addresses);
+
+            for (let retried = false; ; retried = true) {
+              try {
+                if (!current()) throw new Error("Device operation was superseded.");
+                const client = this.client(attempt, attempt.id);
+                const rawServer = await client.json({
+                  path: "/server",
+                  credential: attempt.credential,
+                  signal: admitted.controller.signal,
+                  timeoutMs: 5_000,
+                });
+                if (!current()) throw new Error("Device operation was superseded.");
+                const parsed = parseServerVerification(rawServer, attempt.id);
+                outcomes[index] = {
+                  ok: true,
+                  winner: { route, attempt, client, parsed, admitted, release },
+                };
+                evaluate();
+                return;
+              } catch (error) {
+                const repinnable =
+                  !retried &&
+                  current() &&
+                  error instanceof PeerTransportError &&
+                  error.code === "identity_changed" &&
+                  error.identitySource !== "instance" &&
+                  attempt.caCertificateDerBase64 === undefined;
+                const repinned = repinnable ? await this.repin(attempt) : null;
+                if (!repinned || !current()) {
+                  const finalError =
+                    error instanceof PeerTransportError && error.code === "identity_changed"
+                      ? error.withRetryableIdentity(isRetryableLanTlsIdentityError(error, attempt))
+                      : error;
+                  if (!routeController.signal.aborted && !settled && !this.closed) {
+                    cleanupPromises.push(
+                      this.cleanupStaleLanAddresses(id, attempt.deviceId, route, finalError).catch(
+                        () => undefined,
+                      ),
+                    );
+                  }
+                  release();
+                  outcomes[index] = {
+                    ok: false,
+                    error: finalError,
+                    terminal:
+                      !routeController.signal.aborted && isTerminalRouteError(finalError, route),
+                  };
+                  // If a higher-priority route fails non-terminally before staggered routes start, launch them now.
+                  if (!outcomes[index]!.terminal && !settled) {
+                    for (let next = index + 1; next < candidates.length; next++) {
+                      if (!started[next]) startProbe(next);
+                    }
+                  }
+                  evaluate();
+                  return;
+                }
+                attempt = repinned;
+              }
+            }
+          } catch (error) {
+            release();
+            outcomes[index] = {
+              ok: false,
+              error,
+              terminal: !routeController.signal.aborted && isTerminalRouteError(error, route),
+            };
+            if (!outcomes[index]!.terminal && !settled) {
+              for (let next = index + 1; next < candidates.length; next++) {
+                if (!started[next]) startProbe(next);
+              }
+            }
+            evaluate();
+          }
+        })();
+      };
+
+      // Launch highest-priority route immediately; stagger lower-priority routes by one macrotask
+      // so synchronous terminal failures (e.g. revocation, instance mismatch) never start fallbacks.
+      startProbe(0);
+      for (let i = 1; i < candidates.length; i++) {
+        staggerTimers[i] = setTimeout(() => {
+          staggerTimers[i] = undefined;
+          startProbe(i);
+        }, 0);
+      }
+    }).catch(async (error) => {
+      if (cleanupPromises.length > 0) await Promise.all(cleanupPromises);
+      const stillCurrent =
+        !this.closed && !signal?.aborted && (this.epochs.get(id) ?? 0) === startEpoch;
+      if (stillCurrent) {
+        if (isAnsweredClientError(error)) {
+          this.states.set(id, "connected");
+        } else {
+          this.states.set(id, "unavailable");
+          this.clearVerification(id);
+        }
+      }
+      throw error;
+    });
+
+    if (cleanupPromises.length > 0) await Promise.all(cleanupPromises);
+
+    const { route, attempt, client, parsed, admitted, release } = winner;
+    const onWinnerAbort = () => admitted.controller.abort();
+    if (signal?.aborted) onWinnerAbort();
+    signal?.addEventListener("abort", onWinnerAbort, { once: true });
+    const current = () =>
+      !this.closed &&
+      !admitted.controller.signal.aborted &&
+      (this.epochs.get(id) ?? 0) === admitted.epoch;
+    try {
+      if (!current()) throw new Error("Device operation was superseded.");
+      const verificationKey = `${attempt.id}:${attempt.endpoint}:${attempt.serverSpkiSha256}:${attempt.caCertificateDerBase64 ?? "system"}`;
+      await this.completeVerification(
+        attempt,
+        client,
+        verificationKey,
+        parsed,
+        admitted.controller.signal,
+        current,
+      );
+      if (!current()) throw new Error("Device operation was superseded.");
+      this.states.set(id, "connected");
+      return this.finalizeConnectedRoute(id, route);
+    } catch (error) {
+      if (!current()) throw new Error("Device operation was superseded.");
+      if (isAnsweredClientError(error)) {
+        this.states.set(id, "connected");
+      } else {
+        this.states.set(id, "unavailable");
+        this.clearVerification(id);
+      }
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", onWinnerAbort);
+      release();
+    }
   }
 
   /** Bounded identity check that leaves healthy streams and their cursors intact. */
@@ -1505,12 +1925,16 @@ export class PeerHostRegistry {
       this.hosts = next;
       // Pooled sockets were pinned to the old key; in-flight work keeps its epoch.
       for (const [key, agent] of this.agents)
-        if (key.startsWith(`${updated.id}:`)) {
+        if (key.startsWith(`${updated.id}:${route.endpoint}:`)) {
           agent.destroy();
           this.agents.delete(key);
         }
-      this.clearVerification(updated.id);
-      this.activeRoutes.set(updated.id, updatedRoute);
+      for (const key of this.verified)
+        if (key.startsWith(`${updated.id}:${route.endpoint}:`)) this.verified.delete(key);
+      const active = this.activeRoutes.get(updated.id);
+      if (!active || active.id === route.id) {
+        this.activeRoutes.set(updated.id, updatedRoute);
+      }
       try {
         this.options.repinned?.();
       } catch {
