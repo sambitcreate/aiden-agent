@@ -320,11 +320,21 @@ function HttpPresetSetupDialog({
     }
   };
 
+  const initialName = server?.name ?? preset.name;
+  const initialHosting: "cloud" | "self-hosted" = initialSelfHosted ? "self-hosted" : "cloud";
+  const dirty =
+    name !== initialName ||
+    hosting !== initialHosting ||
+    cloudUrl !== initialCloudUrl ||
+    selfHostedUrl !== initialSelfHostedUrl ||
+    key !== "";
+
   return (
     <Dialog
       submitOnEnter
       open={open}
       onOpenChange={closeDialog}
+      dirty={dirty}
       title={
         <span className="flex items-center gap-2.5">
           <span

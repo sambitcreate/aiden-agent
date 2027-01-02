@@ -19,6 +19,29 @@ export const SettingsAnchorContext = React.createContext<{
 /** Changes each time the person opens the section, choosing it again in the sidebar included. A page with its own subpage returns to its overview. */
 export const SettingsOpenContext = React.createContext<number>(0);
 
+export interface SettingsDirtyRegistry {
+  setDirty: (id: string, dirty: boolean) => void;
+}
+
+/** Tracks active inline manual-save settings forms with unsaved edits so SettingsView can prompt before navigating away. */
+export const SettingsDirtyContext = React.createContext<SettingsDirtyRegistry | null>(null);
+
+/** Registers an inline manual-save settings form's dirty state with SettingsView. */
+export function useSettingsDirtyState(dirty: boolean): void {
+  const registry = React.useContext(SettingsDirtyContext);
+  const id = React.useId();
+  React.useEffect(() => {
+    if (!registry) return;
+    registry.setDirty(id, dirty);
+  }, [registry, id, dirty]);
+  React.useEffect(() => {
+    if (!registry) return;
+    return () => {
+      registry.setDirty(id, false);
+    };
+  }, [registry, id]);
+}
+
 export type SettingsFocusTarget = (() => HTMLElement | null) | HTMLElement | null;
 
 export interface SettingsSubpageEntry {

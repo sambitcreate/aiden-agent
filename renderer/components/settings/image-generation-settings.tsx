@@ -1021,12 +1021,21 @@ function AddModelDialog({
   const referenceOptions: readonly string[] =
     provider === "replicate" ? Object.keys(REPLICATE_REFERENCE_FIELDS) : FAL_REFERENCE_FIELDS;
 
+  const dirty =
+    provider !== "openrouter" ||
+    id !== "" ||
+    name !== "" ||
+    references ||
+    referenceField !== NO_REFERENCE_FIELD ||
+    editEndpoint !== "";
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
+      dirty={dirty}
       title="Add model by ID"
       description="Add a model not in the lists yet. Aiden checks the ID format here; the provider validates the rest."
       confirmLabel="Add model"

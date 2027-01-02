@@ -291,3 +291,48 @@ test("Delete skill AlertDialog stays open while deleting and shows an inline ale
   assert.ok(screen.getByRole("alertdialog", { name: "Delete this skill?" }));
   assert.ok(screen.getByRole("button", { name: "Try again" }));
 });
+
+test("SkillEditor prompts to discard unsaved edits, closes cleanly when unchanged, and saves without prompting", async () => {
+  const existing: Skill = {
+    id: "skill-1",
+    name: "Code Reviewer",
+    description: "Reviews code",
+    instructions: "Check for bugs",
+    enabled: true,
+  };
+  mount({ skills: [existing] });
+
+  // Clean close: open editor and click Cancel with no edits -> closes immediately.
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Code Reviewer" }));
+  await screen.findByRole("dialog", { name: "Edit Code Reviewer" });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
+  assert.equal(screen.queryByRole("alertdialog") === null, true);
+
+  // Dirty close: edit instructions -> Cancel opens confirmation; Keep editing preserves draft; Discard changes closes.
+  fireEvent.click(screen.getByRole("button", { name: "Edit Code Reviewer" }));
+  await screen.findByRole("dialog", { name: "Edit Code Reviewer" });
+  const instructions = screen.getByDisplayValue("Check for bugs") as HTMLTextAreaElement;
+  fireEvent.change(instructions, { target: { value: "Check for bugs and races." } });
+
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  const confirm = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  assert.match(confirm.textContent ?? "", /Your edits to Code Reviewer have not been saved yet\./u);
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+  assert.equal(instructions.value, "Check for bugs and races.");
+
+  fireEvent.keyDown(instructions, { key: "Escape" });
+  await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
+
+  // Save: editing and clicking Save closes without any discard prompt.
+  fireEvent.click(screen.getByRole("button", { name: "Edit Code Reviewer" }));
+  await screen.findByRole("dialog", { name: "Edit Code Reviewer" });
+  const instructionsAgain = screen.getByDisplayValue("Check for bugs") as HTMLTextAreaElement;
+  fireEvent.change(instructionsAgain, { target: { value: "Updated instructions." } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
+  assert.equal(screen.queryByRole("alertdialog") === null, true);
+});

@@ -5,7 +5,7 @@ import { HistoryNavButtons } from "../components/history-nav";
 import "./settings/settings.css";
 import * as React from "react";
 import { useLocation, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
-import { ScrollArea, SplitView } from "../components/ui";
+import { AlertDialog, ScrollArea, SplitView } from "../components/ui";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
 import { NotificationsSettingsPage } from "../components/settings/notifications-settings";
@@ -72,9 +72,11 @@ import { localComputerNoun } from "../shared/computer-noun";
 import { settingsDescriptions } from "../shared/settings-descriptions";
 import {
   SettingsAnchorContext,
+  SettingsDirtyContext,
   SettingsOpenContext,
   SettingsPage,
   SettingsPageTabs,
+  type SettingsDirtyRegistry,
 } from "../components/settings/settings-page";
 import { SettingsSidebar } from "../components/settings/settings-sidebar";
 import { MemorySettings } from "../components/settings/memory-settings";
@@ -246,8 +248,41 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
     const targets = matchingSettingsSections(page, query, (item) => descriptions[item]);
     return targets.length > 0 ? [{ page, target: targets[0]!, targets }] : [];
   });
-  const open = (next: SettingsSection) =>
-    void navigate({ ...settingsLocation(next), replace: true });
+  const dirtyFormsRef = React.useRef(new Set<string>());
+  const dirtyRegistry = React.useMemo<SettingsDirtyRegistry>(
+    () => ({
+      setDirty: (id, isDirty) => {
+        if (isDirty) dirtyFormsRef.current.add(id);
+        else dirtyFormsRef.current.delete(id);
+      },
+    }),
+    [],
+  );
+  const [pendingNavigation, setPendingNavigation] = React.useState<(() => void) | null>(null);
+  const guardNavigation = (action: () => void) => {
+    if (dirtyFormsRef.current.size > 0) {
+      setPendingNavigation(() => action);
+      return;
+    }
+    action();
+  };
+  const open = (next: SettingsSection) => {
+    const run = () => void navigate({ ...settingsLocation(next), replace: true });
+    if (next === section) {
+      run();
+      return;
+    }
+    guardNavigation(run);
+  };
+  const handleBack = () => {
+    guardNavigation(() => {
+      const returnContext = consumeWorkspaceSettingsReturnContext();
+      router.history.back();
+      if (returnContext) {
+        openWorkspaceSettings(returnContext.workspaceId, returnContext.tab);
+      }
+    });
+  };
   const ActiveSection = CONTENT[section];
   // Each section is its own scrollport for the router's scroll restoration, so a page, a tab
   // or an anchor opens without the last one's offset: the router copies a saved offset only
@@ -292,55 +327,70 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   }, [scrollId]);
 
   return (
-    <SplitView
-      storageKey="aiden-agent"
-      sidebarSize={{ default: 272, min: 236, max: 340 }}
-      sidebar={
-        <SettingsSidebar
-          search={search}
-          onSearchChange={setSearch}
-          rows={rows}
-          activePageId={activePage.id}
-          activeSection={section}
-          onSelect={open}
-          onCompactSelect={focusHeadingAfterCompactClose}
-          backLabel={backLabel}
-          backTitle={workspaceReturn ? backLabel : undefined}
-          onBack={() => {
-            const returnContext = consumeWorkspaceSettingsReturnContext();
-            router.history.back();
-            if (returnContext) {
-              openWorkspaceSettings(returnContext.workspaceId, returnContext.tab);
+    <>
+      <SplitView
+        storageKey="aiden-agent"
+        sidebarSize={{ default: 272, min: 236, max: 340 }}
+        sidebar={
+          <SettingsSidebar
+            search={search}
+            onSearchChange={setSearch}
+            rows={rows}
+            activePageId={activePage.id}
+            activeSection={section}
+            onSelect={open}
+            onCompactSelect={focusHeadingAfterCompactClose}
+            backLabel={backLabel}
+            backTitle={workspaceReturn ? backLabel : undefined}
+            onBack={handleBack}
+            actions={
+              <SplitView.SidebarToggle>
+                <HistoryNavButtons />
+              </SplitView.SidebarToggle>
             }
-          }}
-          actions={
-            <SplitView.SidebarToggle>
-              <HistoryNavButtons />
-            </SplitView.SidebarToggle>
-          }
-        />
-      }
-    >
-      <ScrollArea className="h-full" title="Settings" scrollRestorationId={scrollId}>
-        <div ref={contentRef} className="settings-responsive mx-auto w-full max-w-5xl px-5 py-6">
-          <SettingsOpenContext.Provider value={openRequest}>
-            <SettingsPage
-              title={activePage.title}
-              description={descriptions[activeTab]}
-              headingRef={headingRef}
-              section={section}
-            >
-              <SettingsPageTabs page={activePage} section={section} onSelect={open}>
-                <SettingsAnchorContext.Provider value={anchor}>
-                  <SettingsLiveGuard section={section}>
-                    <ActiveSection />
-                  </SettingsLiveGuard>
-                </SettingsAnchorContext.Provider>
-              </SettingsPageTabs>
-            </SettingsPage>
-          </SettingsOpenContext.Provider>
-        </div>
-      </ScrollArea>
-    </SplitView>
+          />
+        }
+      >
+        <ScrollArea className="h-full" title="Settings" scrollRestorationId={scrollId}>
+          <div ref={contentRef} className="settings-responsive mx-auto w-full max-w-5xl px-5 py-6">
+            <SettingsDirtyContext.Provider value={dirtyRegistry}>
+              <SettingsOpenContext.Provider value={openRequest}>
+                <SettingsPage
+                  title={activePage.title}
+                  description={descriptions[activeTab]}
+                  headingRef={headingRef}
+                  section={section}
+                >
+                  <SettingsPageTabs page={activePage} section={section} onSelect={open}>
+                    <SettingsAnchorContext.Provider value={anchor}>
+                      <SettingsLiveGuard section={section}>
+                        <ActiveSection />
+                      </SettingsLiveGuard>
+                    </SettingsAnchorContext.Provider>
+                  </SettingsPageTabs>
+                </SettingsPage>
+              </SettingsOpenContext.Provider>
+            </SettingsDirtyContext.Provider>
+          </div>
+        </ScrollArea>
+      </SplitView>
+      <AlertDialog
+        open={pendingNavigation !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingNavigation(null);
+        }}
+        title="Discard unsaved changes?"
+        description="You have unsaved changes on this page. Leaving now will discard them."
+        cancelLabel="Keep editing"
+        confirmLabel="Discard changes"
+        confirmVariant="destructive"
+        onConfirm={() => {
+          const action = pendingNavigation;
+          dirtyFormsRef.current.clear();
+          setPendingNavigation(null);
+          action?.();
+        }}
+      />
+    </>
   );
 }

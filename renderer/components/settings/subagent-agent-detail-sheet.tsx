@@ -396,6 +396,8 @@ export function SubagentAgentDetailSheet({
       ? `Workspace: ${agent.workspaceName}`
       : "User profile scope";
 
+  const dirty = editingEntryId !== null || newEntryText.trim() !== "";
+
   return (
     <>
       <Dialog
@@ -403,11 +405,12 @@ export function SubagentAgentDetailSheet({
         onOpenChange={(open) => {
           if (!open) onClose();
         }}
+        dirty={dirty}
+        busy={memoryBusy || refinementBusy}
         onEscapeKeyDown={(event) => {
           if (
-            editingEntryId !== null ||
-            (event.target instanceof HTMLElement &&
-              event.target.dataset.escapeCancelsEdit === "true")
+            event.target instanceof HTMLElement &&
+            event.target.dataset.escapeCancelsEdit === "true"
           ) {
             event.preventDefault();
           }

@@ -20,6 +20,7 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
+import { useSettingsDirtyState } from "./settings-page";
 import { SettingsSaveBanner } from "./settings-save-banner";
 import { ttsApi } from "../../lib/ipc-tts";
 import { useReadAloud } from "../../lib/tts-client";
@@ -69,6 +70,10 @@ export function TtsSettings() {
   const [deliveryNote, setDeliveryNote] = React.useState("");
   const { state: previewState, controller: previewController } = useReadAloud(undefined);
   const previewActive = previewState.busy || previewState.playing || previewState.paused;
+  const dedicatedKeyDirty =
+    snapshot?.settings.credentialSource === "dedicated" && dedicatedKey.trim() !== "";
+  const deliveryNoteDirty = snapshot !== null && deliveryNote !== snapshot.settings.delivery.note;
+  useSettingsDirtyState(dedicatedKeyDirty || deliveryNoteDirty);
 
   const refresh = React.useCallback(async () => {
     try {

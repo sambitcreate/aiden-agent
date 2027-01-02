@@ -29,6 +29,7 @@ import {
   type WebFetchRendererSnapshot,
 } from "../../shared/web-fetch-settings";
 import { WebSearchKeyPoolEditor } from "./web-search-key-pool";
+import { useSettingsDirtyState } from "./settings-page";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
@@ -79,6 +80,7 @@ export function WebPageSettingsView({
     snapshot.settings.extract.enabled;
   const [setupOpen, setSetupOpen] = React.useState(configured);
   if (configured && !setupOpen) setSetupOpen(true);
+  useSettingsDirtyState(reading && setupOpen && draftChanged);
   // Opening and cancelling swap the control under the keyboard, so focus follows.
   const pendingFocus = React.useRef(false);
   const takeFocus = (element: HTMLElement | null) => {

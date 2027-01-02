@@ -376,3 +376,51 @@ test("Clear memory AlertDialog stays open while clearing and shows an inline ale
   assert.ok(screen.getByRole("alertdialog", { name: 'Clear memory for "reviewer"?' }));
   assert.ok(screen.getByRole("button", { name: "Try again" }));
 });
+
+test("SubagentAgentDetailSheet prompts to discard unsaved edits on Close while editing a memory note", async () => {
+  installBotTestIpc({
+    "subagents:agents:list": () => AGENTS_LIST,
+    "subagents:memory:get": () => makeMemoryView([{ id: "m1", text: "Keep PRs focused" }]),
+    "subagents:refinements:get": () => ({
+      enabled: true,
+      agentName: "reviewer",
+      scopeKey: "user",
+      readable: true,
+      activeText: null,
+      activeRevisionId: null,
+      updatedAt: null,
+      revisions: [],
+      recentRunCount: 0,
+      maxChars: 2_000,
+    }),
+  });
+
+  render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <SubagentAgentsSettings />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: /Memory & refinements/i }));
+  await screen.findByText("1 note saved");
+  fireEvent.click(screen.getByRole("button", { name: /^Saved notes/u }));
+  await screen.findByText("Keep PRs focused");
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit memory note 1" }));
+  const editInput = screen.getByLabelText("Edit memory note") as HTMLInputElement;
+  fireEvent.change(editInput, { target: { value: "Keep PRs small and focused" } });
+
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+  assert.equal(
+    (screen.getByLabelText("Edit memory note") as HTMLInputElement).value,
+    "Keep PRs small and focused",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
+});

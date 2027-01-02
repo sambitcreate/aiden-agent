@@ -284,10 +284,43 @@ export function ProviderEditor({
     }
   };
 
+  const initialSnapshot = React.useMemo(
+    () =>
+      JSON.stringify({
+        label: provider.label,
+        baseUrl: provider.baseUrl,
+        kind: provider.kind,
+        needsKey: provider.needsKey,
+        deployment: resolveProviderDeployment(provider),
+        llamaCppClassifierEnabled: provider.llamaCppClassifierEnabled === true,
+        keyDraft: "",
+        models: provider.models,
+        modelMetadata: provider.modelMetadata ?? {},
+        defaultModel: provider.defaultModel ?? provider.models[0] ?? "",
+        artwork: provider.artwork,
+      }),
+    [provider],
+  );
+  const dirty =
+    JSON.stringify({
+      label,
+      baseUrl,
+      kind,
+      needsKey,
+      deployment,
+      llamaCppClassifierEnabled,
+      keyDraft,
+      models,
+      modelMetadata,
+      defaultModel,
+      artwork,
+    }) !== initialSnapshot;
+
   return (
     <Dialog
       submitOnEnter
       open={open}
+      dirty={dirty}
       layer={layer}
       busy={saving || testing}
       onOpenChange={onOpenChange}

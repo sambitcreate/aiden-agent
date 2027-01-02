@@ -832,10 +832,20 @@ function AddHookSheet({
     }
   };
 
+  const dirty =
+    scopeKey !== "global" ||
+    event !== "PreToolUse" ||
+    matcher !== "" ||
+    command !== "" ||
+    name !== "" ||
+    timeout !== "" ||
+    failClosed;
+
   return (
     <Dialog
       open
       onOpenChange={onOpenChange}
+      dirty={dirty}
       size="large"
       title="Add hook"
       description="A hook runs your shell command at one point in every chat it covers. Hooks you add here are approved as you save them."

@@ -394,10 +394,16 @@ export function SshHostEditor({
     const result = validateSshDeviceHostDraft(draft);
     if (result.config) onSave(result.config);
   };
+  const dirty =
+    draft.label !== initial.label ||
+    draft.target !== initial.target ||
+    draft.identityFile !== initial.identityFile ||
+    draft.port !== initial.port;
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => (next ? undefined : onClose())}
+      dirty={dirty}
       title={isNew ? "Add SSH host" : "Edit SSH host"}
       description="Uses system ssh with BatchMode (key must be in ssh-agent or SSH config). Targets pointing to this Mac are skipped."
       confirmLabel="Save host"

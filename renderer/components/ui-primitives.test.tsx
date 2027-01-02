@@ -12,6 +12,7 @@ import {
   CollapsibleTrigger,
   Command,
   CommandInput,
+  Dialog,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -737,4 +738,97 @@ test("Field static markup attaches errorId before descriptionId on the outer gro
       ?.textContent,
     "32 hex characters.",
   );
+});
+
+test("Dialog dirty guard prompts on Escape, outside click, and Cancel, restores focus on Keep editing, and invokes onCancel on Discard changes", async () => {
+  const cancels: number[] = [];
+  function DirtyDialogHarness() {
+    const [open, setOpen] = React.useState(true);
+    const [draft, setDraft] = React.useState("initial");
+    return (
+      <>
+        <div data-testid="outside">Outside</div>
+        <Dialog
+          open={open}
+          onOpenChange={setOpen}
+          dirty={draft !== "initial"}
+          title="Edit note"
+          discardDescription="Your edits to this note have not been saved yet."
+          onCancel={() => {
+            cancels.push(1);
+          }}
+        >
+          <Input aria-label="Note draft" value={draft} onChange={(e) => setDraft(e.target.value)} />
+        </Dialog>
+      </>
+    );
+  }
+
+  render(<DirtyDialogHarness />);
+  const input = screen.getByLabelText("Note draft") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "edited draft" } });
+  act(() => input.focus());
+
+  // 1. Escape opens the discard confirmation AlertDialog instead of closing.
+  fireEvent.keyDown(input, { key: "Escape" });
+  const alert = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  assert.match(alert.textContent ?? "", /Your edits to this note have not been saved yet\./u);
+  assert.equal(cancels.length, 0);
+
+  // 2. Keep editing closes only the alert dialog, preserves edits, and restores focus.
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+  assert.equal((screen.getByLabelText("Note draft") as HTMLInputElement).value, "edited draft");
+  assert.equal(document.activeElement === input, true);
+
+  // 3. Pressing Escape on the stacked AlertDialog closes only the AlertDialog.
+  fireEvent.keyDown(input, { key: "Escape" });
+  const alertAgain = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  fireEvent.keyDown(alertAgain, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+  assert.ok(screen.getByRole("dialog", { name: "Edit note" }));
+
+  // 4. Outside click on the modal overlay opens the discard confirmation AlertDialog.
+  const overlay = document.querySelector('[data-slot="dialog-overlay"]')!;
+  fireEvent.pointerDown(overlay, { button: 0, ctrlKey: false });
+  fireEvent.click(overlay);
+  await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+
+  // 5. Cancel opens the confirmation without calling onCancel; Discard changes calls onCancel and closes.
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+  assert.equal(cancels.length, 0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
+  assert.equal(screen.queryByRole("alertdialog") === null, true);
+  assert.equal(cancels.length, 1);
+});
+
+test("Clean Dialog closes immediately and busy dirty Dialog blocks dismissal without a discard prompt", async () => {
+  function Harness({ dirty, busy }: { dirty: boolean; busy: boolean }) {
+    const [open, setOpen] = React.useState(true);
+    return (
+      <Dialog open={open} onOpenChange={setOpen} dirty={dirty} busy={busy} title="Editor">
+        <Input aria-label="Field" defaultValue="value" />
+      </Dialog>
+    );
+  }
+
+  // Clean dialog closes in one click with no alertdialog.
+  const cleanView = render(<Harness dirty={false} busy={false} />);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
+  assert.equal(screen.queryByRole("alertdialog") === null, true);
+  cleanView.unmount();
+
+  // Busy dirty dialog keeps dismissal blocked and never opens a discard prompt.
+  render(<Harness dirty busy />);
+  const input = screen.getByLabelText("Field");
+  fireEvent.keyDown(input, { key: "Escape" });
+  assert.ok(screen.getByRole("dialog", { name: "Editor" }));
+  assert.equal(screen.queryByRole("alertdialog") === null, true);
+  assert.equal(screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled"), true);
 });
