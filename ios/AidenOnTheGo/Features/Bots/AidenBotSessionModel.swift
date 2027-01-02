@@ -1200,7 +1200,16 @@ final class AidenBotSessionModel {
     @ObservationIgnored private var draftEdits = 0
     @ObservationIgnored private let speech: (any AidenMacSpeechTransport)?
 
-    private(set) var entries: [AidenBotSessionEntry] = []
+    private(set) var entries: [AidenBotSessionEntry] = [] {
+        didSet {
+            if entries != oldValue {
+                entriesRevision &+= 1
+            }
+        }
+    }
+    /// Monotonic revision bumped whenever `entries` changes, letting settled
+    /// transcript rows skip re-evaluation in O(1) while streaming partials tick.
+    private(set) var entriesRevision: UInt64 = 0
     /// The Mac holds messages older than `entries`: its snapshot said so, or
     /// the rolling window has since dropped the oldest.
     private(set) var hasOlderEntries = false
@@ -1434,6 +1443,7 @@ final class AidenBotSessionModel {
         self.now = now
         if let cacheKey {
             entries = resolvedCache.transcript(for: cacheKey) ?? []
+            if !entries.isEmpty { entriesRevision = 1 }
             hasOlderEntries = resolvedCache.transcriptHasOlder(for: cacheKey)
             let now = now()
             outbox = resolvedCache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
@@ -1600,12 +1610,20 @@ final class AidenBotSessionModel {
     /// The chat title's status line: what the Bot is doing, why it can't answer,
     /// or what it is for. Waiting on the person is a warning, never typing dots.
     func titleStatus(nowMs: Int, purpose: String?, machine: String?) -> AidenChatTitleStatus {
-        .bot(
+        let base = AidenChatTitleStatus.bot(
             state: isPaused ? .paused : state,
             statusWord: statusLine(nowMs: nowMs)?.display.word,
             waitsForYou: waitsForPerson,
             purpose: purpose,
             machine: machine
+        )
+        guard base.isActive, let startedAtMs = activity?.startedAt else { return base }
+        return AidenChatTitleStatus(
+            word: base.word,
+            place: base.place,
+            tone: base.tone,
+            isActive: true,
+            startedAt: Date(timeIntervalSince1970: Double(startedAtMs) / 1_000)
         )
     }
 
@@ -2810,13 +2828,20 @@ final class AidenBotSessionModel {
     ///
     /// Returns true when the message was taken (it shows), false when refused.
     @discardableResult
-    func send(_ rawText: String, whenBusy mode: AidenStreamInputMode? = nil) async -> Bool {
+    func send(
+        _ rawText: String,
+        whenBusy mode: AidenStreamInputMode? = nil,
+        onEnqueued: ((AidenBotOutgoingMessage) -> Void)? = nil
+    ) async -> Bool {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         // The staged photos and files go with it, and only with it.
         let attachments = pendingAttachments
         guard canSend, !composerHeldForPlan, !isPreparingAttachments,
               (try? AidenBotMessageRequest(text: text, attachmentIds: attachments.map(\.id))) != nil,
               enqueue(text, mode: offersBusyModes ? mode ?? .queue : nil, retryOf: nil, attachments: attachments) else { return false }
+        if let enqueued = outbox.last {
+            onEnqueued?(enqueued)
+        }
         pendingAttachments = []
         for attachment in attachments {
             attachmentImages[attachment.id] = nil

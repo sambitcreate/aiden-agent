@@ -469,8 +469,7 @@ struct AidenBotRouteView: View {
                         Button("Start chat") {
                             Task { await model.startChat(coordinator: coordinator) }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
                         .disabled(start == .starting)
                     }
                 }

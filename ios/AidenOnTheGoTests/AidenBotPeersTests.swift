@@ -498,19 +498,49 @@ private actor PeerHost: AidenBotPeersTransport {
         XCTAssertEqual(try peerDecode(AidenOpenWorkLink.self, link).exchangeId, "exchange_one")
         var extra = link; extra["submissionId"] = "123"; XCTAssertThrowsError(try peerDecode(AidenOpenWorkLink.self, extra))
     }
+    private static func setAccessibilityAutomation(_ isEnabled: Bool) {
+        typealias Setter = @convention(c) (Int32) -> Void
+        guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
+            XCTFail("_AXSSetAutomationEnabled is missing, so the accessibility tree can't be read")
+            return
+        }
+        unsafeBitCast(symbol, to: Setter.self)(isEnabled ? 1 : 0)
+    }
+
     func testNativePeerFormAddsUnknownOutcomeControlsAndRetainsReadOnlyUnavailableChoices() async throws {
+        Self.setAccessibilityAutomation(true)
+        defer { Self.setAccessibilityAutomation(false) }
+        try await Task.sleep(for: .milliseconds(50))
         let host = try PeerHost(); let m = model(host); await m.load()
         let controller = UIHostingController(rootView: NavigationStack { AidenBotPeersForm(model: m, botName: "Planner") { _ in Text("Exchange") } })
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844)); window.rootViewController = controller; window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
-        func rows(_ view: UIView) -> Int {
-            if let list = view as? UICollectionView { return (0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) } }
-            return view.subviews.reduce(0) { $0 + rows($1) }
+        func accessibleLabels(in root: NSObject) -> [String] {
+            var labels: [String] = []
+            func walk(_ object: NSObject) {
+                if object.isAccessibilityElement {
+                    if let label = object.accessibilityLabel, !label.isEmpty { labels.append(label) }
+                    return
+                }
+                if let elements = object.accessibilityElements {
+                    elements.compactMap { $0 as? NSObject }.forEach(walk)
+                }
+                (object as? UIView)?.subviews.forEach(walk)
+            }
+            walk(root)
+            return labels
         }
-        controller.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(80)); let ready = rows(controller.view); XCTAssertGreaterThan(ready, 6)
+        controller.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(100))
+        let readyLabels = accessibleLabels(in: window)
+        XCTAssertTrue(readyLabels.contains(where: { $0.contains("Routing description") }))
+        XCTAssertFalse(readyLabels.contains(where: { $0.contains("Refresh peer settings") }))
+        XCTAssertFalse(readyLabels.contains(where: { $0.contains("Retry same request") }))
         m.draft = "Review planning"; await host.failMutation(URLError(.networkConnectionLost)); await m.describe()
-        try await Task.sleep(for: .milliseconds(80)); controller.view.layoutIfNeeded()
-        XCTAssertGreaterThan(rows(controller.view), ready, "Unknown outcome adds explanation, refresh and exact-retry controls to the real native Form")
+        try await Task.sleep(for: .milliseconds(100)); controller.view.layoutIfNeeded()
+        let pendingLabels = accessibleLabels(in: window)
+        XCTAssertTrue(pendingLabels.contains(where: { $0.contains("Refresh peer settings") }), "Unknown outcome adds refresh grouped card control")
+        XCTAssertTrue(pendingLabels.contains(where: { $0.contains("Retry same request") }), "Unknown outcome adds exact-retry grouped card control")
         XCTAssertFalse(m.canEdit); XCTAssertNotNil(m.catalog?.bots.first)
     }
     func testExchangeScopePurgeAndBackgroundNeverSendStopOrReturnOldEvidence() async throws {
