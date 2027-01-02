@@ -488,16 +488,84 @@ function stripCloseEmphasisMarker(text: string, marker: "*" | "_"): string {
   return lastCopied === 0 ? text : out + text.slice(lastCopied);
 }
 
+function stripMarkdownImagesForSearch(text: string): string {
+  let open = text.indexOf("![");
+  if (open < 0) return text;
+  let out = "";
+  let lastCopied = 0;
+  let nextParen = -2;
+  let nextNewline = -2;
+  const len = text.length;
+  while (open >= 0) {
+    const closeBracket = text.indexOf("]", open + 2);
+    if (closeBracket < 0 || closeBracket + 2 >= len) break;
+    if (text.charCodeAt(closeBracket + 1) !== 0x28) {
+      open = text.indexOf("![", closeBracket + 1);
+      continue;
+    }
+    const urlStart = closeBracket + 2;
+    if (nextParen !== -1 && nextParen < urlStart) {
+      nextParen = text.indexOf(")", urlStart);
+    }
+    if (nextParen < 0) break;
+    if (nextNewline !== -1 && nextNewline < urlStart) {
+      nextNewline = text.indexOf("\n", urlStart);
+    }
+    if (nextNewline !== -1 && nextNewline < nextParen) {
+      open = text.indexOf("![", urlStart);
+      continue;
+    }
+    out += text.slice(lastCopied, open) + " ";
+    lastCopied = nextParen + 1;
+    open = text.indexOf("![", lastCopied);
+  }
+  return lastCopied === 0 ? text : out + text.slice(lastCopied);
+}
+
+function stripMarkdownLinksForSearch(text: string): string {
+  let open = text.indexOf("[");
+  if (open < 0) return text;
+  let out = "";
+  let lastCopied = 0;
+  let nextParen = -2;
+  let nextNewline = -2;
+  const len = text.length;
+  while (open >= 0) {
+    const closeBracket = text.indexOf("]", open + 1);
+    if (closeBracket < 0 || closeBracket + 2 >= len) break;
+    if (closeBracket === open + 1 || text.charCodeAt(closeBracket + 1) !== 0x28) {
+      open = text.indexOf("[", closeBracket + 1);
+      continue;
+    }
+    const urlStart = closeBracket + 2;
+    if (nextParen !== -1 && nextParen < urlStart) {
+      nextParen = text.indexOf(")", urlStart);
+    }
+    if (nextParen < 0) break;
+    if (nextNewline !== -1 && nextNewline < urlStart) {
+      nextNewline = text.indexOf("\n", urlStart);
+    }
+    if (nextNewline !== -1 && nextNewline < nextParen) {
+      open = text.indexOf("[", urlStart);
+      continue;
+    }
+    out += text.slice(lastCopied, open) + text.slice(open + 1, closeBracket);
+    lastCopied = nextParen + 1;
+    open = text.indexOf("[", lastCopied);
+  }
+  return lastCopied === 0 ? text : out + text.slice(lastCopied);
+}
+
 function stripProseMarkdownForSearch(part: string): string {
   let text = part;
   if (text.includes("](")) {
     // Images render no text node in DOM.
     if (text.includes("![")) {
-      text = text.replace(/!\[[^\]]*\]\([^)\n]*\)/gu, " ");
+      text = stripMarkdownImagesForSearch(text);
     }
     // Links render their visible label, not the target URL.
     if (text.includes("](")) {
-      text = text.replace(/\[([^\]]+)\]\([^)\n]*\)/gu, "$1");
+      text = stripMarkdownLinksForSearch(text);
     }
   }
   // Strip heading, blockquote, and list markers at line starts.
