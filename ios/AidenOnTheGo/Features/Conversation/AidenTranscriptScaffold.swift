@@ -378,12 +378,14 @@ struct AidenAttachmentOverlayModifier: ViewModifier {
         }
         .onChange(of: picker.isPresented) { wasPresented, isPresented in
             if !wasPresented, isPresented {
-                let focused = isComposerFocused?() ?? Self.activeWindowHasFocusedTextInput()
+                let focused = isComposerFocused?() ?? Self.activeWindowHasFocusedComposerTextView()
                 focusRestore.overlayWillPresent(wasFocused: focused)
                 session.putAwayKeyboard()
             } else if wasPresented, !isPresented {
-                if focusRestore.overlayDismissed(restoresFocus: attachmentMenuRestoresFocus) {
+                if !isBusy, focusRestore.overlayDismissed(restoresFocus: attachmentMenuRestoresFocus) {
                     session.raiseKeyboard()
+                } else if isBusy {
+                    focusRestore.reset()
                 }
             }
         }
@@ -402,42 +404,49 @@ struct AidenAttachmentOverlayModifier: ViewModifier {
                     onFileImportError?(error)
                 }
             }
-            if focusRestore.fileImporterFinished(
+            if !isBusy, focusRestore.fileImporterFinished(
                 restoresFocus: attachmentMenuRestoresFocus,
                 overlayStillPresented: picker.isPresented
             ) {
                 session.raiseKeyboard()
+            } else if isBusy {
+                focusRestore.reset()
             }
         }
         .onChange(of: isFileImporterPresented) { wasPresented, isPresented in
             // Handles system sheet cancellation paths where SwiftUI dismisses
             // `isFileImporterPresented` before or without invoking completion.
             if wasPresented, !isPresented, focusRestore.isAwaitingFileImporter {
-                if focusRestore.fileImporterFinished(
+                if !isBusy, focusRestore.fileImporterFinished(
                     restoresFocus: attachmentMenuRestoresFocus,
                     overlayStillPresented: picker.isPresented
                 ) {
                     session.raiseKeyboard()
+                } else if isBusy {
+                    focusRestore.reset()
                 }
             }
         }
     }
 
-    private static func activeWindowHasFocusedTextInput() -> Bool {
+    /// Checks for an editable `UITextView` first responder (Aiden's multiline
+    /// composer field) rather than any `UITextField` / `UISearchTextField` so
+    /// dismissing the attachment menu never steals focus from a search bar.
+    private static func activeWindowHasFocusedComposerTextView() -> Bool {
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
             for window in windowScene.windows where window.isKeyWindow {
-                if containsFirstResponderTextInput(in: window) { return true }
+                if containsFirstResponderEditableTextView(in: window) { return true }
             }
         }
         return false
     }
 
-    private static func containsFirstResponderTextInput(in view: UIView) -> Bool {
-        if view.isFirstResponder, (view is UITextView || view is UITextField) {
+    private static func containsFirstResponderEditableTextView(in view: UIView) -> Bool {
+        if let textView = view as? UITextView, textView.isEditable, textView.isFirstResponder {
             return true
         }
-        return view.subviews.contains(where: containsFirstResponderTextInput(in:))
+        return view.subviews.contains(where: containsFirstResponderEditableTextView(in:))
     }
 }
 

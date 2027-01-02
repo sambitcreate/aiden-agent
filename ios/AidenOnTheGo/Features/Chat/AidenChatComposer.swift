@@ -240,8 +240,6 @@ struct AidenComposerView: View {
             modeMenu: { runInputModeMenu }
         )
         .disabled(model.isStopping || model.isSubmittingRunInput || model.isReadOnlyPresentation)
-        .aidenAnimation(.choose, value: model.runInputMode)
-        .aidenAnimation(.fade, value: model.canSubmitRunInput)
     }
 
     @ViewBuilder
@@ -338,10 +336,7 @@ struct AidenComposerModelChipLabel: View {
 
     private var measurementLevels: [String] {
         guard let thinkingLevel else { return [] }
-        if allThinkingLevels.isEmpty { return [thinkingLevel] }
-        return allThinkingLevels.contains(thinkingLevel)
-            ? allThinkingLevels
-            : [thinkingLevel] + allThinkingLevels
+        return allThinkingLevels.filter { $0 != thinkingLevel }
     }
 
     var body: some View {
@@ -381,6 +376,7 @@ struct AidenComposerModelChipLabel: View {
                     .fontWeight(.semibold)
                     .foregroundStyle(palette.foreground)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 if let thinkingLevel {
                     AidenLevelWordFit {
                         Text(label(for: thinkingLevel))
@@ -397,7 +393,6 @@ struct AidenComposerModelChipLabel: View {
                     }
                 }
             }
-            .fixedSize(horizontal: true, vertical: false)
         case .shortened:
             HStack(spacing: AidenSpacing.xs) {
                 Text(modelLabel)

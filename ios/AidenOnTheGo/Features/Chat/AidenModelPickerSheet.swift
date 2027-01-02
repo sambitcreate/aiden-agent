@@ -17,9 +17,17 @@ enum AidenThinkingLevelStepper {
     }
 }
 
+/// Stable composite identifier for a model within a provider (collision-free
+/// even if IDs contain delimiters like `::`).
+struct AidenModelKey: Hashable, Sendable {
+    let providerId: String
+    let modelId: String
+}
+
 /// Pure policy deciding when a downward sheet drag from `.large` to `.medium`
 /// was a fast flick meant to dismiss the model picker cleanly instead of
-/// snagging on `.medium`. VoiceOver detent changes never auto-close.
+/// snagging on `.medium`. VoiceOver detent changes and mid-list scroll drags
+/// never auto-close.
 enum AidenModelPickerDetentPolicy {
     static let flickCloseVelocityThreshold: CGFloat = 800
 
@@ -27,9 +35,10 @@ enum AidenModelPickerDetentPolicy {
         from old: PresentationDetent,
         to new: PresentationDetent,
         downwardVelocity: CGFloat,
+        startedAtScrollTop: Bool = true,
         isVoiceOverRunning: Bool
     ) -> Bool {
-        guard old == .large, new == .medium, !isVoiceOverRunning else { return false }
+        guard old == .large, new == .medium, startedAtScrollTop, !isVoiceOverRunning else { return false }
         return downwardVelocity >= flickCloseVelocityThreshold
     }
 }
@@ -52,8 +61,10 @@ struct AidenModelPickerDetents: ViewModifier {
                     from: old,
                     to: new,
                     downwardVelocity: drag.downwardVelocity,
+                    startedAtScrollTop: drag.startedAtScrollTop,
                     isVoiceOverRunning: UIAccessibility.isVoiceOverRunning
                 ) {
+                    drag.reset()
                     onClose()
                 }
             }
@@ -61,22 +72,33 @@ struct AidenModelPickerDetents: ViewModifier {
 }
 
 /// Passively observes pan velocity on the enclosing sheet presentation without
-/// interfering with UIKit's sheet drag or scroll gestures.
+/// interfering with UIKit's sheet drag or scroll gestures. Gates flick-to-close
+/// on drags that begin on the sheet chrome or at the top edge of an enclosing
+/// scroll view so fast scrolling inside a long model list never closes the sheet.
 private struct AidenSheetDragProbe: UIViewRepresentable {
     @MainActor
     final class Tracker {
         var downwardVelocity: CGFloat = 0
+        var startedAtScrollTop: Bool = true
+
+        func reset() {
+            downwardVelocity = 0
+            startedAtScrollTop = true
+        }
     }
 
     let tracker: Tracker
 
     func makeUIView(context: Context) -> ProbeView { ProbeView(tracker: tracker) }
-    func updateUIView(_ view: ProbeView, context: Context) {}
+    func updateUIView(_ view: ProbeView, context: Context) {
+        view.attachIfNeeded()
+    }
     static func dismantleUIView(_ view: ProbeView, coordinator: ()) { view.detach() }
 
     final class ProbeView: UIView, UIGestureRecognizerDelegate {
         private let tracker: Tracker
-        private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        private var pan: UIPanGestureRecognizer?
+        private weak var activeScrollView: UIScrollView?
 
         init(tracker: Tracker) {
             self.tracker = tracker
@@ -95,15 +117,39 @@ private struct AidenSheetDragProbe: UIViewRepresentable {
                 detach()
                 return
             }
-            guard pan.view == nil, let sheet = sheetView else { return }
-            pan.cancelsTouchesInView = false
-            pan.delaysTouchesEnded = false
-            pan.delegate = self
-            sheet.addGestureRecognizer(pan)
+            attachIfNeeded()
+            if pan == nil {
+                DispatchQueue.main.async { [weak self] in
+                    self?.attachIfNeeded()
+                }
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if pan == nil {
+                attachIfNeeded()
+            }
+        }
+
+        func attachIfNeeded() {
+            guard window != nil, pan == nil, let sheet = sheetView else { return }
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+            recognizer.cancelsTouchesInView = false
+            recognizer.delaysTouchesEnded = false
+            recognizer.delegate = self
+            sheet.addGestureRecognizer(recognizer)
+            pan = recognizer
         }
 
         func detach() {
-            pan.view?.removeGestureRecognizer(pan)
+            if let pan {
+                pan.delegate = nil
+                pan.view?.removeGestureRecognizer(pan)
+            }
+            pan = nil
+            activeScrollView = nil
+            tracker.reset()
         }
 
         private var sheetView: UIView? {
@@ -119,12 +165,43 @@ private struct AidenSheetDragProbe: UIViewRepresentable {
             return nil
         }
 
+        private func scrollView(at point: CGPoint, in sheet: UIView) -> UIScrollView? {
+            var current = sheet.hitTest(point, with: nil)
+            while let view = current, view !== sheet {
+                if let scrollView = view as? UIScrollView, scrollView.isScrollEnabled {
+                    return scrollView
+                }
+                current = view.superview
+            }
+            return nil
+        }
+
         @objc private func panned(_ pan: UIPanGestureRecognizer) {
             switch pan.state {
-            case .changed, .ended:
-                tracker.downwardVelocity = max(pan.velocity(in: nil).y, 0)
-            default:
+            case .began:
                 tracker.downwardVelocity = 0
+                if let sheet = pan.view,
+                   let scrollView = scrollView(at: pan.location(in: sheet), in: sheet) {
+                    activeScrollView = scrollView
+                    tracker.startedAtScrollTop = scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 1.0
+                } else {
+                    activeScrollView = nil
+                    tracker.startedAtScrollTop = true
+                }
+            case .changed, .ended:
+                if let scrollView = activeScrollView,
+                   scrollView.contentOffset.y > -scrollView.adjustedContentInset.top + 1.5 {
+                    tracker.startedAtScrollTop = false
+                    tracker.downwardVelocity = 0
+                    return
+                }
+                tracker.downwardVelocity = tracker.startedAtScrollTop ? max(pan.velocity(in: nil).y, 0) : 0
+                if pan.state == .ended {
+                    activeScrollView = nil
+                }
+            default:
+                activeScrollView = nil
+                tracker.reset()
             }
         }
 
@@ -180,13 +257,23 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
                 byInstance: decoded.byInstance
                     .filter { Self.isSafeID($0.key) }
                     .mapValues { entries in
-                        Array(entries.filter(Self.isSafe).prefix(Self.maximumPerInstance))
+                        var seen = Set<AidenModelKey>()
+                        return Array(
+                            entries
+                                .filter { Self.isSafe($0) && seen.insert(AidenModelKey(providerId: $0.providerId, modelId: $0.modelId)).inserted }
+                                .prefix(Self.maximumPerInstance)
+                        )
                     }
                     .filter { !$0.value.isEmpty },
                 favoritesByInstance: decoded.favoritesByInstance?
                     .filter { Self.isSafeID($0.key) }
                     .mapValues { entries in
-                        Array(entries.filter(Self.isSafeFavorite).prefix(Self.maximumFavoritesPerInstance))
+                        var seen = Set<AidenModelKey>()
+                        return Array(
+                            entries
+                                .filter { Self.isSafeFavorite($0) && seen.insert(AidenModelKey(providerId: $0.providerId, modelId: $0.modelId)).inserted }
+                                .prefix(Self.maximumFavoritesPerInstance)
+                        )
                     }
                     .filter { !$0.value.isEmpty }
             )
@@ -195,16 +282,16 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
         }
     }
 
-    func favoriteKeys(for instanceID: String?) -> Set<String> {
+    func favoriteKeys(for instanceID: String?) -> Set<AidenModelKey> {
         guard let instanceID, Self.isSafeID(instanceID) else { return [] }
         lock.lock()
         let entries = snapshot.favoritesByInstance?[instanceID] ?? []
         lock.unlock()
-        return Set(entries.map { Self.key(providerId: $0.providerId, modelId: $0.modelId) })
+        return Set(entries.map { AidenModelKey(providerId: $0.providerId, modelId: $0.modelId) })
     }
 
     func isFavorite(providerId: String, modelId: String, for instanceID: String?) -> Bool {
-        favoriteKeys(for: instanceID).contains(Self.key(providerId: providerId, modelId: modelId))
+        favoriteKeys(for: instanceID).contains(AidenModelKey(providerId: providerId, modelId: modelId))
     }
 
     @discardableResult
@@ -216,8 +303,9 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var existing = snapshot.favoritesByInstance?[instanceID] ?? []
+        let wasFavorite = existing.contains(entry)
         let isNowFavorite: Bool
-        if existing.contains(entry) {
+        if wasFavorite {
             existing.removeAll { $0 == entry }
             isNowFavorite = false
         } else {
@@ -228,8 +316,7 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
         var map = next.favoritesByInstance ?? [:]
         map[instanceID] = existing.isEmpty ? nil : existing
         next.favoritesByInstance = map.isEmpty ? nil : map
-        persistLocked(next)
-        return isNowFavorite
+        return persistLocked(next) ? isNowFavorite : wasFavorite
     }
 
     func favoriteItems(
@@ -246,31 +333,22 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
         let entries = snapshot.favoritesByInstance?[instanceID] ?? []
         lock.unlock()
         guard !entries.isEmpty else { return [] }
-        var seen = Set<String>()
+        let levelsByKey = rememberedLevelsByKey(for: instanceID, chatID: chatID, preferenceStore: preferenceStore)
+        var seen = Set<AidenModelKey>()
         return entries.compactMap { entry in
+            let modelKey = AidenModelKey(providerId: entry.providerId, modelId: entry.modelId)
             guard let provider = providers.first(where: { $0.id == entry.providerId }),
                   let model = provider.models.first(where: { $0.id == entry.modelId }),
-                  seen.insert(Self.key(providerId: entry.providerId, modelId: entry.modelId)).inserted
+                  seen.insert(modelKey).inserted
             else { return nil }
-            let remembered = rememberedLevel(
-                for: instanceID,
-                providerId: entry.providerId,
-                modelId: entry.modelId,
-                chatID: chatID,
-                preferenceStore: preferenceStore
-            )
             let level = AidenModelPickerSection.resolvedThinkingLevel(
                 for: model,
                 isSelected: false,
                 selectedLevel: nil,
-                rememberedLevel: remembered
+                rememberedLevel: levelsByKey[modelKey]
             )
             return AidenModelPickerRecentItem(provider: provider, model: model, thinkingLevel: level)
         }
-    }
-
-    static func key(providerId: String, modelId: String) -> String {
-        "\(providerId)::\(modelId)"
     }
 
     func recents(
@@ -284,7 +362,7 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
         lock.unlock()
 
         var combined: [AidenChatModelSelection] = []
-        var seen = Set<String>()
+        var seen = Set<AidenModelKey>()
 
         func appendUnique(_ selection: AidenChatModelSelection?) {
             guard let selection,
@@ -293,7 +371,7 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
                   Self.isSafeID(providerId),
                   Self.isSafeID(modelId)
             else { return }
-            let key = Self.key(providerId: providerId, modelId: modelId)
+            let key = AidenModelKey(providerId: providerId, modelId: modelId)
             guard seen.insert(key).inserted else { return }
             combined.append(selection)
         }
@@ -310,6 +388,42 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
         }
         appendUnique(preferenceStore.selection(for: instanceID))
         return Array(combined.prefix(Self.maximumPerInstance))
+    }
+
+    /// Builds a single O(1) lookup map of remembered thinking levels across
+    /// stored recents AND `preferenceStore` chat/instance fallbacks (without
+    /// truncating the fallbacks behind `.prefix(5)`).
+    func rememberedLevelsByKey(
+        for instanceID: String?,
+        chatID: String? = nil,
+        preferenceStore: AidenModelPreferenceStore = .shared
+    ) -> [AidenModelKey: String] {
+        guard let instanceID, Self.isSafeID(instanceID) else { return [:] }
+        lock.lock()
+        let stored = snapshot.byInstance[instanceID] ?? []
+        lock.unlock()
+
+        var map: [AidenModelKey: String] = [:]
+        func insertIfAbsent(_ providerId: String?, _ modelId: String?, _ level: String?) {
+            guard let providerId, let modelId, let level,
+                  Self.isSafeID(providerId), Self.isSafeID(modelId), Self.isSafeID(level)
+            else { return }
+            let key = AidenModelKey(providerId: providerId, modelId: modelId)
+            if map[key] == nil {
+                map[key] = level
+            }
+        }
+
+        for entry in stored {
+            insertIfAbsent(entry.providerId, entry.modelId, entry.thinkingLevel)
+        }
+        if let chatID, let chatSelection = preferenceStore.chatSelection(for: instanceID, chatID: chatID) {
+            insertIfAbsent(chatSelection.providerId, chatSelection.modelId, chatSelection.thinkingLevel)
+        }
+        if let defaultSelection = preferenceStore.selection(for: instanceID) {
+            insertIfAbsent(defaultSelection.providerId, defaultSelection.modelId, defaultSelection.thinkingLevel)
+        }
+        return map
     }
 
     func record(_ selection: AidenChatModelSelection, for instanceID: String?) {
@@ -330,7 +444,7 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
         guard updated != existing else { return }
         var next = snapshot
         next.byInstance[instanceID] = updated
-        persistLocked(next)
+        _ = persistLocked(next)
     }
 
     func rememberedLevel(
@@ -340,16 +454,18 @@ final class AidenModelPickerRecentsStore: @unchecked Sendable {
         chatID: String? = nil,
         preferenceStore: AidenModelPreferenceStore = .shared
     ) -> String? {
-        recents(for: instanceID, chatID: chatID, preferenceStore: preferenceStore)
-            .first { $0.providerId == providerId && $0.modelId == modelId }?
-            .thinkingLevel
+        rememberedLevelsByKey(for: instanceID, chatID: chatID, preferenceStore: preferenceStore)[
+            AidenModelKey(providerId: providerId, modelId: modelId)
+        ]
     }
 
-    private func persistLocked(_ next: Snapshot) {
+    @discardableResult
+    private func persistLocked(_ next: Snapshot) -> Bool {
         guard let data = try? JSONEncoder().encode(next),
-              data.count <= Self.maximumSnapshotBytes else { return }
+              data.count <= Self.maximumSnapshotBytes else { return false }
         snapshot = next
         defaults.set(data, forKey: Self.snapshotKey)
+        return true
     }
 
     private static func isSafe(_ entry: Entry) -> Bool {
@@ -372,7 +488,7 @@ struct AidenModelPickerRecentItem: Identifiable, Equatable {
     let model: AidenModel
     let thinkingLevel: String?
 
-    var id: String { "\(provider.id)::\(model.id)" }
+    var id: AidenModelKey { AidenModelKey(providerId: provider.id, modelId: model.id) }
 }
 
 /// One provider and the models of its that match the search.
@@ -399,7 +515,7 @@ struct AidenModelPickerSection: Identifiable, Equatable {
     static func recentItems(
         providers: [AidenProvider],
         recents: [AidenChatModelSelection],
-        excludingFavorites favoriteKeys: Set<String> = [],
+        excludingFavorites favoriteKeys: Set<AidenModelKey> = [],
         query: String
     ) -> [AidenModelPickerRecentItem] {
         guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
@@ -409,7 +525,7 @@ struct AidenModelPickerSection: Identifiable, Equatable {
                   let modelId = selection.modelId,
                   let provider = providers.first(where: { $0.id == providerId }),
                   let model = provider.models.first(where: { $0.id == modelId }),
-                  seen.insert(AidenModelPickerRecentsStore.key(providerId: providerId, modelId: modelId)).inserted
+                  seen.insert(AidenModelKey(providerId: providerId, modelId: modelId)).inserted
             else {
                 return nil
             }
@@ -613,7 +729,8 @@ private struct AidenModelPickerModels: View {
     @State private var sections: [AidenModelPickerSection]
     @State private var favorites: [AidenModelPickerRecentItem]
     @State private var recents: [AidenModelPickerRecentItem]
-    @State private var favoriteKeys: Set<String>
+    @State private var favoriteKeys: Set<AidenModelKey>
+    @State private var rememberedLevelsByKey: [AidenModelKey: String]
 
     init(
         title: LocalizedStringKey,
@@ -639,6 +756,11 @@ private struct AidenModelPickerModels: View {
         self.onSelect = onSelect
         let initialFavKeys = recentsStore.favoriteKeys(for: instanceId)
         _favoriteKeys = State(initialValue: initialFavKeys)
+        _rememberedLevelsByKey = State(initialValue: recentsStore.rememberedLevelsByKey(
+            for: instanceId,
+            chatID: chatId,
+            preferenceStore: preferenceStore
+        ))
         _sections = State(initialValue: AidenModelPickerSection.sections(providers, query: ""))
         _favorites = State(initialValue: recentsStore.favoriteItems(
             providers: providers,
@@ -658,6 +780,11 @@ private struct AidenModelPickerModels: View {
     private func refreshFiltered() {
         let favKeys = recentsStore.favoriteKeys(for: instanceId)
         favoriteKeys = favKeys
+        rememberedLevelsByKey = recentsStore.rememberedLevelsByKey(
+            for: instanceId,
+            chatID: chatId,
+            preferenceStore: preferenceStore
+        )
         sections = AidenModelPickerSection.sections(providers, query: query)
         favorites = recentsStore.favoriteItems(
             providers: providers,
@@ -762,22 +889,14 @@ private struct AidenModelPickerModels: View {
             ForEach(sections) { section in
                 Section {
                     ForEach(section.models) { candidate in
+                        let modelKey = AidenModelKey(providerId: section.provider.id, modelId: candidate.id)
                         let isSelected = selectedModelId == candidate.id && selectedProviderId == section.provider.id
-                        let isFavorite = favoriteKeys.contains(
-                            AidenModelPickerRecentsStore.key(providerId: section.provider.id, modelId: candidate.id)
-                        )
-                        let remembered = recentsStore.rememberedLevel(
-                            for: instanceId,
-                            providerId: section.provider.id,
-                            modelId: candidate.id,
-                            chatID: chatId,
-                            preferenceStore: preferenceStore
-                        )
+                        let isFavorite = favoriteKeys.contains(modelKey)
                         let activeLevel = AidenModelPickerSection.resolvedThinkingLevel(
                             for: candidate,
                             isSelected: isSelected,
                             selectedLevel: selectedLevel,
-                            rememberedLevel: remembered
+                            rememberedLevel: rememberedLevelsByKey[modelKey]
                         )
                         AidenModelPickerRow(
                             provider: section.provider,
@@ -808,8 +927,12 @@ private struct AidenModelPickerModels: View {
         }
         .modifier(AidenModelPickerBackground())
         .overlay {
-            if sections.isEmpty, !query.isEmpty {
-                AidenPlainNotice("No models match", message: String(localized: "Try another name or provider."))
+            if sections.isEmpty {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    AidenPlainNotice("No models available", message: String(localized: "Connect a provider on your computer to pick a model."))
+                } else {
+                    AidenPlainNotice("No models match", message: String(localized: "Try another name or provider."))
+                }
             }
         }
         .searchable(text: $query, prompt: "Search models")
@@ -818,6 +941,8 @@ private struct AidenModelPickerModels: View {
         .accessibilityIdentifier("aiden.modelPicker")
         .onChange(of: query) { refreshFiltered() }
         .onChange(of: providers) { refreshFiltered() }
+        .onChange(of: instanceId) { refreshFiltered() }
+        .onChange(of: chatId) { refreshFiltered() }
     }
 }
 
@@ -912,16 +1037,21 @@ struct AidenModelPickerChip: View {
               )
         else { return }
         haptics?.play(.selection)
+        AidenModelPickerRecentsStore.shared.record(
+            AidenChatModelSelection(providerId: providerId, modelId: modelId, thinkingLevel: nextLevel),
+            for: model.owner.instanceId
+        )
         model.selectModel(providerId: providerId, modelId: modelId, thinkingLevel: nextLevel)
     }
 }
 
 /// One model row with 1-tap selection on the model area, swipe/action
 /// favoriting, and an independent inline effort `Menu` on adjustable rows.
-/// Plain values and one root view so the list can lay out a long catalog
-/// without eagerly building off-screen rows.
+/// Stacks vertically at accessibility text sizes so the model name never
+/// squeezes beside the effort control.
 private struct AidenModelPickerRow: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let provider: AidenProvider
     let model: AidenModel
     let showsProviderLead: Bool
@@ -937,6 +1067,7 @@ private struct AidenModelPickerRow: View {
 
     private var levels: [String] { model.thinkingLevels ?? [] }
     private var hasLevels: Bool { !levels.isEmpty }
+    private var isAdjustable: Bool { levels.count > 1 }
     private var levelLabel: String? {
         guard hasLevels else { return nil }
         return (activeLevel ?? model.effectiveThinkingLevel).map(model.thinkingLabel(for:))
@@ -945,104 +1076,17 @@ private struct AidenModelPickerRow: View {
     private var subtitle: String? { showsProviderLead ? provider.label : nil }
 
     var body: some View {
-        HStack(spacing: AidenSpacing.s) {
-            Button(action: onSelectModel) {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                    modelButton
+                    effortControl
+                }
+            } else {
                 HStack(spacing: AidenSpacing.s) {
-                    if showsProviderLead {
-                        AidenProviderIcon(
-                            providerID: provider.id,
-                            providerLabel: provider.label,
-                            modelID: model.id,
-                            artwork: provider.artwork,
-                            size: 18
-                        )
-                        .accessibilityHidden(true)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.label)
-                            .aidenType(.rowTitle)
-                            .fontWeight(isSelected ? .semibold : .regular)
-                            .foregroundStyle(palette.foreground)
-                        if let subtitle {
-                            Text(subtitle)
-                                .aidenType(.footnote)
-                                .foregroundStyle(palette.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if showsFavoriteStar {
-                        Image(systemName: "star.fill")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(palette.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    if isSelected {
-                        AidenModelPickerCheck()
-                    }
+                    modelButton
+                    effortControl
                 }
-                .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(model.label)
-            .accessibilityValue(
-                [subtitle, levelLabel, isFavorite ? String(localized: "Favorite") : nil]
-                    .compactMap { $0 }
-                    .joined(separator: ", ")
-            )
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .accessibilityActions {
-                if let onToggleFavorite {
-                    Button(isFavorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites")) {
-                        onToggleFavorite()
-                    }
-                }
-                if levels.count > 1 {
-                    if let higher = AidenThinkingLevelStepper.steppedLevel(current: activeLevel, in: levels, delta: 1) {
-                        Button(String(localized: "Higher Thinking Level")) {
-                            onSelectLevel(higher)
-                        }
-                    }
-                    if let lower = AidenThinkingLevelStepper.steppedLevel(current: activeLevel, in: levels, delta: -1) {
-                        Button(String(localized: "Lower Thinking Level")) {
-                            onSelectLevel(lower)
-                        }
-                    }
-                }
-            }
-            .accessibilityIdentifier(rowIdentifier)
-
-            if hasLevels, let levelLabel {
-                Menu {
-                    ForEach(levels, id: \.self) { level in
-                        Button {
-                            onSelectLevel(level)
-                        } label: {
-                            if level == activeLevel {
-                                Label(model.thinkingLabel(for: level), systemImage: "checkmark")
-                            } else {
-                                Text(model.thinkingLabel(for: level))
-                            }
-                        }
-                        .accessibilityIdentifier("aiden.modelPicker.level.\(level)")
-                    }
-                } label: {
-                    HStack(spacing: AidenSpacing.xs) {
-                        Text(levelLabel)
-                            .aidenType(.footnote)
-                            .fontWeight(isSelected ? .semibold : .medium)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(isSelected ? palette.accent : palette.secondary)
-                    .padding(.horizontal, AidenSpacing.s)
-                    .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(model.label) thinking level")
-                .accessibilityValue(levelLabel)
-                .accessibilityIdentifier(effortIdentifier)
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -1054,6 +1098,119 @@ private struct AidenModelPickerRow: View {
             if let onToggleFavorite {
                 favoriteSwipeButton(action: onToggleFavorite)
             }
+        }
+    }
+
+    private var modelButton: some View {
+        Button(action: onSelectModel) {
+            HStack(spacing: AidenSpacing.s) {
+                if showsProviderLead {
+                    AidenProviderIcon(
+                        providerID: provider.id,
+                        providerLabel: provider.label,
+                        modelID: model.id,
+                        artwork: provider.artwork,
+                        size: 18
+                    )
+                    .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.label)
+                        .aidenType(.rowTitle)
+                        .fontWeight(isSelected ? .semibold : .regular)
+                        .foregroundStyle(palette.foreground)
+                    if let subtitle {
+                        Text(subtitle)
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if showsFavoriteStar {
+                    Image(systemName: "star.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.secondary)
+                        .accessibilityHidden(true)
+                }
+                if isSelected {
+                    AidenModelPickerCheck()
+                }
+            }
+            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(model.label)
+        .accessibilityValue(
+            [subtitle, levelLabel, isFavorite ? String(localized: "Favorite") : nil]
+                .compactMap { $0 }
+                .joined(separator: ", ")
+        )
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityActions {
+            if let onToggleFavorite {
+                Button(isFavorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites")) {
+                    onToggleFavorite()
+                }
+            }
+            if isAdjustable {
+                if let higher = AidenThinkingLevelStepper.steppedLevel(current: activeLevel, in: levels, delta: 1) {
+                    Button(String(localized: "Higher Thinking Level")) {
+                        onSelectLevel(higher)
+                    }
+                }
+                if let lower = AidenThinkingLevelStepper.steppedLevel(current: activeLevel, in: levels, delta: -1) {
+                    Button(String(localized: "Lower Thinking Level")) {
+                        onSelectLevel(lower)
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier(rowIdentifier)
+    }
+
+    @ViewBuilder
+    private var effortControl: some View {
+        if isAdjustable, let levelLabel {
+            Menu {
+                ForEach(levels, id: \.self) { level in
+                    Button {
+                        onSelectLevel(level)
+                    } label: {
+                        if level == activeLevel {
+                            Label(model.thinkingLabel(for: level), systemImage: "checkmark")
+                        } else {
+                            Text(model.thinkingLabel(for: level))
+                        }
+                    }
+                    .accessibilityIdentifier("aiden.modelPicker.level.\(level)")
+                }
+            } label: {
+                HStack(spacing: AidenSpacing.xs) {
+                    Text(levelLabel)
+                        .aidenType(.footnote)
+                        .fontWeight(isSelected ? .semibold : .medium)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(isSelected ? palette.accent : palette.secondary)
+                .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 0 : AidenSpacing.s)
+                .frame(
+                    minWidth: AidenSettingsTokens.minimumHitSize,
+                    minHeight: AidenSettingsTokens.minimumHitSize,
+                    alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .center
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(model.label) thinking level")
+            .accessibilityValue(levelLabel)
+            .accessibilityIdentifier(effortIdentifier)
+        } else if let levelLabel {
+            Text(levelLabel)
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
+                .accessibilityHidden(true)
         }
     }
 

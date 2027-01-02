@@ -125,13 +125,14 @@ struct AidenDockNotice: Equatable {
 }
 
 /// Quiet 2-second grace policy before surfacing a transient reconnect banner.
-/// Manual retries ("Try Again") and terminal offline / needs-pairing states
-/// bypass the grace immediately so the user never waits on an explicit action.
+/// Uses monotonic uptime (`ProcessInfo.processInfo.systemUptime`) so wall-clock
+/// or NTP jumps never stretch or truncate the quiet window. Manual retries
+/// ("Try Again") and terminal offline / needs-pairing states bypass the grace.
 struct AidenReconnectGracePolicy: Equatable, Sendable {
     static let defaultGraceDuration: TimeInterval = 2.0
 
     let graceDuration: TimeInterval
-    private(set) var connectingSince: Date?
+    private(set) var connectingSince: TimeInterval?
     private(set) var isManualRetry = false
 
     init(graceDuration: TimeInterval = defaultGraceDuration) {
@@ -140,7 +141,7 @@ struct AidenReconnectGracePolicy: Equatable, Sendable {
 
     mutating func update(
         for state: AidenRemoteConnectionState,
-        at now: Date = Date(),
+        at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         manualRetry: Bool = false
     ) {
         switch state {
@@ -160,7 +161,10 @@ struct AidenReconnectGracePolicy: Equatable, Sendable {
         }
     }
 
-    func shouldShowBanner(for state: AidenRemoteConnectionState, at now: Date = Date()) -> Bool {
+    func shouldShowBanner(
+        for state: AidenRemoteConnectionState,
+        at now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
         switch state {
         case .connected:
             return false
@@ -169,15 +173,21 @@ struct AidenReconnectGracePolicy: Equatable, Sendable {
         case .connecting:
             if isManualRetry { return true }
             guard let since = connectingSince else { return false }
-            return now.timeIntervalSince(since) >= graceDuration
+            return max(0, now - since) >= graceDuration
         }
     }
 
-    /// How long remains in the quiet grace window while `.connecting`, or `nil`
-    /// when the banner is already eligible or no timer is needed.
-    func remainingGrace(for state: AidenRemoteConnectionState, at now: Date = Date()) -> TimeInterval? {
-        guard state == .connecting, !isManualRetry, let since = connectingSince else { return nil }
-        let remaining = graceDuration - now.timeIntervalSince(since)
+    /// How long remains in the quiet grace window while `.connecting`, clamped
+    /// to `0...graceDuration`, or `nil` when the banner is already eligible or
+    /// no timer is needed.
+    func remainingGrace(
+        for state: AidenRemoteConnectionState,
+        at now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> TimeInterval? {
+        guard state == .connecting, !isManualRetry else { return nil }
+        guard let since = connectingSince else { return graceDuration > 0 ? graceDuration : nil }
+        let elapsed = max(0, now - since)
+        let remaining = min(graceDuration, graceDuration - elapsed)
         return remaining > 0 ? remaining : nil
     }
 }
@@ -211,7 +221,7 @@ struct AidenDockBannerModel: Equatable, Sendable {
         state: AidenRemoteConnectionState,
         machineName: String,
         gracePolicy: AidenReconnectGracePolicy,
-        now: Date = Date()
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
         guard gracePolicy.shouldShowBanner(for: state, at: now) else { return nil }
         self.machineName = machineName
@@ -278,15 +288,16 @@ struct AidenDockBannerModel: Equatable, Sendable {
             "The operation couldn't be completed:",
         ]
         for prefix in strippedPrefixes {
-            if candidate.lowercased().hasPrefix(prefix.lowercased()) {
-                candidate = String(candidate.dropFirst(prefix.count))
+            if let range = candidate.range(of: prefix, options: [.anchored, .caseInsensitive]) {
+                candidate = String(candidate[range.upperBound...])
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 break
             }
         }
         guard !candidate.isEmpty else { return nil }
 
-        // Reject raw error domains, codes, and prefixes that duplicate the banner title.
+        // Reject raw error domains, OSStatus/Cocoa/NWError codes, HTTP status lines,
+        // and prefixes that duplicate the banner title.
         let lowercased = candidate.lowercased()
         let rejectedSubstrings = [
             "nserror",
@@ -295,15 +306,20 @@ struct AidenDockBannerModel: Equatable, Sendable {
             "cferrordomain",
             "nsurlerrordomain",
             "nsposixerrordomain",
+            "osstatus error",
+            "cocoa error",
+            "nwerror",
             "aidenremoteclienterror",
             "the operation couldn",
         ]
         if rejectedSubstrings.contains(where: { lowercased.contains($0) }) {
             return nil
         }
-        if candidate.hasPrefix("Couldn’t")
-            || candidate.hasPrefix("Couldn't")
-            || candidate.hasPrefix("The server returned HTTP ") {
+        if lowercased.hasPrefix("couldn’t")
+            || lowercased.hasPrefix("couldn't")
+            || lowercased.hasPrefix("the server returned http ")
+            || lowercased.hasPrefix("http 4")
+            || lowercased.hasPrefix("http 5") {
             return nil
         }
         return candidate
@@ -312,9 +328,10 @@ struct AidenDockBannerModel: Equatable, Sendable {
 
 /// Reusable high-contrast 44pt Liquid Glass (and Reduce Transparency safe)
 /// status pill displayed above the composer for transient reconnects, offline
-/// errors, or pairing recovery.
+/// errors, or pairing recovery. Stacks vertically without truncation at AX sizes.
 struct AidenDockBannerPill: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let banner: AidenDockBannerModel
     var onAction: ((AidenDockBannerModel.Action) -> Void)? = nil
 
@@ -330,67 +347,110 @@ struct AidenDockBannerPill: View {
         banner.primaryAction != nil && onAction != nil
     }
 
+    private var isStackedAccessibility: Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
+
     var body: some View {
         Group {
             if let action = banner.primaryAction, let onAction {
                 Button {
                     onAction(action)
                 } label: {
-                    pillContent
+                    pillSurface
                 }
                 .buttonStyle(AidenPressStyle(scale: 0.98))
             } else {
-                pillContent
+                pillSurface
             }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(banner.title)
         .accessibilityValue(banner.detail ?? "")
-        .accessibilityHint(banner.actionTitle ?? "")
+        .accessibilityHint(isInteractive ? (banner.actionTitle ?? "") : "")
         .accessibilityIdentifier("aiden.dock.banner")
     }
 
-    private var pillContent: some View {
-        HStack(spacing: AidenSpacing.s) {
-            if banner.kind == .reconnecting {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-            } else {
-                Image(systemName: banner.systemImage)
-                    .font(.subheadline)
-                    .foregroundStyle(iconTint)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
+    @ViewBuilder
+    private var pillSurface: some View {
+        if isStackedAccessibility {
+            let shape = RoundedRectangle(cornerRadius: AidenRadius.composer, style: .continuous)
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
+                    leadingGlyph
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(banner.title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.foreground)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let detail = banner.detail {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(palette.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                if let actionTitle = banner.actionTitle, isInteractive {
+                    Text(actionTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .padding(.horizontal, AidenSpacing.l)
+            .padding(.vertical, AidenSpacing.m)
+            .frame(minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+            .aidenChromeGlass(isInteractive: isInteractive, in: shape)
+            .contentShape(shape)
+        } else {
+            HStack(spacing: AidenSpacing.s) {
+                leadingGlyph
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(banner.title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                if let detail = banner.detail {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(palette.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(banner.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground)
+                        .lineLimit(1)
+                    if let detail = banner.detail {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                if let actionTitle = banner.actionTitle, isInteractive {
+                    Spacer(minLength: AidenSpacing.s)
+                    Text(actionTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accent)
                         .lineLimit(1)
                 }
             }
-
-            if let actionTitle = banner.actionTitle, isInteractive {
-                Spacer(minLength: AidenSpacing.s)
-                Text(actionTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .lineLimit(1)
-            }
+            .padding(.horizontal, AidenSpacing.l)
+            .padding(.vertical, AidenSpacing.s)
+            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+            .aidenChromeGlass(isInteractive: isInteractive, in: Capsule())
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.vertical, AidenSpacing.s)
-        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-        .aidenChromeGlass(isInteractive: isInteractive, in: Capsule())
-        .contentShape(Capsule())
+    }
+
+    @ViewBuilder
+    private var leadingGlyph: some View {
+        if banner.kind == .reconnecting {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: banner.systemImage)
+                .font(.subheadline)
+                .foregroundStyle(iconTint)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+        }
     }
 }
 

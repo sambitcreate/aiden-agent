@@ -757,92 +757,9 @@ final class AidenComposerSurfaceTests: XCTestCase {
         )
     }
 
-    // MARK: - Composer swipe & double-tap policies
+    // MARK: - Composer double-tap policy
 
-    func testComposerSwipeDownDismissesOnlyWhenFocusedVerticalAndNotYielded() {
-        XCTAssertTrue(AidenComposerSwipePolicy.shouldDismissKeyboard(
-            translation: CGSize(width: 4, height: 22),
-            isFocused: true
-        ))
-        XCTAssertTrue(AidenComposerSwipePolicy.shouldDismissKeyboard(
-            translation: CGSize(width: 2, height: 12),
-            predictedEndTranslation: CGSize(width: 2, height: 68),
-            isFocused: true
-        ))
-        XCTAssertFalse(AidenComposerSwipePolicy.shouldDismissKeyboard(
-            translation: CGSize(width: 30, height: 22),
-            isFocused: true
-        ), "Mostly horizontal drags must not dismiss")
-        XCTAssertFalse(AidenComposerSwipePolicy.shouldDismissKeyboard(
-            translation: CGSize(width: 0, height: 24),
-            isFocused: false
-        ), "Unfocused composer has no keyboard to dismiss")
-        XCTAssertFalse(AidenComposerSwipePolicy.shouldDismissKeyboard(
-            translation: CGSize(width: 0, height: 24),
-            isFocused: true,
-            isHoldingControl: true
-        ))
-        XCTAssertFalse(AidenComposerSwipePolicy.shouldDismissKeyboard(
-            translation: CGSize(width: 0, height: 24),
-            isFocused: true,
-            isScrollingUp: true
-        ), "Overflowing draft scroll must take precedence over dismiss")
-    }
-
-    func testComposerSwipeUpFocusesOnlyWhenRestingVerticalAndNotScrollingDown() {
-        XCTAssertTrue(AidenComposerSwipePolicy.shouldFocusKeyboard(
-            translation: CGSize(width: 2, height: -20),
-            isFocused: false
-        ))
-        XCTAssertTrue(AidenComposerSwipePolicy.shouldFocusKeyboard(
-            translation: CGSize(width: 0, height: -12),
-            velocityY: -300,
-            isFocused: false
-        ))
-        XCTAssertFalse(AidenComposerSwipePolicy.shouldFocusKeyboard(
-            translation: CGSize(width: 0, height: -24),
-            isFocused: true
-        ))
-        XCTAssertFalse(AidenComposerSwipePolicy.shouldFocusKeyboard(
-            translation: CGSize(width: 0, height: -24),
-            isFocused: false,
-            isScrollingDown: true
-        ))
-        XCTAssertFalse(AidenComposerSwipePolicy.shouldFocusKeyboard(
-            translation: CGSize(width: 25, height: -24),
-            isFocused: false
-        ))
-    }
-
-    func testComposerSwipeOwnershipYieldsToSelectionHandlesAndStaysYieldedUntilEnd() {
-        let selection = [CGRect(x: 40, y: 12, width: 80, height: 20)]
-        XCTAssertTrue(AidenComposerSwipePolicy.selectionClaims(CGPoint(x: 20, y: 18), selectionRects: selection))
-        XCTAssertFalse(AidenComposerSwipePolicy.selectionClaims(CGPoint(x: 200, y: 18), selectionRects: selection))
-        XCTAssertTrue(AidenComposerSwipePolicy.textOwnsDrag(
-            startsOnSelection: false,
-            heldFor: 0.5,
-            holdBegan: false,
-            textGestureBegan: false
-        ))
-        XCTAssertFalse(AidenComposerSwipePolicy.textOwnsDrag(
-            startsOnSelection: false,
-            heldFor: 0.1,
-            holdBegan: false,
-            textGestureBegan: false
-        ))
-
-        let ownership = AidenComposerSwipeOwnership()
-        let start = CGPoint(x: 60, y: 20)
-        XCTAssertTrue(ownership.beganFocused(startLocation: start, isFocused: true))
-        XCTAssertFalse(ownership.yields(startLocation: start, isFocused: true, textClaims: false, yieldsNow: false))
-        XCTAssertTrue(ownership.yields(startLocation: start, isFocused: true, textClaims: true, yieldsNow: false))
-        XCTAssertTrue(ownership.yields(startLocation: start, isFocused: true, textClaims: false, yieldsNow: false),
-                      "Once yielded, the drag stays yielded until ended()")
-        ownership.ended()
-        XCTAssertFalse(ownership.yields(startLocation: start, isFocused: true, textClaims: false, yieldsNow: false))
-    }
-
-    func testDriftedDoubleTapPolicyAcceptsDirectBottomLineDriftAndRejectsNonDirectOrStaleTaps() {
+    func testDriftedDoubleTapPolicyAcceptsDirectBottomLineDriftAndRejectsEmptyOrNonDirectOrStaleTaps() {
         let first = AidenComposerDoubleTapPolicy.TextTap(
             point: CGPoint(x: 80, y: 38),
             began: 10.0,
@@ -857,6 +774,21 @@ final class AidenComposerSurfaceTests: XCTestCase {
         XCTAssertTrue(AidenComposerDoubleTapPolicy.isDriftedSecondTap(
             firstTap: first,
             currentText: "Hello world",
+            fieldMaxY: 44,
+            secondTouch: drifted,
+            now: 10.25
+        ))
+
+        // Empty or whitespace-only composer must never swallow a subsequent model chip tap.
+        let emptyFirst = AidenComposerDoubleTapPolicy.TextTap(
+            point: CGPoint(x: 80, y: 38),
+            began: 10.0,
+            ended: 10.08,
+            text: ""
+        )
+        XCTAssertFalse(AidenComposerDoubleTapPolicy.isDriftedSecondTap(
+            firstTap: emptyFirst,
+            currentText: "",
             fieldMaxY: 44,
             secondTouch: drifted,
             now: 10.25
@@ -1015,6 +947,67 @@ final class AidenComposerSurfaceTests: XCTestCase {
         XCTAssertTrue(runMainLoop(until: { viewModel.selectedThinkingLevel == "medium" }), "Decrement did not step high -> medium")
     }
 
+    func testModelPickerChipOmitsAdjustableTraitOnSingleOrFixedLevelModels() async throws {
+        let responder = AidenDemoResponder()
+        let coordinator = AidenDemoHosts.coordinator(
+            installations: [AidenDemoHosts.installation(instanceId: "studio", name: "Studio")],
+            responder: responder
+        )
+        await coordinator.start()
+        responder.reply(
+            instanceId: "studio",
+            path: "/models",
+            status: 200,
+            json: Data("""
+            {
+              "providers": [
+                {
+                  "id": "anthropic",
+                  "label": "Anthropic",
+                  "models": [
+                    {
+                      "id": "claude-fixed",
+                      "label": "Claude Fixed",
+                      "thinkingLevels": ["medium"],
+                      "defaultThinkingLevel": "medium"
+                    }
+                  ]
+                }
+              ],
+              "defaults": { "providerId": "anthropic", "modelId": "claude-fixed" }
+            }
+            """.utf8)
+        )
+        let chat = AidenChat(
+            id: "chat-fixed-model",
+            workspaceId: "ws-1",
+            title: "Fixed",
+            providerId: "anthropic",
+            modelId: "claude-fixed",
+            messages: [],
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            revision: "1"
+        )
+        let viewModel = AidenChatViewModel(
+            coordinator: coordinator,
+            chat: chat,
+            owner: try coordinator.ownerContext(for: "studio"),
+            modelPreferenceStore: AidenModelPreferenceStore(defaults: AidenDemoHosts.isolatedDefaults())
+        )
+        await viewModel.load(observeProgress: false)
+        XCTAssertEqual(viewModel.selectedModel?.id, "claude-fixed")
+        XCTAssertEqual(viewModel.selectedModel?.thinkingLevels, ["medium"])
+
+        let window = try show(AidenModelPickerChip(model: viewModel, accessibilityValue: "Claude Fixed"))
+        defer { close(window) }
+        XCTAssertTrue(runMainLoop(until: { self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Model" } }))
+
+        let chip = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Model" })
+        XCTAssertFalse(chip.accessibilityTraits.contains(.adjustable), "Single-level model must not expose adjustable trait")
+        XCTAssertTrue((chip.accessibilityHint ?? "").isEmpty, "Single-level model must not announce effort stepping hint")
+    }
+
     // MARK: - Model Picker Recents & Inline Effort
 
     func testModelPickerRecentsStoreSeedsFromPreferenceStoreValidatesCatalogAndOrdersMRU() {
@@ -1085,33 +1078,88 @@ final class AidenComposerSurfaceTests: XCTestCase {
                        "Favorited models should not duplicate in Recents")
         XCTAssertFalse(recentsStore.toggleFavorite(providerId: "anthropic", modelId: "sonnet", for: "studio"))
         XCTAssertFalse(recentsStore.isFavorite(providerId: "anthropic", modelId: "sonnet", for: "studio"))
+
+        // Even after 5 other models are recorded in recentsStore, rememberedLevelsByKey preserves preferenceStore fallback.
+        for idx in 1...5 {
+            recentsStore.record(
+                AidenChatModelSelection(providerId: "other", modelId: "m\(idx)", thinkingLevel: "low"),
+                for: "studio"
+            )
+        }
+        let levelsMap = recentsStore.rememberedLevelsByKey(for: "studio", preferenceStore: preferenceStore)
+        XCTAssertEqual(
+            levelsMap[AidenModelKey(providerId: "anthropic", modelId: "sonnet")],
+            "high",
+            "Remembered level fallback from preferenceStore must not be truncated by top-5 recents cap"
+        )
     }
 
-    func testModelPickerDetentPolicyClosesOnFastDownwardFlickOnly() {
+    func testModelPickerDetentPolicyClosesOnFastDownwardFlickAtScrollTopOnly() {
         XCTAssertTrue(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
             from: .large,
             to: .medium,
             downwardVelocity: 900,
+            startedAtScrollTop: true,
             isVoiceOverRunning: false
         ))
         XCTAssertFalse(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
             from: .large,
             to: .medium,
+            downwardVelocity: 1_200,
+            startedAtScrollTop: false,
+            isVoiceOverRunning: false
+        ), "Fast scroll inside a long model list must never accidentally dismiss the sheet")
+        XCTAssertFalse(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
+            from: .large,
+            to: .medium,
             downwardVelocity: 400,
+            startedAtScrollTop: true,
             isVoiceOverRunning: false
         ), "Slow drag down from large should rest at medium")
         XCTAssertFalse(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
             from: .large,
             to: .medium,
             downwardVelocity: 1_200,
+            startedAtScrollTop: true,
             isVoiceOverRunning: true
         ), "VoiceOver grabber collapse must never auto-close")
         XCTAssertFalse(AidenModelPickerDetentPolicy.shouldCloseOnDetentTransition(
             from: .medium,
             to: .large,
             downwardVelocity: 1_200,
+            startedAtScrollTop: true,
             isVoiceOverRunning: false
         ))
+    }
+
+    func testModelPickerRowStacksEffortMenuCleanlyAtAX5() throws {
+        let large = AidenModel(
+            id: "large", label: "Claude Sonnet 4.5 Extended", thinkingLevels: ["low", "medium", "high"],
+            defaultThinkingLevel: "medium", thinkingCanDisable: nil, hidden: nil
+        )
+        let providers = [AidenProvider(id: "acme", label: "Acme", models: [large])]
+        let window = try show(
+            AidenModelPickerList(
+                providers: providers,
+                selectedProviderId: "acme",
+                selectedModelId: "large",
+                selectedLevel: "medium"
+            ) { _, _, _ in }
+            .dynamicTypeSize(.accessibility5),
+            width: 375
+        )
+        defer { close(window) }
+
+        XCTAssertTrue(runMainLoop(until: {
+            self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Claude Sonnet 4.5 Extended" }
+                && self.accessibleElements(in: window).contains { $0.accessibilityLabel == "Claude Sonnet 4.5 Extended thinking level" }
+        }))
+        let modelEl = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Claude Sonnet 4.5 Extended" })
+        let effortEl = try XCTUnwrap(accessibleElements(in: window).first { $0.accessibilityLabel == "Claude Sonnet 4.5 Extended thinking level" })
+        XCTAssertGreaterThanOrEqual(modelEl.accessibilityFrame.height, 44)
+        XCTAssertGreaterThanOrEqual(effortEl.accessibilityFrame.height, 44)
+        XCTAssertGreaterThan(effortEl.accessibilityFrame.minY, modelEl.accessibilityFrame.minY,
+                             "At AX5, effort control should stack beneath the model label instead of squeezing horizontally")
     }
 
     func testModelPickerRow1TapSelectsImmediatelyAndPreservesRememberedEffort() throws {

@@ -2,6 +2,7 @@
 import Darwin
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 @testable import AidenOnTheGo
 
@@ -1072,25 +1073,31 @@ final class AidenChatDockTests: XCTestCase {
 
     // MARK: - Reconnect Grace, Sanitized Banner & Focus Restore
 
-    func testReconnectGracePolicyStaysQuietForTwoSecondsUnlessManualRetryOrTerminal() {
+    func testReconnectGracePolicyStaysQuietForTwoSecondsUnlessManualRetryOrTerminal() throws {
         var policy = AidenReconnectGracePolicy()
-        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let t0: TimeInterval = 1_000.0
+
+        // Before update, remainingGrace still signals the full grace window so callers can schedule a timer.
+        XCTAssertFalse(policy.shouldShowBanner(for: .connecting, at: t0))
+        XCTAssertEqual(try XCTUnwrap(policy.remainingGrace(for: .connecting, at: t0)), 2.0, accuracy: 0.01)
 
         policy.update(for: .connecting, at: t0)
         XCTAssertFalse(policy.shouldShowBanner(for: .connecting, at: t0))
-        XCTAssertFalse(policy.shouldShowBanner(for: .connecting, at: t0.addingTimeInterval(1.9)))
-        let remaining = policy.remainingGrace(for: .connecting, at: t0.addingTimeInterval(0.5))
+        XCTAssertFalse(policy.shouldShowBanner(for: .connecting, at: t0 + 1.9))
+        let remaining = policy.remainingGrace(for: .connecting, at: t0 + 0.5)
         XCTAssertEqual(try XCTUnwrap(remaining), 1.5, accuracy: 0.01)
+        // Even if a caller passes an earlier timestamp, remainingGrace is clamped to graceDuration.
+        XCTAssertEqual(try XCTUnwrap(policy.remainingGrace(for: .connecting, at: t0 - 50)), 2.0, accuracy: 0.01)
 
-        XCTAssertTrue(policy.shouldShowBanner(for: .connecting, at: t0.addingTimeInterval(2.0)))
-        XCTAssertNil(policy.remainingGrace(for: .connecting, at: t0.addingTimeInterval(2.0)))
+        XCTAssertTrue(policy.shouldShowBanner(for: .connecting, at: t0 + 2.0))
+        XCTAssertNil(policy.remainingGrace(for: .connecting, at: t0 + 2.0))
 
         // Manual retry ("Try Again") surfaces immediately without waiting 2 seconds.
-        policy.update(for: .connected, at: t0.addingTimeInterval(3.0))
-        XCTAssertFalse(policy.shouldShowBanner(for: .connected, at: t0.addingTimeInterval(3.0)))
-        policy.update(for: .connecting, at: t0.addingTimeInterval(4.0), manualRetry: true)
-        XCTAssertTrue(policy.shouldShowBanner(for: .connecting, at: t0.addingTimeInterval(4.0)))
-        XCTAssertNil(policy.remainingGrace(for: .connecting, at: t0.addingTimeInterval(4.0)))
+        policy.update(for: .connected, at: t0 + 3.0)
+        XCTAssertFalse(policy.shouldShowBanner(for: .connected, at: t0 + 3.0))
+        policy.update(for: .connecting, at: t0 + 4.0, manualRetry: true)
+        XCTAssertTrue(policy.shouldShowBanner(for: .connecting, at: t0 + 4.0))
+        XCTAssertNil(policy.remainingGrace(for: .connecting, at: t0 + 4.0))
 
         // Terminal states always surface immediately.
         XCTAssertTrue(policy.shouldShowBanner(for: .offline(message: "Mac asleep"), at: t0))
@@ -1113,23 +1120,27 @@ final class AidenChatDockTests: XCTestCase {
         XCTAssertNil(AidenDockBannerModel.sanitizedDetail(nil))
         XCTAssertNil(AidenDockBannerModel.sanitizedDetail("   \n  "))
         XCTAssertNil(AidenDockBannerModel.sanitizedDetail("The operation couldn’t be completed. (NSURLErrorDomain error -1009.)"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("The operation couldn't be completed. (OSStatus error -9800.)"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("The operation couldn't be completed. (Cocoa error 256.)"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("The operation couldn't be completed. (NWError error 57.)"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("HTTP 502 Bad Gateway"))
         XCTAssertNil(AidenDockBannerModel.sanitizedDetail("kCFErrorDomainCFNetwork error 2"))
         XCTAssertNil(AidenDockBannerModel.sanitizedDetail("NSError domain=NSPOSIXErrorDomain code=61"))
         XCTAssertNil(AidenDockBannerModel.sanitizedDetail("The server returned HTTP 503"))
-        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("Couldn’t connect to Studio"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("couldn't connect to Studio"))
 
         var policy = AidenReconnectGracePolicy()
-        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let t0: TimeInterval = 1_000.0
         policy.update(for: .connecting, at: t0)
         XCTAssertNil(
-            AidenDockBannerModel(state: .connecting, machineName: "Studio", gracePolicy: policy, now: t0.addingTimeInterval(1.0)),
+            AidenDockBannerModel(state: .connecting, machineName: "Studio", gracePolicy: policy, now: t0 + 1.0),
             "Banner must stay hidden inside 2s reconnect grace"
         )
         let afterGrace = AidenDockBannerModel(
             state: .connecting,
             machineName: "Studio",
             gracePolicy: policy,
-            now: t0.addingTimeInterval(2.1)
+            now: t0 + 2.1
         )
         XCTAssertEqual(afterGrace?.kind, .reconnecting)
         XCTAssertNil(afterGrace?.primaryAction)
@@ -1156,7 +1167,7 @@ final class AidenChatDockTests: XCTestCase {
         XCTAssertEqual(needsPairing?.actionTitle, "Pair Again")
     }
 
-    func testDockBannerPillRendersAtFullHitTargetAndDispatchesAction() throws {
+    func testDockBannerPillRendersAtFullHitTargetDispatchesActionAndScalesAtAX5() throws {
         var received: [AidenDockBannerModel.Action] = []
         let banner = AidenDockBannerModel(kind: .failed, machineName: "Studio", detail: "Check Wi-Fi")
         let window = try show(
@@ -1168,14 +1179,65 @@ final class AidenChatDockTests: XCTestCase {
                 banner: banner,
                 onBannerAction: { received.append($0) }
             )
+            .dynamicTypeSize(.accessibility5),
+            width: 375
         )
         defer { close(window) }
 
         XCTAssertTrue(runMainLoop(until: { self.element(banner.title, in: window) != nil }))
         let pill = try XCTUnwrap(element(banner.title, in: window))
         XCTAssertGreaterThanOrEqual(pill.accessibilityFrame.height, 44)
+        XCTAssertEqual(pill.accessibilityHint, "Try Again")
         XCTAssertTrue(pill.accessibilityActivate())
         XCTAssertTrue(runMainLoop(until: { received == [.retry] }))
+
+        // Non-interactive banner pill (onAction == nil) must not announce an action hint.
+        let nonInteractiveWindow = try show(AidenDockBannerPill(banner: banner, onAction: nil))
+        defer { close(nonInteractiveWindow) }
+        XCTAssertTrue(runMainLoop(until: { self.element(banner.title, in: nonInteractiveWindow) != nil }))
+        let nonInteractivePill = try XCTUnwrap(element(banner.title, in: nonInteractiveWindow))
+        XCTAssertTrue((nonInteractivePill.accessibilityHint ?? "").isEmpty)
+    }
+
+    func testAttachmentOverlayModifierDismissesAndRestoresKeyboardFocus() throws {
+        let picker = AidenAttachmentPickerState()
+        let session = AidenComposerSession(voice: AidenComposerFakeVoice())
+        var focused = true
+        let host = Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .aidenAttachmentOverlay(
+                picker: picker,
+                session: session,
+                coordinateSpaceName: "overlay-test",
+                attachmentCapacity: 5,
+                canChoosePhotos: true,
+                isBusy: false,
+                allowedContentTypes: [.plainText],
+                attachmentMenuRestoresFocus: true,
+                isComposerFocused: { focused },
+                onCaptureCameraPhoto: { _ in },
+                onCommitPhotos: {},
+                onImportFiles: { _ in }
+            )
+        let window = try show(host)
+        defer { close(window) }
+        drainMainLoop()
+
+        picker.openMenu()
+        XCTAssertTrue(runMainLoop(until: { session.keyboardRequest?.raises == false }), "Opening overlay must put away keyboard")
+
+        picker.dismiss()
+        XCTAssertTrue(runMainLoop(until: { session.keyboardRequest?.raises == true }), "Dismissing overlay must restore keyboard focus")
+
+        // When composer was unfocused beforehand, dismissing does not raise the keyboard.
+        focused = false
+        let requestAfterRestore = session.keyboardRequest
+        picker.openMenu()
+        XCTAssertTrue(runMainLoop(until: { session.keyboardRequest != requestAfterRestore && session.keyboardRequest?.raises == false }))
+        let requestOnOpen = session.keyboardRequest
+        picker.dismiss()
+        drainMainLoop()
+        XCTAssertEqual(session.keyboardRequest, requestOnOpen, "Dismissing after unfocused open must not raise keyboard")
     }
 
     func testAttachmentFocusRestoreCapturesFocusAndDefersAcrossFileImporter() {

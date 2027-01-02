@@ -827,6 +827,7 @@ struct AidenComposerKeyboardDismissal: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PaddingView, context: Context) {
+        guard view.isActive != isActive else { return }
         view.isActive = isActive
         view.setNeedsLayout()
     }
@@ -836,7 +837,28 @@ struct AidenComposerKeyboardDismissal: UIViewRepresentable {
     }
 
     final class PaddingView: UIView {
-        private static let activeByOwner = NSMapTable<UIView, PaddingView>.weakToWeakObjects()
+        private final class OwnerStack {
+            private struct Entry {
+                weak var view: PaddingView?
+            }
+            private var entries: [Entry] = []
+
+            func pushOrPromote(_ view: PaddingView) {
+                entries.removeAll { $0.view == nil || $0.view === view }
+                entries.append(Entry(view: view))
+            }
+
+            func remove(_ view: PaddingView) {
+                entries.removeAll { $0.view == nil || $0.view === view }
+            }
+
+            var top: PaddingView? {
+                entries.removeAll { $0.view == nil }
+                return entries.last?.view
+            }
+        }
+
+        private static let stacksByOwner = NSMapTable<UIView, OwnerStack>.weakToStrongObjects()
 
         var isActive: Bool = true
         private weak var owner: UIView?
@@ -861,143 +883,48 @@ struct AidenComposerKeyboardDismissal: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             guard let owner else { return }
+            let stack = Self.stack(for: owner)
             if isActive, window != nil, !isHidden, alpha > 0.01, bounds.height > 0 {
-                Self.activeByOwner.setObject(self, forKey: owner)
-                if abs(owner.keyboardLayoutGuide.keyboardDismissPadding - bounds.height) > 0.5 {
-                    owner.keyboardLayoutGuide.keyboardDismissPadding = bounds.height
-                }
-            } else if Self.activeByOwner.object(forKey: owner) === self {
-                owner.keyboardLayoutGuide.keyboardDismissPadding = 0
-                Self.activeByOwner.removeObject(forKey: owner)
+                stack.pushOrPromote(self)
+                Self.applyTopPadding(in: owner, stack: stack)
+            } else {
+                stack.remove(self)
+                Self.applyTopPadding(in: owner, stack: stack)
             }
         }
 
         func detach() {
-            if let owner, Self.activeByOwner.object(forKey: owner) === self {
-                owner.keyboardLayoutGuide.keyboardDismissPadding = 0
-                Self.activeByOwner.removeObject(forKey: owner)
+            if let owner {
+                let stack = Self.stack(for: owner)
+                stack.remove(self)
+                Self.applyTopPadding(in: owner, stack: stack)
             }
             owner = nil
         }
-    }
-}
 
-// MARK: - Composer Swipe & Double-Tap Policies
+        private static func stack(for owner: UIView) -> OwnerStack {
+            if let existing = stacksByOwner.object(forKey: owner) {
+                return existing
+            }
+            let created = OwnerStack()
+            stacksByOwner.setObject(created, forKey: owner)
+            return created
+        }
 
-/// Pure rules for a downward swipe on the focused composer dismissing the
-/// keyboard, and an upward swipe on the resting composer focusing it.
-nonisolated enum AidenComposerSwipePolicy {
-    static let minimumDismissDistance: CGFloat = 18
-    static let predictedDismissDistance: CGFloat = 60
-    static let minimumFocusDistance: CGFloat = 18
-    static let minimumFocusFlickVelocity: CGFloat = 260
-    static let minimumFlingDistance: CGFloat = 10
-    static let verticalRatio: CGFloat = 1.3
-    static let holdThreshold: TimeInterval = 0.45
-    static let selectionHandleReach: CGFloat = 24
-
-    static func shouldDismissKeyboard(
-        translation: CGSize,
-        predictedEndTranslation: CGSize = .zero,
-        isFocused: Bool,
-        isHoldingControl: Bool = false,
-        isScrollingUp: Bool = false
-    ) -> Bool {
-        guard isFocused, !isHoldingControl, !isScrollingUp else { return false }
-        let dy = translation.height
-        let dx = translation.width
-        guard dy > 0, abs(dy) > abs(dx) * verticalRatio else { return false }
-        return dy >= minimumDismissDistance
-            || (dy >= minimumFlingDistance && predictedEndTranslation.height >= predictedDismissDistance)
-    }
-
-    static func shouldFocusKeyboard(
-        translation: CGSize,
-        predictedEndTranslation: CGSize = .zero,
-        velocityY: CGFloat? = nil,
-        isFocused: Bool,
-        isHoldingControl: Bool = false,
-        isScrollingDown: Bool = false,
-        minimumDistance: CGFloat = minimumFocusDistance,
-        minimumFlickVelocity: CGFloat = minimumFocusFlickVelocity
-    ) -> Bool {
-        guard !isFocused, !isHoldingControl, !isScrollingDown else { return false }
-        let dy = translation.height
-        let dx = translation.width
-        guard dy < 0, abs(dy) > abs(dx) * verticalRatio else { return false }
-        let distance = -dy
-        if distance >= minimumDistance { return true }
-        guard distance >= minimumFlingDistance else { return false }
-        if let velocityY { return -velocityY >= minimumFlickVelocity }
-        let predictedExtra = max(0, -(predictedEndTranslation.height - dy))
-        return predictedExtra >= minimumFlickVelocity * 0.15
-            || -predictedEndTranslation.height >= max(predictedDismissDistance, minimumDistance)
-    }
-
-    /// Whether a drag on the text belongs to the text view (selection handle,
-    /// long-press loupe, or an active text gesture) so no composer swipe fires.
-    static func textOwnsDrag(
-        startsOnSelection: Bool,
-        heldFor: TimeInterval,
-        holdBegan: Bool,
-        textGestureBegan: Bool
-    ) -> Bool {
-        startsOnSelection || textGestureBegan || holdBegan || heldFor >= holdThreshold
-    }
-
-    /// Whether `point` is on or near one of a text selection's rects.
-    static func selectionClaims(
-        _ point: CGPoint,
-        selectionRects: [CGRect],
-        reach: CGFloat = selectionHandleReach
-    ) -> Bool {
-        selectionRects.contains { rect in
-            !rect.isNull && !rect.isInfinite && rect.insetBy(dx: -reach, dy: -reach).contains(point)
+        private static func applyTopPadding(in owner: UIView, stack: OwnerStack) {
+            let targetHeight: CGFloat = if let active = stack.top, active.window != nil, !active.isHidden, active.alpha > 0.01 {
+                active.bounds.height
+            } else {
+                0
+            }
+            if abs(owner.keyboardLayoutGuide.keyboardDismissPadding - targetHeight) > 0.5 {
+                owner.keyboardLayoutGuide.keyboardDismissPadding = targetHeight
+            }
         }
     }
 }
 
-/// Decides drag ownership once as each gesture begins and retains it through
-/// `.onEnded` so a control or text gesture ending early never leaks into a
-/// composer swipe.
-@MainActor
-final class AidenComposerSwipeOwnership {
-    private var start: CGPoint?
-    private var focusedStart: CGPoint?
-    private var yields = false
-    private var focusedAtStart = false
-
-    func yields(
-        startLocation: CGPoint,
-        isFocused: Bool = false,
-        textClaims: Bool = false,
-        yieldsNow: @autoclosure () -> Bool
-    ) -> Bool {
-        if start != startLocation {
-            start = startLocation
-            focusedStart = startLocation
-            focusedAtStart = isFocused
-            yields = yieldsNow()
-        }
-        if textClaims { yields = true }
-        return yields
-    }
-
-    func beganFocused(startLocation: CGPoint, isFocused: Bool) -> Bool {
-        if focusedStart != startLocation {
-            focusedStart = startLocation
-            focusedAtStart = isFocused
-        }
-        return focusedAtStart
-    }
-
-    func ended() {
-        start = nil
-        focusedStart = nil
-        yields = false
-        focusedAtStart = false
-    }
-}
+// MARK: - Composer Double-Tap Policy
 
 /// Pure rules detecting a drifted second half of a double-tap on the last
 /// visible line of the composer that slipped downward onto the controls row
@@ -1031,6 +958,7 @@ nonisolated enum AidenComposerDoubleTapPolicy {
         now: TimeInterval
     ) -> Bool {
         guard secondTouch.isDirectTouch,
+              !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               firstTap.text == currentText,
               secondTouch.time > firstTap.began,
               secondTouch.time - firstTap.ended < maxTapInterval,
@@ -1060,28 +988,12 @@ extension EnvironmentValues {
 }
 
 /// Live UIKit inspection bridge owned by `AidenComposerSurface` and fed by
-/// `AidenComposerFieldReach` so composer swipe gestures and double-tap guards
-/// can query the real `UITextView` without private APIs.
+/// `AidenComposerFieldReach` so the double-tap guard can query the real
+/// `UITextView` without private APIs.
 @MainActor
 final class AidenComposerFieldBridge: AidenComposerDoubleTapGuard {
     weak var reachView: AidenComposerFieldReach.ReachView?
     var onFocusChange: ((Bool) -> Void)?
-
-    var isFocused: Bool {
-        reachView?.isComposerFieldFocused ?? false
-    }
-
-    var isScrollingUp: Bool {
-        reachView?.isTextViewScrollingUp ?? false
-    }
-
-    var isScrollingDown: Bool {
-        reachView?.isTextViewScrollingDown ?? false
-    }
-
-    func textOwnsDrag() -> Bool {
-        reachView?.textViewOwnsCurrentDrag() ?? false
-    }
 
     func consumeDriftedDoubleTap() -> Bool {
         reachView?.consumeDriftedDoubleTap() ?? false
@@ -1206,53 +1118,13 @@ struct AidenComposerFieldReach: UIViewRepresentable {
             ownFields().max(by: { $0.overlap < $1.overlap })?.input
         }
 
-        var isComposerFieldFocused: Bool {
-            ownFields().contains { $0.input.isFirstResponder }
-        }
-
-        var isTextViewScrollingUp: Bool {
-            guard let textView = primaryField as? UITextView, textView.isScrollEnabled else { return false }
-            return textView.contentOffset.y > -textView.adjustedContentInset.top + 0.5
-        }
-
-        var isTextViewScrollingDown: Bool {
-            guard let textView = primaryField as? UITextView, textView.isScrollEnabled else { return false }
-            let bottom = max(
-                -textView.adjustedContentInset.top,
-                textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
-            )
-            return textView.contentOffset.y < bottom - 0.5
-        }
-
-        func textViewOwnsCurrentDrag() -> Bool {
-            guard let textView = primaryField as? UITextView else { return false }
-            let hasActiveSelection = textView.selectedTextRange.map { !$0.isEmpty } ?? false
-            let activeTextGesture = (textView.gestureRecognizers ?? []).contains { recognizer in
-                guard recognizer !== tapObserver,
-                      recognizer !== textView.panGestureRecognizer,
-                      recognizer !== textView.pinchGestureRecognizer
-                else { return false }
-                return recognizer.state == .began || recognizer.state == .changed
-            }
-            let touchOnSelection: Bool = {
-                guard hasActiveSelection,
-                      let range = textView.selectedTextRange,
-                      let latest = windowTouchObserver?.latest
-                else { return false }
-                let point = textView.convert(latest.point, from: nil)
-                let rects = textView.selectionRects(for: range).map(\.rect)
-                return AidenComposerSwipePolicy.selectionClaims(point, selectionRects: rects)
-            }()
-            return AidenComposerSwipePolicy.textOwnsDrag(
-                startsOnSelection: touchOnSelection,
-                heldFor: 0,
-                holdBegan: false,
-                textGestureBegan: activeTextGesture
-            )
-        }
-
         func attachInputObserversIfNeeded() {
             guard let window else { return }
+            if windowTouchObserver?.view === window,
+               let observedTextView,
+               observedTextView.window === window {
+                return
+            }
             if windowTouchObserver?.view !== window {
                 if let existing = window.gestureRecognizers?.lazy.compactMap({ $0 as? AidenComposerWindowTouchObserver }).first {
                     windowTouchObserver = existing
@@ -1291,11 +1163,10 @@ struct AidenComposerFieldReach: UIViewRepresentable {
             else {
                 return false
             }
-            if let latest = windowTouchObserver?.latest, latest.time <= tap.began {
+            lastTextTap = nil
+            guard let second = windowTouchObserver?.latest, second.time > tap.began else {
                 return false
             }
-            lastTextTap = nil
-            guard let second = windowTouchObserver?.latest else { return false }
             let point = textView.convert(second.point, from: nil)
             let windowTouch = AidenComposerDoubleTapPolicy.WindowTouch(
                 pointInField: point,
@@ -1311,15 +1182,14 @@ struct AidenComposerFieldReach: UIViewRepresentable {
             ) else {
                 return false
             }
+            guard let position = textView.closestPosition(to: tap.point) else { return false }
+            let word = textView.tokenizer.rangeEnclosingPosition(position, with: .word, inDirection: .storage(.backward))
+                ?? textView.tokenizer.rangeEnclosingPosition(position, with: .word, inDirection: .storage(.forward))
+            guard let word, !word.isEmpty else { return false }
             if !textView.isFirstResponder {
                 _ = textView.becomeFirstResponder()
             }
-            guard let position = textView.closestPosition(to: tap.point) else { return true }
-            let word = textView.tokenizer.rangeEnclosingPosition(position, with: .word, inDirection: .storage(.backward))
-                ?? textView.tokenizer.rangeEnclosingPosition(position, with: .word, inDirection: .storage(.forward))
-            if let word {
-                textView.selectedTextRange = word
-            }
+            textView.selectedTextRange = word
             return true
         }
 
@@ -1460,13 +1330,15 @@ private final class AidenComposerTapObserver: UIGestureRecognizer {
         if let start, let touch = touches.first,
            touch.timestamp - start.time < AidenComposerDoubleTapPolicy.maxFirstTapDuration,
            let textView = view as? UITextView,
+           let text = textView.text,
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            Self.isOnLastVisibleLine(start.point, in: textView) {
             onLastLineTap(
                 AidenComposerDoubleTapPolicy.TextTap(
                     point: start.point,
                     began: start.time,
                     ended: touch.timestamp,
-                    text: textView.text ?? ""
+                    text: text
                 )
             )
         }
