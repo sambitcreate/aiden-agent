@@ -96,6 +96,152 @@ test("a workspace summary names the repository root, and only a clean answer say
   assert.equal(detached.info.detached, true);
 });
 
+test("non-Git folders cache negative discovery with marker pre-checks and avoid repeat Git spawns", async (t) => {
+  const scratch = await temporaryDirectory(t);
+  const logFile = path.join(scratch, "git-calls.ndjson");
+  const wrapper = path.join(scratch, "git-counting.mjs");
+  await fs.writeFile(
+    wrapper,
+    [
+      "#!/usr/bin/env node",
+      "import { appendFileSync } from 'node:fs';",
+      "import { spawnSync } from 'node:child_process';",
+      "const args = process.argv.slice(2);",
+      `appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + '\\n');`,
+      "const result = spawnSync('git', args, { env: process.env, stdio: 'inherit' });",
+      "if (result.error) throw result.error;",
+      "process.exit(result.status ?? 1);",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+
+  const readCalls = async (): Promise<string[][]> => {
+    try {
+      const content = await fs.readFile(logFile, "utf8");
+      return content
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as string[]);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  };
+  const resetCalls = async (): Promise<void> => {
+    await fs.rm(logFile, { force: true });
+  };
+
+  const service = new GitService({ cacheTtlMs: 0, gitBinary: wrapper });
+
+  // 1. Plain folder spawns at most 1 rev-parse on first read and 0 on repeat reads.
+  const plainParent = path.join(scratch, "plain-parent");
+  const plainChild = path.join(plainParent, "child");
+  await fs.mkdir(plainChild, { recursive: true });
+  const canonicalChild = await fs.realpath(plainChild);
+
+  const first = await service.workspaceSummary(plainChild);
+  assert.deepEqual(first, { root: canonicalChild, info: { isRepo: false } });
+  const firstCalls = await readCalls();
+  assert.equal(firstCalls.length, 1, "first read of a plain folder spawns at most one Git probe");
+  assert.equal(firstCalls[0][0], "rev-parse");
+
+  await resetCalls();
+  assert.deepEqual(await service.workspaceSummary(plainChild), {
+    root: canonicalChild,
+    info: { isRepo: false },
+  });
+  assert.deepEqual(await service.info(plainChild), { isRepo: false });
+  assert.deepEqual(await service.branches(plainChild), {
+    isRepo: false,
+    branches: [],
+    remoteBranches: [],
+    uncommitted: 0,
+  });
+  assert.deepEqual(
+    await readCalls(),
+    [],
+    "repeat reads of an unchanged plain folder spawn zero Git processes",
+  );
+
+  // 2. invalidateWorktreeDisplayCache clears the negative cache.
+  await service.invalidateWorktreeDisplayCache(plainChild);
+  await resetCalls();
+  assert.deepEqual(await service.workspaceSummary(plainChild), {
+    root: canonicalChild,
+    info: { isRepo: false },
+  });
+  assert.equal((await readCalls()).length, 1, "invalidated folder re-probes once");
+  await resetCalls();
+  assert.deepEqual(await service.workspaceSummary(plainChild), {
+    root: canonicalChild,
+    info: { isRepo: false },
+  });
+  assert.deepEqual(await readCalls(), [], "re-cached folder skips Git again");
+
+  // 3. A new parent HEAD file invalidates the fast path and forces Git to re-probe.
+  await fs.writeFile(path.join(plainParent, "HEAD"), "ref: refs/heads/main\n", "utf8");
+  await resetCalls();
+  const withParentHead = await service.workspaceSummary(plainChild);
+  assert.deepEqual(withParentHead, { root: canonicalChild, info: { isRepo: false } });
+  assert.ok(
+    (await readCalls()).length > 0,
+    "a new parent HEAD file bypasses the negative cache and probes Git",
+  );
+  await fs.rm(path.join(plainParent, "HEAD"));
+
+  // Re-cache plainChild after removing HEAD, then turn plainParent into a real repository via git init.
+  await service.workspaceSummary(plainChild);
+  await resetCalls();
+  assert.deepEqual(await service.workspaceSummary(plainChild), {
+    root: canonicalChild,
+    info: { isRepo: false },
+  });
+  assert.deepEqual(await readCalls(), []);
+
+  await git(plainParent, ["init", "-b", "main"]);
+  const afterInit = await service.workspaceSummary(plainChild);
+  assert.equal(afterInit.root, await fs.realpath(plainParent));
+  assert.equal(afterInit.info.isRepo, true);
+
+  // 4. Deleting a previously cached plain folder is still detected.
+  const disposable = path.join(scratch, "disposable");
+  await fs.mkdir(disposable);
+  assert.deepEqual(await service.workspaceSummary(disposable), {
+    root: await fs.realpath(disposable),
+    info: { isRepo: false },
+  });
+  await fs.rm(disposable, { recursive: true, force: true });
+  await assert.rejects(
+    service.workspaceSummary(disposable),
+    "a deleted cached plain folder rejects workspaceSummary",
+  );
+
+  // 5. A corrupt .git pointer written into a previously cached plain folder fails closed.
+  const corrupted = path.join(scratch, "corrupted");
+  await fs.mkdir(corrupted);
+  assert.deepEqual(await service.workspaceSummary(corrupted), {
+    root: await fs.realpath(corrupted),
+    info: { isRepo: false },
+  });
+  await fs.writeFile(
+    path.join(corrupted, ".git"),
+    "gitdir: /nonexistent/aiden-corrupt-repository\n",
+    "utf8",
+  );
+  await assert.rejects(
+    service.workspaceSummary(corrupted),
+    (error) => error instanceof GitServiceError && error.code === "command_failed",
+    "a corrupt .git pointer in a previously cached folder throws command_failed",
+  );
+  // A second read of the corrupt folder must still throw (never cached as non-repo).
+  await assert.rejects(
+    service.workspaceSummary(corrupted),
+    (error) => error instanceof GitServiceError && error.code === "command_failed",
+    "a corrupt .git pointer is never cached as a non-repository",
+  );
+});
+
 test("the workspace summary reader lets a slow git status finish that an ordinary read gives up on", async (t) => {
   const repository = await createRepository(t);
   const root = path.dirname(repository);
