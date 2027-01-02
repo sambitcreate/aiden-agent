@@ -13,6 +13,7 @@ export const KEEP_AWAKE_CHANGED_CHANNEL = "schedule:keep-awake-changed";
  */
 export const KEEP_AWAKE_REASON_KINDS = [
   "chat",
+  "subagent",
   "job",
   "check",
   "goal",
@@ -66,6 +67,7 @@ export function parseKeepAwakeStatus(value: unknown): KeepAwakeStatus {
 
 const REASON_LABELS: Readonly<Record<KeepAwakeReasonKind, readonly [one: string, many: string]>> = {
   chat: ["chat working", "chats working"],
+  subagent: ["background subagent running", "background subagents running"],
   job: ["background job running", "background jobs running"],
   check: ["check running", "checks running"],
   goal: ["goal being checked", "goals being checked"],

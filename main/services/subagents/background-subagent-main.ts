@@ -48,7 +48,8 @@ import { parseSubagentModelSettings } from "./subagent-model-selection.js";
 import { resolveEffectiveSubagentWatchdogConfig } from "./watchdog/subagent-watchdog-core.js";
 import { cloneSubagentContextMessages, createFreshSubagentContext } from "./forked-context.js";
 import { runProductionSubagentChild } from "./subagent-child-runtime.js";
-import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
+import { peekLoadedSubsystem, registerLoadedSubsystem } from "../../loaded-subsystems.js";
+import { createSubagentKeepAwakeTransitionFilter } from "../keep-awake/keep-awake-inputs.js";
 import { subagentControlMainV2 } from "./subagent-control-main.js";
 import { resolveSubagentFileMutatorBinary } from "./subagent-file-mutator-io.js";
 import { resolveSubagentShellRunnerBinary } from "./subagent-shell-runner-io.js";
@@ -165,6 +166,8 @@ const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
   resolveLspPrepassEnabled: resolveLiveLspPrepassEnabled,
 });
 
+const shouldNotifyKeepAwake = createSubagentKeepAwakeTransitionFilter();
+
 /**
  * Production Electron main-process singleton for background subagent runs.
  * Owns app-lifetime reconciliation, live child execution, transcript capture,
@@ -245,6 +248,9 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
       chatActivityRegistry.settleBackgroundSubagent(snapshot.runId);
     } else {
       chatActivityRegistry.beginBackgroundSubagent(snapshot.runId, snapshot.chatId);
+    }
+    if (shouldNotifyKeepAwake(snapshot)) {
+      peekLoadedSubsystem("keepAwake")?.notifyInputsChanged?.();
     }
     ipcMain.broadcast("chat:subagents", {
       streamId: snapshot.generationId,
