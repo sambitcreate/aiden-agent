@@ -11,9 +11,14 @@ struct AidenPendingPromptSource {
     /// Revision 73 (`runs:prompt-snapshot`): returns a direct JSON prompt
     /// snapshot fetch when the row's host holds `.runsPromptSnapshot`, or `nil`
     /// on revision <= 72 hosts so `read(_:)` uses `events` instead.
-    var snapshot: @MainActor (AidenHostObjectID) throws -> (@Sendable () async throws -> AidenCurrentRunPendingPrompt)? = { _ in nil }
-    var respondToApproval: @MainActor (AidenHostObjectID, AidenPendingApprovalPrompt, AidenPendingPromptChoice) async throws -> Void
-    var respondToQuestion: @MainActor (AidenHostObjectID, AidenPendingQuestionPrompt, AidenPendingQuestionReply, UUID) async throws -> Void
+    var snapshot:
+        @MainActor (AidenHostObjectID) throws -> (@Sendable () async throws -> AidenCurrentRunPendingPrompt)? = { _ in
+            nil
+        }
+    var respondToApproval:
+        @MainActor (AidenHostObjectID, AidenPendingApprovalPrompt, AidenPendingPromptChoice) async throws -> Void
+    var respondToQuestion:
+        @MainActor (AidenHostObjectID, AidenPendingQuestionPrompt, AidenPendingQuestionReply, UUID) async throws -> Void
     /// The machine took an answer on `id` (or someone else's came first):
     /// the row's machine is read again so the row moves on.
     var answered: @MainActor (AidenHostObjectID) -> Void = { _ in }
@@ -36,8 +41,9 @@ extension AidenPendingPromptSource {
     /// machine is gone, or a pairing that changed, reads nothing.
     static func live(
         _ store: AidenUnifiedInboxStore,
-        liveActivities: AidenRemoteLiveActivityManager = .shared
+        liveActivities: AidenRemoteLiveActivityManager? = nil
     ) -> Self {
+        let liveActivities = liveActivities ?? .shared
         @MainActor func client(_ id: AidenHostObjectID) throws -> AidenRemoteClient {
             guard let connection = store.promptHost(for: id) else { throw AidenRemoteClientError.installationChanged }
             return try connection.homeClient(for: connection.homeContext())
@@ -50,7 +56,8 @@ extension AidenPendingPromptSource {
             events: { id in try client(id).currentRunEvents(chatId: id.objectId) },
             snapshot: { id in
                 guard let connection = store.promptHost(for: id),
-                      connection.installation.hasNegotiatedAccess(to: .runsPromptSnapshot) else {
+                    connection.installation.hasNegotiatedAccess(to: .runsPromptSnapshot)
+                else {
                     return nil
                 }
                 let remoteClient = try client(id)
@@ -76,9 +83,9 @@ extension AidenPendingPromptSource {
             answered: { id in store.refreshMachine(of: id) },
             settled: { id, settlement in
                 switch settlement {
-                case let .approval(approvalID, decision):
+                case .approval(let approvalID, let decision):
                     await liveActivities.approvalAnswered(approvalID: approvalID, decision: decision)
-                case let .question(landed):
+                case .question(let landed):
                     await liveActivities.questionAnswered(
                         instanceID: id.instanceId,
                         chatID: id.objectId,
@@ -143,7 +150,10 @@ final class AidenPendingPromptLoader {
 
     /// `settleDelay` is how long a run must go quiet before what it has said
     /// so far counts as its open prompt.
-    init(source: AidenPendingPromptSource, readTimeout: Duration = .seconds(8), settleDelay: Duration = .milliseconds(250)) {
+    init(
+        source: AidenPendingPromptSource, readTimeout: Duration = .seconds(8),
+        settleDelay: Duration = .milliseconds(250)
+    ) {
         self.source = source
         self.readTimeout = readTimeout
         self.settleDelay = settleDelay
@@ -158,12 +168,13 @@ final class AidenPendingPromptLoader {
     /// Rows answered from their card, sent or confirmed. The Inbox counts them
     /// as handled until the machine's next list catches up.
     var answeredIDs: Set<AidenHostObjectID> {
-        Set(entries.compactMap { id, entry in
-            switch entry {
-            case .answering, .answered: id
-            case .loading, .loaded, .unavailable: nil
-            }
-        })
+        Set(
+            entries.compactMap { id, entry in
+                switch entry {
+                case .answering, .answered: id
+                case .loading, .loaded, .unavailable: nil
+                }
+            })
     }
 
     /// The rows in `answeredIDs`, each with the version of the row its answer
@@ -198,7 +209,8 @@ final class AidenPendingPromptLoader {
     /// online, waiting on an approval or a question.
     static func asks(_ row: AidenUnifiedInboxRow) -> AidenChatSummary? {
         guard row.isOnline, case .chat(let summary, _) = row.content,
-              summary.displayRowState == .needsApproval || summary.displayRowState == .needsInput else { return nil }
+            summary.displayRowState == .needsApproval || summary.displayRowState == .needsInput
+        else { return nil }
         return summary
     }
 
@@ -385,12 +397,13 @@ final class AidenPendingPromptLoader {
                     let snapshot = try await fetch()
                     if Task.isCancelled { return .cancelled }
                     guard let runId = snapshot.runId else { return .prompt(nil) }
-                    return .prompt(AidenPendingPrompt.make(
-                        runId: runId,
-                        approvals: snapshot.approvals,
-                        questions: snapshot.questions,
-                        access: access
-                    ))
+                    return .prompt(
+                        AidenPendingPrompt.make(
+                            runId: runId,
+                            approvals: snapshot.approvals,
+                            questions: snapshot.questions,
+                            access: access
+                        ))
                 } catch {
                     if Task.isCancelled || aidenIsCancellation(error) { return .cancelled }
                     if case AidenRemoteClientError.server(413, _) = error { return .fallbackToStream }
@@ -461,7 +474,8 @@ final class AidenPendingPromptLoader {
     /// machine doesn't take it, the card comes back with why.
     func answer(_ id: AidenHostObjectID, choice: AidenPendingPromptChoice) {
         guard answers[id] == nil, case .loaded(.approval(let prompt)) = entries[id],
-              prompt.choices.contains(choice) || prompt.moreChoices.contains(choice) else { return }
+            prompt.choices.contains(choice) || prompt.moreChoices.contains(choice)
+        else { return }
         let taken = AidenPendingPromptSettlement.approval(
             approvalID: prompt.approvalId,
             decision: choice.decision == .allow ? .allow : .deny
@@ -474,7 +488,8 @@ final class AidenPendingPromptLoader {
     /// Sends a quick reply to a question, as `answer` does.
     func reply(_ id: AidenHostObjectID, with reply: AidenPendingQuestionReply) {
         guard answers[id] == nil, case .loaded(.question(let prompt)) = entries[id],
-              prompt.replies.contains(reply) else { return }
+            prompt.replies.contains(reply)
+        else { return }
         let key = UUID()
         send(
             id,
@@ -530,10 +545,11 @@ final class AidenPendingPromptLoader {
                 }
                 self.entries[id] = .loaded(prompt)
                 if !aidenIsCancellation(error) {
-                    self.failures[id] = switch prompt {
-                    case .approval: String(localized: "Your answer wasn’t sent. Try again.")
-                    case .question: String(localized: "Your reply wasn’t sent. Try again.")
-                    }
+                    self.failures[id] =
+                        switch prompt {
+                        case .approval: String(localized: "Your answer wasn’t sent. Try again.")
+                        case .question: String(localized: "Your reply wasn’t sent. Try again.")
+                        }
                 }
             }
         }
@@ -547,11 +563,12 @@ final class AidenPendingPromptLoader {
     ) -> AidenPendingPromptSettlement {
         switch prompt {
         case .approval(let approval):
-            let winner: AgentRunApprovalAnswer? = switch loser.prompt {
-            case .approval(.allow?): .allow
-            case .approval(.deny?): .deny
-            case .approval(nil), .question: nil
-            }
+            let winner: AgentRunApprovalAnswer? =
+                switch loser.prompt {
+                case .approval(.allow?): .allow
+                case .approval(.deny?): .deny
+                case .approval(nil), .question: nil
+                }
             return .approval(approvalID: approval.approvalId, decision: winner)
         case .question:
             return .question(landed: false)
@@ -609,6 +626,7 @@ private actor AidenOpenRunPromptsHeard {
     /// The open prompt once the run said something; nothing to show otherwise.
     func outcome(access: AidenPendingPromptAccess) -> AidenPendingPromptLoader.ReadOutcome {
         guard count > 0, let runId else { return .nothing }
-        return .prompt(AidenPendingPrompt.make(runId: runId, approvals: approvals, questions: questions, access: access))
+        return .prompt(
+            AidenPendingPrompt.make(runId: runId, approvals: approvals, questions: questions, access: access))
     }
 }

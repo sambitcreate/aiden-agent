@@ -44,9 +44,12 @@ struct AidenRunFold: Equatable {
         guard steps.count >= AidenToolStepGroup.minimumStepCount || (!steps.isEmpty && hasProse) else { return nil }
 
         let summary = AidenAgentActivityPresentation.summary(toolSteps: steps, running: false, separatesStopped: true)
-        let headline = workedSeconds.map {
-            String(localized: "Worked \(AidenTurnElapsed.format($0)) · \(summary)", comment: "A settled run's folded line: its time, then what it did")
-        } ?? summary
+        let headline =
+            workedSeconds.map {
+                String(
+                    localized: "Worked \(AidenTurnElapsed.format($0)) · \(summary)",
+                    comment: "A settled run's folded line: its time, then what it did")
+            } ?? summary
         return AidenRunFold(
             id: scope.isEmpty ? "run" : "\(scope)/run",
             headline: headline,
@@ -92,9 +95,10 @@ struct AidenRunChanges: Equatable {
         var totals: [String: (additions: Int, deletions: Int)] = [:]
         for step in timeline.steps {
             guard step.kind == .tool, step.status == .completed,
-                  let tool = step.toolName, tool == "edit_file" || tool == "write_file",
-                  let path = step.target?.trimmingCharacters(in: .whitespaces), !path.isEmpty,
-                  let changes = step.lineChanges else { continue }
+                let tool = step.toolName, tool == "edit_file" || tool == "write_file",
+                let path = step.target?.trimmingCharacters(in: .whitespaces), !path.isEmpty,
+                let changes = step.lineChanges
+            else { continue }
             if totals[path] == nil { order.append(path) }
             if tool == "write_file" {
                 totals[path] = (changes.additions, changes.deletions)
@@ -103,9 +107,10 @@ struct AidenRunChanges: Equatable {
                 totals[path] = (previous.additions + changes.additions, previous.deletions + changes.deletions)
             }
         }
-        return AidenRunChanges(files: order.compactMap { path in
-            totals[path].map { AidenRunChangedFile(path: path, additions: $0.additions, deletions: $0.deletions) }
-        })
+        return AidenRunChanges(
+            files: order.compactMap { path in
+                totals[path].map { AidenRunChangedFile(path: path, additions: $0.additions, deletions: $0.deletions) }
+            })
     }
 }
 
@@ -117,7 +122,8 @@ struct AidenRunChanges: Equatable {
 enum AidenRunStatusLine {
     static func text(_ progress: AidenRemoteChatTaskProgress?, isRunning: Bool) -> String? {
         guard isRunning, let progress, progress.isAvailable,
-              let active = AidenProgressPresentation.activeTask(progress) else { return nil }
+            let active = AidenProgressPresentation.activeTask(progress)
+        else { return nil }
         let tasks = AidenProgressPresentation.visibleTasks(progress)
         let completed = AidenProgressPresentation.completedTaskCount(progress)
         let title = active.activeForm ?? active.subject

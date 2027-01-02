@@ -11,7 +11,8 @@ struct AidenModelPickerSection: Identifiable, Equatable {
     static func sections(_ providers: [AidenProvider], query: String) -> [Self] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return providers.compactMap { provider in
-            let models = needle.isEmpty || provider.label.localizedCaseInsensitiveContains(needle)
+            let models =
+                needle.isEmpty || provider.label.localizedCaseInsensitiveContains(needle)
                 ? provider.models
                 : provider.models.filter { $0.label.localizedCaseInsensitiveContains(needle) }
             return models.isEmpty ? nil : Self(provider: provider, models: models)
@@ -128,7 +129,8 @@ struct AidenModelPickerList: View {
     @ViewBuilder
     private func levels(for route: LevelsRoute) -> some View {
         if let provider = providers.first(where: { $0.id == route.providerId }),
-           let candidate = provider.models.first(where: { $0.id == route.modelId }) {
+            let candidate = provider.models.first(where: { $0.id == route.modelId })
+        {
             AidenModelPickerLevels(
                 model: candidate,
                 selectedLevel: isSelected(candidate, in: provider) ? selectedLevel : nil

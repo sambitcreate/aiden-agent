@@ -50,10 +50,14 @@ actor AidenChatDraftStore {
         let url = attemptURL(session)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         let attributes = try fileManager.attributesOfItem(atPath: url.path)
-        guard ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= maximumDraftBytes else { throw AidenRemoteClientError.invalidResponse }
+        guard ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= maximumDraftBytes else {
+            throw AidenRemoteClientError.invalidResponse
+        }
         let data = try Data(contentsOf: url)
         let pending = try JSONDecoder().decode(PendingSend.self, from: data)
-        guard (pending.streamId == nil) == (pending.inputMode == nil) else { throw AidenRemoteClientError.invalidResponse }
+        guard (pending.streamId == nil) == (pending.inputMode == nil) else {
+            throw AidenRemoteClientError.invalidResponse
+        }
         return pending.deviceId == deviceId ? pending : nil
     }
 
@@ -76,7 +80,8 @@ actor AidenChatDraftStore {
     func settlePendingSend(key: UUID, session: Session) {
         let url = attemptURL(session)
         guard let data = try? Data(contentsOf: url), data.count <= maximumDraftBytes,
-              let pending = try? JSONDecoder().decode(PendingSend.self, from: data), pending.key == key else { return }
+            let pending = try? JSONDecoder().decode(PendingSend.self, from: data), pending.key == key
+        else { return }
         try? fileManager.removeItem(at: url)
     }
 
@@ -90,18 +95,22 @@ actor AidenChatDraftStore {
     func consumeDraft(submitted: String, from original: String, session: Session) {
         let url = fileURL(instanceId: session.instanceId, chatId: session.chatId)
         guard let data = try? Data(contentsOf: url), data.count <= maximumDraftBytes,
-              let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
-              envelope.version == 1, envelope.instanceId == session.instanceId, envelope.chatId == session.chatId,
-              envelope.text == original else { return }
+            let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+            envelope.version == 1, envelope.instanceId == session.instanceId, envelope.chatId == session.chatId,
+            envelope.text == original
+        else { return }
         let remaining = AidenRunInputPresentation.consumedDraft(submitted: submitted, current: envelope.text)
         guard remaining != envelope.text else { return }
         if remaining.isEmpty {
             try? fileManager.removeItem(at: url)
             return
         }
-        guard let next = try? JSONEncoder().encode(Envelope(
-            version: 1, instanceId: session.instanceId, chatId: session.chatId, text: remaining
-        )) else { return }
+        guard
+            let next = try? JSONEncoder().encode(
+                Envelope(
+                    version: 1, instanceId: session.instanceId, chatId: session.chatId, text: remaining
+                ))
+        else { return }
         do {
             try prepareDirectory(for: url)
             try next.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -111,18 +120,20 @@ actor AidenChatDraftStore {
     }
 
     private func attemptURL(_ session: Session) -> URL {
-        instanceDirectory(instanceId: session.instanceId).appending(path: "\(aidenSHA256Hex(session.chatId)).attempt.json")
+        instanceDirectory(instanceId: session.instanceId).appending(
+            path: "\(aidenSHA256Hex(session.chatId)).attempt.json")
     }
 
     static let shared: AidenChatDraftStore = {
-#if DEBUG
-        // A demo run starts with no drafts and keeps its own out of the
-        // person's real ones, so one run's words never reach the next.
-        if AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) != nil {
-            return AidenChatDraftStore(root: FileManager.default.temporaryDirectory
-                .appending(path: "AidenDemoDrafts-\(UUID().uuidString)", directoryHint: .isDirectory))
-        }
-#endif
+        #if DEBUG
+            // A demo run starts with no drafts and keeps its own out of the
+            // person's real ones, so one run's words never reach the next.
+            if AidenDemoScenario.requested(in: ProcessInfo.processInfo.arguments) != nil {
+                return AidenChatDraftStore(
+                    root: FileManager.default.temporaryDirectory
+                        .appending(path: "AidenDemoDrafts-\(UUID().uuidString)", directoryHint: .isDirectory))
+            }
+        #endif
         return AidenChatDraftStore()
     }()
 
@@ -141,24 +152,28 @@ actor AidenChatDraftStore {
     private let maximumDraftBytes = 400_000
     private var generations: [String: UInt64] = [:]
 
-    init(root: URL? = nil, beforeWrite: (@Sendable () async -> Void)? = nil, fileManager: FileManager = .default,
-         excludeFromBackup: @escaping @Sendable (URL) throws -> Void = { url in
-             var excludedURL = url
-             var values = URLResourceValues()
-             values.isExcludedFromBackup = true
-             try excludedURL.setResourceValues(values)
-         }) {
+    init(
+        root: URL? = nil, beforeWrite: (@Sendable () async -> Void)? = nil, fileManager: FileManager = .default,
+        excludeFromBackup: @escaping @Sendable (URL) throws -> Void = { url in
+            var excludedURL = url
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try excludedURL.setResourceValues(values)
+        }
+    ) {
         self.excludeFromBackup = excludeFromBackup
         self.beforeWrite = beforeWrite
         self.fileManager = fileManager
         if let root {
             self.root = root
         } else {
-            let applicationSupport = fileManager.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first ?? fileManager.temporaryDirectory
-            self.root = applicationSupport
+            let applicationSupport =
+                fileManager.urls(
+                    for: .applicationSupportDirectory,
+                    in: .userDomainMask
+                ).first ?? fileManager.temporaryDirectory
+            self.root =
+                applicationSupport
                 .appending(path: "AidenOnTheGo", directoryHint: .isDirectory)
                 .appending(path: "ChatDrafts-v1", directoryHint: .isDirectory)
         }
@@ -170,16 +185,23 @@ actor AidenChatDraftStore {
         Self.migrateExistingRoot(root, fileManager: fileManager, excludeFromBackup: excludeFromBackup)
     }
 
-    private static func migrateExistingRoot(_ root: URL, fileManager: FileManager,
-                                            excludeFromBackup: (URL) throws -> Void) {
+    private static func migrateExistingRoot(
+        _ root: URL, fileManager: FileManager,
+        excludeFromBackup: (URL) throws -> Void
+    ) {
         guard fileManager.fileExists(atPath: root.path) else { return }
-        do { try prepareRoot(root, fileManager: fileManager, excludeFromBackup: excludeFromBackup) }
-        catch { AidenDiagnostics.record(.cache, event: .cacheFailed, outcome: .failed, code: .unknown) }
+        do { try prepareRoot(root, fileManager: fileManager, excludeFromBackup: excludeFromBackup) } catch {
+            AidenDiagnostics.record(.cache, event: .cacheFailed, outcome: .failed, code: .unknown)
+        }
     }
 
-    private static func prepareRoot(_ root: URL, fileManager: FileManager,
-                                    excludeFromBackup: (URL) throws -> Void) throws {
-        let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+    private static func prepareRoot(
+        _ root: URL, fileManager: FileManager,
+        excludeFromBackup: (URL) throws -> Void
+    ) throws {
+        let protection: [FileAttributeKey: Any] = [
+            .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+        ]
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true, attributes: protection)
         try fileManager.setAttributes(protection, ofItemAtPath: root.path)
         try excludeFromBackup(root)
@@ -187,7 +209,8 @@ actor AidenChatDraftStore {
 
     private func prepareDirectory(for url: URL) throws {
         try Self.prepareRoot(root, fileManager: fileManager, excludeFromBackup: excludeFromBackup)
-        try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+        try fileManager.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
     }
 
@@ -202,15 +225,16 @@ actor AidenChatDraftStore {
         guard isCurrent(session) else { return nil }
         let url = fileURL(instanceId: session.instanceId, chatId: session.chatId)
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
-              let size = attributes[.size] as? NSNumber,
-              size.intValue <= maximumDraftBytes,
-              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-              data.count <= maximumDraftBytes,
-              let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
-              envelope.version == 1,
-              envelope.instanceId == session.instanceId,
-              envelope.chatId == session.chatId,
-              isBounded(envelope.text) else {
+            let size = attributes[.size] as? NSNumber,
+            size.intValue <= maximumDraftBytes,
+            let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+            data.count <= maximumDraftBytes,
+            let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+            envelope.version == 1,
+            envelope.instanceId == session.instanceId,
+            envelope.chatId == session.chatId,
+            isBounded(envelope.text)
+        else {
             return nil
         }
         return envelope.text
@@ -224,12 +248,13 @@ actor AidenChatDraftStore {
             try? fileManager.removeItem(at: fileURL(instanceId: session.instanceId, chatId: session.chatId))
             return true
         }
-        let data = try JSONEncoder().encode(Envelope(
-            version: 1,
-            instanceId: session.instanceId,
-            chatId: session.chatId,
-            text: text
-        ))
+        let data = try JSONEncoder().encode(
+            Envelope(
+                version: 1,
+                instanceId: session.instanceId,
+                chatId: session.chatId,
+                text: text
+            ))
         guard data.count <= maximumDraftBytes else { return false }
         let url = fileURL(instanceId: session.instanceId, chatId: session.chatId)
         try prepareDirectory(for: url)

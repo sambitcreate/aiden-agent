@@ -161,7 +161,10 @@ struct AidenGitReviewScreen: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
-            .disabled(isCommitting || !canCommitSnapshot || !Self.canCommit(message: message, included: included, files: files))
+            .disabled(
+                isCommitting || !canCommitSnapshot
+                    || !Self.canCommit(message: message, included: included, files: files)
+            )
             .accessibilityLabel(chosen.count == 1 ? Text("Commit 1 file") : Text("Commit \(chosen.count) files"))
             .accessibilityIdentifier("git-commit")
         }
@@ -199,7 +202,8 @@ struct AidenGitReviewScreen: View {
                     subtitle: "The computer didn't share these files with this phone."
                 )
             } else if files.isEmpty {
-                AidenSettingsRow(icon: "checkmark.circle", title: "Nothing to commit", subtitle: "The working tree is clean.")
+                AidenSettingsRow(
+                    icon: "checkmark.circle", title: "Nothing to commit", subtitle: "The working tree is clean.")
             } else {
                 ForEach(files) { file in
                     AidenGitFileRow(
@@ -266,7 +270,8 @@ struct AidenGitFileRow: View {
     /// mark the person can't change never looks like a control.
     @ViewBuilder
     private var mark: some View {
-        let name = onToggle == nil
+        let name =
+            onToggle == nil
             ? (isIncluded ? "checkmark" : "minus")
             : (isIncluded ? "checkmark.square.fill" : "square")
         let symbol = Image(systemName: name)
@@ -297,9 +302,10 @@ struct AidenGitFileRow: View {
                     .truncationMode(.middle)
                 HStack(spacing: AidenSpacing.xs) {
                     Text(file.change.title)
-                        .foregroundStyle(file.change.tone == .neutral
-                            ? palette.secondary
-                            : Color(aidenHex: file.change.tone.textHex(palette)))
+                        .foregroundStyle(
+                            file.change.tone == .neutral
+                                ? palette.secondary
+                                : Color(aidenHex: file.change.tone.textHex(palette)))
                     let folder = (file.path as NSString).deletingLastPathComponent
                     if !folder.isEmpty {
                         Text(verbatim: "· \(folder)")

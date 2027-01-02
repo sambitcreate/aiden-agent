@@ -220,7 +220,8 @@ final class AidenMachinesModel {
     /// Retries one machine. Nothing else connects and the default machine stays.
     func reconnect(_ instanceId: String) async {
         guard let connection = coordinator.hosts.connection(for: instanceId),
-              !connection.isConnectInFlight else { return }
+            !connection.isConnectInFlight
+        else { return }
         await connection.connect(timeout: Self.reconnectTimeout)
     }
 
@@ -259,7 +260,10 @@ final class AidenMachinesModel {
 
     /// What the forget confirmation says will happen.
     func forgetMessage(for instanceId: String) -> String {
-        var message = String(localized: "This removes its pairing from this phone, along with its name, device and finish here, drafts, queued Bot messages and chats saved on this phone. Nothing is deleted on the computer, and you can pair it again later.")
+        var message = String(
+            localized:
+                "This removes its pairing from this phone, along with its name, device and finish here, drafts, queued Bot messages and chats saved on this phone. Nothing is deleted on the computer, and you can pair it again later."
+        )
         if coordinator.installationStore.installations.count == 1 {
             message += " " + String(localized: "It is your only computer, so you will be asked to pair again.")
         } else if coordinator.defaultInstanceId == instanceId {
@@ -275,7 +279,9 @@ final class AidenMachinesModel {
         switch outcome {
         case .failure, .busy:
             guard coordinator.presentedError == nil else { return nil }
-            if case .busy = outcome { return String(localized: "Another change is still running. Try again in a moment.") }
+            if case .busy = outcome {
+                return String(localized: "Another change is still running. Try again in a moment.")
+            }
             return fallback
         case .success, .cancelled, .stale:
             return nil
@@ -342,21 +348,21 @@ struct AidenMachinesView: View {
                 Section {
                     ForEach(model.rows) { row in
                         link(to: row)
-                        .aidenListCardRow(positions[row.id], hasDisclosure: true)
-                        // Label and value only: hiding the children from a link drops its activation.
-                        .accessibilityLabel(row.accessibilityLabel)
-                        .accessibilityValue(row.accessibilityValue)
-                        .swipeActions(edge: .trailing) {
-                            Button("Forget", role: .destructive) { machineToForget = row.id }
-                                .disabled(model.isBusy)
-                        }
-                        .swipeActions(edge: .leading) {
-                            if row.offersReconnectNow {
-                                Button("Reconnect") { Task { await model.reconnect(row.id) } }
-                                    .disabled(!row.canReconnect)
-                                    .aidenSolidFillTint()
+                            .aidenListCardRow(positions[row.id], hasDisclosure: true)
+                            // Label and value only: hiding the children from a link drops its activation.
+                            .accessibilityLabel(row.accessibilityLabel)
+                            .accessibilityValue(row.accessibilityValue)
+                            .swipeActions(edge: .trailing) {
+                                Button("Forget", role: .destructive) { machineToForget = row.id }
+                                    .disabled(model.isBusy)
                             }
-                        }
+                            .swipeActions(edge: .leading) {
+                                if row.offersReconnectNow {
+                                    Button("Reconnect") { Task { await model.reconnect(row.id) } }
+                                        .disabled(!row.canReconnect)
+                                        .aidenSolidFillTint()
+                                }
+                            }
                     }
                     // A row, not the section's footer: a plain list draws a
                     // footer on its own band with a hairline. This one is quiet
@@ -437,7 +443,9 @@ struct AidenMachinesView: View {
     }
 
     private var forgetTitle: String {
-        guard let id = machineToForget, let row = model.row(id) else { return String(localized: "Forget this computer?") }
+        guard let id = machineToForget, let row = model.row(id) else {
+            return String(localized: "Forget this computer?")
+        }
         return String(localized: "Forget \(row.name)?")
     }
 
@@ -451,7 +459,8 @@ struct AidenMachinesView: View {
         case .busy, .cancelled, .stale:
             break
         }
-        forgetFailure = model.failureMessage(for: outcome, fallback: String(localized: "It is still paired. Try again in a moment."))
+        forgetFailure = model.failureMessage(
+            for: outcome, fallback: String(localized: "It is still paired. Try again in a moment."))
     }
 }
 
@@ -470,14 +479,14 @@ struct AidenMachinesRouteView: View {
                 showsPairing = true
             }
         )
-            .sheet(isPresented: $showsPairing) {
-                AidenPairingView(
-                    coordinator: coordinator,
-                    showsDesktopCheck: pairingShowsDesktopCheck,
-                    onClose: { showsPairing = false },
-                    onPaired: { showsPairing = false }
-                )
-            }
+        .sheet(isPresented: $showsPairing) {
+            AidenPairingView(
+                coordinator: coordinator,
+                showsDesktopCheck: pairingShowsDesktopCheck,
+                onClose: { showsPairing = false },
+                onPaired: { showsPairing = false }
+            )
+        }
     }
 }
 

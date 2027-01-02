@@ -105,7 +105,9 @@ final class AidenBotImagePlaygroundTests: XCTestCase {
         let store = AidenBotImagePlaygroundCandidateStore(
             directory: root.appending(path: "owned", directoryHint: .isDirectory)
         )
-        XCTAssertThrowsError(try store.copyImmediately(fromSystemCompletionURL: URL(string: "https://example.invalid/image")!)) {
+        XCTAssertThrowsError(
+            try store.copyImmediately(fromSystemCompletionURL: URL(string: "https://example.invalid/image")!)
+        ) {
             XCTAssertEqual($0 as? AidenBotImagePlaygroundCandidateCopyError, .invalidSource)
         }
 
@@ -122,7 +124,8 @@ final class AidenBotImagePlaygroundTests: XCTestCase {
         let applicationSupport = try XCTUnwrap(
             fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         )
-        let sourceRoot = applicationSupport
+        let sourceRoot =
+            applicationSupport
             .appending(path: "aiden-image-playground-container-\(UUID().uuidString)", directoryHint: .isDirectory)
         let ownedRoot = fileManager.temporaryDirectory
             .appending(path: "aiden-image-playground-owned-\(UUID().uuidString)", directoryHint: .isDirectory)

@@ -66,17 +66,17 @@ struct AidenAlertActionResponder {
             return .dropped
         case .unreachable:
             return .openApp(chatURL)
-        case let .client(found):
+        case .client(let found):
             client = found
         }
 
         do {
             switch action {
-            case let .approve(_, _, target):
+            case .approve(_, _, let target):
                 try await respond(to: target, decision: .allow, using: client)
-            case let .deny(_, _, target):
+            case .deny(_, _, let target):
                 try await respond(to: target, decision: .deny, using: client)
-            case let .reply(_, _, promptID, runID, text):
+            case .reply(_, _, let promptID, let runID, let text):
                 let request = AidenQuestionRespondRequest(
                     cancelled: false,
                     answers: [.custom(questionIndex: 0, answer: text)]
@@ -94,7 +94,8 @@ struct AidenAlertActionResponder {
             }
             return .done
         } catch let AidenRemoteClientError.server(statusCode, body)
-            where [404, 409].contains(statusCode) && Self.resolvedCodes.contains(body.code.rawValue) {
+            where [404, 409].contains(statusCode) && Self.resolvedCodes.contains(body.code.rawValue)
+        {
             return .alreadyResolved(winner: Self.winner(body.details?.decision))
         } catch let error as AidenRemoteClientError where error.isCredentialRevoked {
             // The Mac will never take it; posting the alert again can't help.
@@ -149,9 +150,11 @@ extension AidenBackgroundActionBroker {
             lookup: { [weak coordinator] instanceID in
                 guard let coordinator else { return .unreachable }
                 guard let connection = coordinator.hosts.connection(for: instanceID),
-                      !connection.isRevoked else { return .forgotten }
+                    !connection.isRevoked
+                else { return .forgotten }
                 guard let context = try? coordinator.ownerContext(for: instanceID),
-                      let client = try? coordinator.remoteClient(for: context) else { return .unreachable }
+                    let client = try? coordinator.remoteClient(for: context)
+                else { return .unreachable }
                 return .client(client)
             },
             liveActivities: liveActivities
@@ -175,11 +178,11 @@ extension AidenBackgroundActionBroker {
             let target: AgentRunApprovalTarget
             let asked: AgentRunApprovalAnswer
             switch action {
-            case let .approve(_, _, approval):
+            case .approve(_, _, let approval):
                 (target, asked) = (approval, .allow)
-            case let .deny(_, _, approval):
+            case .deny(_, _, let approval):
                 (target, asked) = (approval, .deny)
-            case let .reply(instanceID, chatID, _, _, _):
+            case .reply(let instanceID, let chatID, _, _, _):
                 switch outcome {
                 case .done:
                     await liveActivities.questionAnswered(instanceID: instanceID, chatID: chatID, landed: true)
@@ -193,7 +196,7 @@ extension AidenBackgroundActionBroker {
             switch outcome {
             case .done:
                 await liveActivities.approvalAnswered(approvalID: target.approvalID, decision: asked)
-            case let .alreadyResolved(winner):
+            case .alreadyResolved(let winner):
                 await liveActivities.approvalAnswered(approvalID: target.approvalID, decision: winner)
             case .openApp, .dropped:
                 break
@@ -220,10 +223,11 @@ enum AidenUnansweredCardAction {
             return
         }
         let content = UNMutableNotificationContent()
-        content.title = switch action {
-        case .deny: String(localized: "Deny didn't reach your computer")
-        case .approve, .reply: String(localized: "Your answer didn't reach your computer")
-        }
+        content.title =
+            switch action {
+            case .deny: String(localized: "Deny didn't reach your computer")
+            case .approve, .reply: String(localized: "Your answer didn't reach your computer")
+            }
         content.body = String(localized: "Open the chat to answer there.")
         content.userInfo = [
             AidenRunAlertNotifier.deepLinkUserInfoKey: link.absoluteString,

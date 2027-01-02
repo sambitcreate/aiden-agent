@@ -79,7 +79,8 @@ final class AidenVisualViewerTests: XCTestCase {
         for raw in refused {
             XCTAssertNil(AidenVisualViewerMessage.parse(["type": "openUrl", "url": raw]), raw)
         }
-        XCTAssertNotNil(AidenVisualViewerMessage.externalURL("HTTPS://Example.com/a"), "The scheme is case-insensitive.")
+        XCTAssertNotNil(
+            AidenVisualViewerMessage.externalURL("HTTPS://Example.com/a"), "The scheme is case-insensitive.")
     }
 
     func testConfirmedPromptFollowsTheExistingDraft() {
@@ -491,15 +492,15 @@ final class AidenVisualViewerTests: XCTestCase {
         )
         let webView = AidenVisualWebView.makeWebView(coordinator: coordinator)
         let html = """
-        <!doctype html><html><body><script>
-        const post = (m) => window.webkit.messageHandlers.aidenVisual.postMessage(m);
-        post({ type: "prompt", text: "Sent by itself" });
-        post({ type: "openUrl", url: "https://example.com/" });
-        for (let h = 100; h <= 400; h += 10) post({ type: "resize", height: h });
-        post({ type: "resize", height: 400.4 });
-        post({ type: "ready" });
-        </script></body></html>
-        """
+            <!doctype html><html><body><script>
+            const post = (m) => window.webkit.messageHandlers.aidenVisual.postMessage(m);
+            post({ type: "prompt", text: "Sent by itself" });
+            post({ type: "openUrl", url: "https://example.com/" });
+            for (let h = 100; h <= 400; h += 10) post({ type: "resize", height: h });
+            post({ type: "resize", height: 400.4 });
+            post({ type: "ready" });
+            </script></body></html>
+            """
         coordinator.load(html, documentID: 1, in: webView)
         try await waitUntil { received.contains(.ready) }
         let heights = received.compactMap { message -> CGFloat? in
@@ -513,10 +514,8 @@ final class AidenVisualViewerTests: XCTestCase {
         XCTAssertEqual(received.last, .ready, "`ready` follows the height it settled on.")
 
         coordinator.recordTouch()
-        // The script's value is `undefined`, which the async overload can't return.
-        webView.evaluateJavaScript(
-            #"window.webkit.messageHandlers.aidenVisual.postMessage({ type: "prompt", text: "After a tap" })"#,
-            completionHandler: nil
+        _ = try? await webView.evaluateJavaScript(
+            #"window.webkit.messageHandlers.aidenVisual.postMessage({ type: "prompt", text: "After a tap" }); true"#
         )
         try await waitUntil { received.contains(.prompt("After a tap")) }
 
@@ -525,14 +524,14 @@ final class AidenVisualViewerTests: XCTestCase {
         // viewer's root can't scroll (else the page reports 999).
         received.removeAll()
         let again = """
-        <!doctype html><html><body>
-        <div id="root" style="overflow-y: auto; height: 20px"><div style="height: 400px"></div></div>
-        <script>
-        const locked = getComputedStyle(document.getElementById("root")).overflowY === "hidden";
-        window.webkit.messageHandlers.aidenVisual.postMessage({ type: "resize", height: locked ? 400.4 : 999 });
-        window.webkit.messageHandlers.aidenVisual.postMessage({ type: "ready" });
-        </script></body></html>
-        """
+            <!doctype html><html><body>
+            <div id="root" style="overflow-y: auto; height: 20px"><div style="height: 400px"></div></div>
+            <script>
+            const locked = getComputedStyle(document.getElementById("root")).overflowY === "hidden";
+            window.webkit.messageHandlers.aidenVisual.postMessage({ type: "resize", height: locked ? 400.4 : 999 });
+            window.webkit.messageHandlers.aidenVisual.postMessage({ type: "ready" });
+            </script></body></html>
+            """
         coordinator.load(again, documentID: 2, in: webView)
         try await waitUntil { received.contains(.ready) }
         XCTAssertEqual(received, [.resize(400.4), .ready])
@@ -590,7 +589,8 @@ final class AidenVisualViewerTests: XCTestCase {
     private func serverError(_ status: Int, code: String) throws -> AidenRemoteClientError {
         let envelope = try AidenRemoteJSONDecoder.decode(
             AidenRemoteErrorEnvelope.self,
-            from: Data(#"{"error":{"code":"\#(code)","message":"Failed","requestId":"request-1","retryable":false}}"#.utf8)
+            from: Data(
+                #"{"error":{"code":"\#(code)","message":"Failed","requestId":"request-1","retryable":false}}"#.utf8)
         )
         return .server(statusCode: status, body: envelope.error)
     }

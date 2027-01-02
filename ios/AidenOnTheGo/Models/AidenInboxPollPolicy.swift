@@ -22,18 +22,19 @@ enum AidenInboxPollPolicy {
     /// Failures replace the role's delay rather than add to it. `jitter`
     /// multiplies by `1 + jitter`, and is held to `jitterRange`.
     static func delay(role: AidenInboxPollRole, failures: Int, jitter: Double) -> Duration {
-        let seconds: Double = switch failures {
-        case ...0:
-            switch role {
-            case .focused: 15
-            case .background: 30
-            case .inboxHidden: 60
+        let seconds: Double =
+            switch failures {
+            case ...0:
+                switch role {
+                case .focused: 15
+                case .background: 30
+                case .inboxHidden: 60
+                }
+            case 1: 30
+            case 2: 60
+            case 3: 120
+            default: 300
             }
-        case 1: 30
-        case 2: 60
-        case 3: 120
-        default: 300
-        }
         return .seconds(seconds * (1 + min(max(jitter, jitterRange.lowerBound), jitterRange.upperBound)))
     }
 }

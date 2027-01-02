@@ -45,7 +45,8 @@ enum AidenAttachmentPreparationError: LocalizedError, Equatable {
         case .invalidImage: "That image could not be read."
         case .imageTooLarge: "That image is too large to attach."
         case .invalidText: "That file is not valid UTF-8 text."
-        case .unsupportedTextType: "Choose an image, plain text, Markdown, CSV, JSON, XML, YAML, JavaScript, or TypeScript file."
+        case .unsupportedTextType:
+            "Choose an image, plain text, Markdown, CSV, JSON, XML, YAML, JavaScript, or TypeScript file."
         case .fileTooLarge: "That file is too large to attach."
         }
     }
@@ -72,8 +73,8 @@ enum AidenAttachmentPreparation {
             throw AidenAttachmentPreparationError.invalidImage
         }
         guard pixelWidth <= maximumImageDimension,
-              pixelHeight <= maximumImageDimension,
-              pixelWidth * pixelHeight <= maximumImagePixels
+            pixelHeight <= maximumImageDimension,
+            pixelWidth * pixelHeight <= maximumImagePixels
         else {
             throw AidenAttachmentPreparationError.imageTooLarge
         }
@@ -98,8 +99,9 @@ enum AidenAttachmentPreparation {
             try Task.checkCancellation()
             let rendered = scaled(image, maximumEdge: edge, preserveAlpha: preserveAlpha)
             if preserveAlpha,
-               let encoded = rendered.pngData(),
-               encoded.count <= maximumImageBytes {
+                let encoded = rendered.pngData(),
+                encoded.count <= maximumImageBytes
+            {
                 return .image(name: safeImageName(name, extension: "png"), mimeType: "image/png", data: encoded)
             }
             guard !preserveAlpha else { continue }
@@ -161,7 +163,8 @@ enum AidenAttachmentPreparation {
         let scalars = decoded.unicodeScalars
         let scalarWasTruncated = scalars.count > maximumTextScalars
         let shouldTruncate = readWasTruncated || scalarWasTruncated
-        let maximumContentScalars = shouldTruncate
+        let maximumContentScalars =
+            shouldTruncate
             ? maximumTextScalars - suffix.unicodeScalars.count
             : maximumTextScalars
         let bounded = String(String.UnicodeScalarView(scalars.prefix(maximumContentScalars)))
@@ -259,7 +262,8 @@ enum AidenAttachmentPreparation {
         let filtered = value.unicodeScalars.filter { scalar in
             scalar.value > 0x1f && scalar.value != 0x7f && scalar != "/" && scalar != "\\"
         }
-        let bounded = String(String.UnicodeScalarView(filtered.prefix(255))).trimmingCharacters(in: .whitespacesAndNewlines)
+        let bounded = String(String.UnicodeScalarView(filtered.prefix(255))).trimmingCharacters(
+            in: .whitespacesAndNewlines)
         return bounded.isEmpty ? "Attachment" : bounded
     }
 }
@@ -326,7 +330,8 @@ struct AidenComposerSuggestionQuery: Equatable {
     let tokenRange: Range<String.Index>
 
     static func parse(draft: String) -> AidenComposerSuggestionQuery? {
-        let tokenStart = draft.lastIndex(where: { $0.isWhitespace })
+        let tokenStart =
+            draft.lastIndex(where: { $0.isWhitespace })
             .map { draft.index(after: $0) } ?? draft.startIndex
         guard tokenStart < draft.endIndex else { return nil }
         let trigger = draft[tokenStart]
@@ -360,8 +365,8 @@ struct AidenComposerSuggestionQuery: Equatable {
     }
 }
 
-private extension String {
-    func localizedCaseInsensitiveHasPrefix(_ prefix: String) -> Bool {
+extension String {
+    fileprivate func localizedCaseInsensitiveHasPrefix(_ prefix: String) -> Bool {
         guard !prefix.isEmpty else { return true }
         return range(of: prefix, options: [.caseInsensitive, .anchored]) != nil
     }
@@ -409,10 +414,12 @@ enum AidenChatModelAuthority {
 
         guard let catalog else {
             if !hasExplicitSelection, !chat.messages.isEmpty,
-               let providerId = chat.providerId, let modelId = chat.modelId {
+                let providerId = chat.providerId, let modelId = chat.modelId
+            {
                 return AidenChatModelSelection(
                     providerId: providerId, modelId: modelId,
-                    thinkingLevel: selectedProviderId == providerId && selectedModelId == modelId ? selectedThinkingLevel : nil
+                    thinkingLevel: selectedProviderId == providerId && selectedModelId == modelId
+                        ? selectedThinkingLevel : nil
                 )
             }
             return AidenChatModelSelection(
@@ -424,17 +431,21 @@ enum AidenChatModelAuthority {
         // Cache-seeded selections are not user choices. Until the person picks,
         // a populated chat follows its refreshed host pair, even without a
         // remembered default. Explicit unsent choices stay with this chat.
-        if !hasExplicitSelection, !chat.messages.isEmpty, let own = ownSelection(
-            chat: chat,
-            catalog: catalog,
-            selectedProviderId: selectedProviderId,
-            selectedModelId: selectedModelId,
-            selectedThinkingLevel: selectedThinkingLevel,
-            exactLevels: exactLevels
-        ) {
+        if !hasExplicitSelection, !chat.messages.isEmpty,
+            let own = ownSelection(
+                chat: chat,
+                catalog: catalog,
+                selectedProviderId: selectedProviderId,
+                selectedModelId: selectedModelId,
+                selectedThinkingLevel: selectedThinkingLevel,
+                exactLevels: exactLevels
+            )
+        {
             return own
         }
-        if !hasExplicitSelection, let remembered = rememberedSelection(remembered, in: catalog, exactLevels: exactLevels) {
+        if !hasExplicitSelection,
+            let remembered = rememberedSelection(remembered, in: catalog, exactLevels: exactLevels)
+        {
             return remembered
         }
         var providerId = selectedProviderId
@@ -444,9 +455,10 @@ enum AidenChatModelAuthority {
         let provider = catalog.providers.first { $0.id == providerId }
         var modelId = selectedModelId
         if modelId == nil || provider?.models.contains(where: { $0.id == modelId }) != true {
-            modelId = catalog.defaults["modelId"].flatMap { candidate in
-                provider?.models.contains(where: { $0.id == candidate }) == true ? candidate : nil
-            } ?? provider?.visibleModels.first?.id
+            modelId =
+                catalog.defaults["modelId"].flatMap { candidate in
+                    provider?.models.contains(where: { $0.id == candidate }) == true ? candidate : nil
+                } ?? provider?.visibleModels.first?.id
         }
         let model = provider?.models.first { $0.id == modelId }
         if exactLevels {
@@ -487,13 +499,19 @@ enum AidenChatModelAuthority {
         replyModelLabel: String?
     ) -> String? {
         guard !chat.isBotChat,
-              let providerId = chat.providerId,
-              let agentLabel = macOnlyAgentProviders[providerId],
-              catalog?.providers.contains(where: { $0.id == providerId }) != true else { return nil }
+            let providerId = chat.providerId,
+            let agentLabel = macOnlyAgentProviders[providerId],
+            catalog?.providers.contains(where: { $0.id == providerId }) != true
+        else { return nil }
         if let replyModelLabel {
-            return String(localized: "This chat used \(agentLabel), which runs only on your computer. Replies from here use \(replyModelLabel).")
+            return String(
+                localized:
+                    "This chat used \(agentLabel), which runs only on your computer. Replies from here use \(replyModelLabel)."
+            )
         }
-        return String(localized: "This chat used \(agentLabel), which runs only on your computer. Choose a model for replies from here.")
+        return String(
+            localized:
+                "This chat used \(agentLabel), which runs only on your computer. Choose a model for replies from here.")
     }
 
     /// The chat's own provider/model pair, when the host still offers it.
@@ -510,16 +528,18 @@ enum AidenChatModelAuthority {
         exactLevels: Bool = false
     ) -> AidenChatModelSelection? {
         guard let providerId = chat.providerId,
-              let modelId = chat.modelId,
-              let provider = catalog.providers.first(where: { $0.id == providerId }),
-              let model = provider.models.first(where: { $0.id == modelId }) else { return nil }
+            let modelId = chat.modelId,
+            let provider = catalog.providers.first(where: { $0.id == providerId }),
+            let model = provider.models.first(where: { $0.id == modelId })
+        else { return nil }
         if exactLevels {
             return AidenChatModelSelection(providerId: providerId, modelId: modelId, thinkingLevel: chat.thinkingLevel)
         }
         let keepsLevel = selectedProviderId == providerId && selectedModelId == modelId
-        let thinkingLevel = (keepsLevel ? selectedThinkingLevel : nil).flatMap { level in
-            model.thinkingLevels?.contains(level) == true ? level : nil
-        } ?? model.effectiveThinkingLevel
+        let thinkingLevel =
+            (keepsLevel ? selectedThinkingLevel : nil).flatMap { level in
+                model.thinkingLevels?.contains(level) == true ? level : nil
+            } ?? model.effectiveThinkingLevel
         return AidenChatModelSelection(providerId: providerId, modelId: modelId, thinkingLevel: thinkingLevel)
     }
 
@@ -534,12 +554,14 @@ enum AidenChatModelAuthority {
         exactLevels: Bool = false
     ) -> AidenChatModelSelection? {
         guard let providerId = remembered?.providerId,
-              let modelId = remembered?.modelId,
-              let provider = catalog.visibleProviders.first(where: { $0.id == providerId }),
-              let model = provider.visibleModels.first(where: { $0.id == modelId }) else { return nil }
-        let thinkingLevel = remembered?.thinkingLevel.flatMap { level in
-            model.thinkingLevels?.contains(level) == true ? level : nil
-        } ?? (exactLevels ? nil : model.effectiveThinkingLevel)
+            let modelId = remembered?.modelId,
+            let provider = catalog.visibleProviders.first(where: { $0.id == providerId }),
+            let model = provider.visibleModels.first(where: { $0.id == modelId })
+        else { return nil }
+        let thinkingLevel =
+            remembered?.thinkingLevel.flatMap { level in
+                model.thinkingLevels?.contains(level) == true ? level : nil
+            } ?? (exactLevels ? nil : model.effectiveThinkingLevel)
         return AidenChatModelSelection(providerId: providerId, modelId: modelId, thinkingLevel: thinkingLevel)
     }
 
@@ -582,12 +604,13 @@ enum AidenVisualSnapshotReconciliation {
     /// reply has every snapshot, is no longer recent, or the tries are spent.
     static func nextDelay(for message: AidenChatMessage?, attempt: Int, now: Date) -> Duration? {
         guard let message, message.role == .assistant, retryDelays.indices.contains(attempt),
-              let visuals = message.visuals,
-              visuals.contains(where: { AidenChatVisualPresentation.snapshotAttachment(for: $0, in: message) == nil })
+            let visuals = message.visuals,
+            visuals.contains(where: { AidenChatVisualPresentation.snapshotAttachment(for: $0, in: message) == nil })
         else { return nil }
         // A long reply is judged by when it finished. A Mac clock ahead of the
         // phone reads as recent; the try count still bounds it.
-        let settledAt = message.timeline?.finishedAt.map { Date(timeIntervalSince1970: $0 / 1_000) } ?? message.createdAt
+        let settledAt =
+            message.timeline?.finishedAt.map { Date(timeIntervalSince1970: $0 / 1_000) } ?? message.createdAt
         guard now.timeIntervalSince(settledAt) <= recentReplyWindow else { return nil }
         return retryDelays[attempt]
     }
@@ -633,8 +656,8 @@ enum AidenTerminalReconciliation {
 enum AidenAttachmentGalleryWindow {
     static func contains(index: Int, selectedIndex: Int, count: Int) -> Bool {
         guard count > 0,
-              (0..<count).contains(index),
-              (0..<count).contains(selectedIndex)
+            (0..<count).contains(index),
+            (0..<count).contains(selectedIndex)
         else { return false }
         return abs(index - selectedIndex) <= 1
     }
@@ -683,8 +706,8 @@ enum AidenInlineCardDeckLayout {
 
     static func isVisible(index: Int, selection: Int, count: Int) -> Bool {
         guard count > 1,
-              (0..<count).contains(index),
-              (0..<count).contains(selection)
+            (0..<count).contains(index),
+            (0..<count).contains(selection)
         else { return false }
         return abs(index - selection) <= 1
     }
@@ -696,7 +719,8 @@ enum AidenInlineCardDeckLayout {
         predictedTranslation: CGFloat
     ) -> Int {
         guard count > 1 else { return 0 }
-        let effectiveTranslation = abs(predictedTranslation) > abs(translation)
+        let effectiveTranslation =
+            abs(predictedTranslation) > abs(translation)
             ? predictedTranslation
             : translation
         guard abs(translation) >= 44 || abs(effectiveTranslation) >= 80 else {
@@ -766,12 +790,12 @@ struct AidenBotReplyProjection: Equatable {
             return Self(finalText: "", progressText: "")
         }
         guard !isActive,
-              let timeline,
-              let boundary = timeline.steps
+            let timeline,
+            let boundary = timeline.steps
                 .filter({ $0.kind == .tool })
                 .compactMap(\.contentOffset)
                 .max(),
-              let splitIndex = stringIndex(atUTF16Offset: boundary, in: text)
+            let splitIndex = stringIndex(atUTF16Offset: boundary, in: text)
         else {
             return isActive
                 ? Self(finalText: "", progressText: deduplicatedProgress(text))
@@ -802,7 +826,8 @@ struct AidenBotReplyProjection: Equatable {
         return paragraphs.compactMap { paragraph in
             let cleaned = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { return nil }
-            let identity = cleaned
+            let identity =
+                cleaned
                 .split(whereSeparator: \.isWhitespace)
                 .joined(separator: " ")
             guard seen.insert(identity).inserted else { return nil }
@@ -818,11 +843,12 @@ func aidenMessagesJoin(
     maximumGap: TimeInterval = 60
 ) -> Bool {
     guard let previous,
-          previous.role == message.role,
-          previous.attachments?.isEmpty != false,
-          message.attachments?.isEmpty != false,
-          previous.outcome == nil,
-          message.outcome == nil else { return false }
+        previous.role == message.role,
+        previous.attachments?.isEmpty != false,
+        message.attachments?.isEmpty != false,
+        previous.outcome == nil,
+        message.outcome == nil
+    else { return false }
     let gap = message.createdAt.timeIntervalSince(previous.createdAt)
     return gap >= 0 && gap <= maximumGap
 }
@@ -841,8 +867,8 @@ enum AidenMissingStreamResolution: Equatable {
 
     static func resolve(messages: [AidenChatMessage]) -> Self {
         guard let userIndex = messages.lastIndex(where: { $0.role == .user }),
-              userIndex < messages.index(before: messages.endIndex),
-              let assistant = messages[messages.index(after: userIndex)...]
+            userIndex < messages.index(before: messages.endIndex),
+            let assistant = messages[messages.index(after: userIndex)...]
                 .first(where: { $0.role == .assistant })
         else { return .interrupted }
         switch assistant.outcome?.status {

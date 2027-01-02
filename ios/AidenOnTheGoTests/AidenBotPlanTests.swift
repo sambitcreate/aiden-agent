@@ -22,9 +22,10 @@ final class AidenBotPlanTests: XCTestCase {
         assertHostFolderReview(try decode(AidenRemoteBotPlan.self, fixture["active"]!))
         let events = try XCTUnwrap(fixture["events"] as? [Any]).map { try decode(AidenBotSessionEvent.self, $0) }
         XCTAssertEqual(events.map(\.seq), [0, 1, 2])
-        guard case let .snapshot(first) = events[0].kind,
-              case let .plan(active) = events[1].kind,
-              case let .plan(cleared) = events[2].kind else {
+        guard case .snapshot(let first) = events[0].kind,
+            case .plan(let active) = events[1].kind,
+            case .plan(let cleared) = events[2].kind
+        else {
             XCTFail("Expected the canonical snapshot, active-plan update, and clear")
             return
         }
@@ -36,18 +37,23 @@ final class AidenBotPlanTests: XCTestCase {
 
 extension AidenBotPlanTests {
     /// Independent expected review text: these are the strings the native card renders verbatim.
-    private func assertHostFolderReview(_ plan: AidenRemoteBotPlan, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertEqual(plan.items.map(\.line), [
-            "Google Calendar · create events (up to 5)",
-            "Commands · in its own folder",
-            "Files · change /Volumes/Backup/Family Photos for this plan",
-            "Files · read ~/Documents/Tax Records",
-        ], file: file, line: line)
-        XCTAssertEqual(plan.items.map(\.details), [
-            ["Create event"], [],
-            ["/Volumes/Backup/Family Photos", "Read and change · allowed once, for this plan only"],
-            ["~/Documents/Tax Records"],
-        ], file: file, line: line)
+    private func assertHostFolderReview(_ plan: AidenRemoteBotPlan, file: StaticString = #filePath, line: UInt = #line)
+    {
+        XCTAssertEqual(
+            plan.items.map(\.line),
+            [
+                "Google Calendar · create events (up to 5)",
+                "Commands · in its own folder",
+                "Files · change /Volumes/Backup/Family Photos for this plan",
+                "Files · read ~/Documents/Tax Records",
+            ], file: file, line: line)
+        XCTAssertEqual(
+            plan.items.map(\.details),
+            [
+                ["Create event"], [],
+                ["/Volumes/Backup/Family Photos", "Read and change · allowed once, for this plan only"],
+                ["~/Documents/Tax Records"],
+            ], file: file, line: line)
         XCTAssertEqual(plan.items.first?.used, 0, file: file, line: line)
         XCTAssertEqual(plan.items.first?.max, 5, file: file, line: line)
         for item in plan.items.dropFirst() {
@@ -59,19 +65,29 @@ extension AidenBotPlanTests {
         XCTAssertEqual(plan.planId, "plan-read-only-folder-56")
         XCTAssertEqual(plan.status, .pending)
         XCTAssertEqual(plan.items.map(\.line), ["Files · read /Volumes/Archive/Tax Records for this plan"])
-        XCTAssertEqual(plan.items.map(\.details), [["/Volumes/Archive/Tax Records", "Read only · allowed once, for this plan only"]])
+        XCTAssertEqual(
+            plan.items.map(\.details),
+            [["/Volumes/Archive/Tax Records", "Read only · allowed once, for this plan only"]])
         XCTAssertNil(plan.items.first?.used)
         XCTAssertNil(plan.items.first?.max)
     }
     func snapshot() throws -> AidenBotSession { try decode(AidenBotSession.self, section()["session"]!) }
-    func plan(_ key: String = "pending") throws -> AidenRemoteBotPlan { try decode(AidenRemoteBotPlan.self, section()[key]!) }
+    func plan(_ key: String = "pending") throws -> AidenRemoteBotPlan {
+        try decode(AidenRemoteBotPlan.self, section()[key]!)
+    }
     func frame(_ value: Any, seq: Int = 1) throws -> AidenBotSessionEvent {
         let session = try snapshot()
-        return try decode(AidenBotSessionEvent.self, ["protocolVersion": 1, "botId": session.botId, "epoch": session.epoch, "seq": seq, "type": "plan", "payload": ["plan": value]])
+        return try decode(
+            AidenBotSessionEvent.self,
+            [
+                "protocolVersion": 1, "botId": session.botId, "epoch": session.epoch, "seq": seq, "type": "plan",
+                "payload": ["plan": value],
+            ])
     }
     private func loaded(supported: Bool = true) async throws -> (AidenBotSessionModel, PlanTestTransport) {
         let transport = PlanTestTransport(snapshot: try snapshot())
-        let model = AidenBotSessionModel(botID: transport.snapshot.botId, transport: transport, owner: .noMachine, plansSupported: supported)
+        let model = AidenBotSessionModel(
+            botID: transport.snapshot.botId, transport: transport, owner: .noMachine, plansSupported: supported)
         await model.load()
         return (model, transport)
     }
@@ -80,7 +96,9 @@ extension AidenBotPlanTests {
         XCTAssertEqual(model.plan, try plan())
         assertHostFolderReview(try XCTUnwrap(model.plan))
         XCTAssertTrue(model.composerHeldForPlan)
-        XCTAssertEqual(aidenBotAvatarState(for: AidenBotAvatarSignal(model: model)), .waiting, "a pending plan waits on the person")
+        XCTAssertEqual(
+            aidenBotAvatarState(for: AidenBotAvatarSignal(model: model)), .waiting, "a pending plan waits on the person"
+        )
         let sent = await model.send("Keep this draft")
         XCTAssertFalse(sent)
         let events = try XCTUnwrap(section()["events"] as? [Any])
@@ -89,7 +107,8 @@ extension AidenBotPlanTests {
         assertHostFolderReview(try XCTUnwrap(model.plan))
         XCTAssertEqual(model.plan?.completedSteps, 1)
         XCTAssertFalse(model.composerHeldForPlan)
-        XCTAssertNotEqual(aidenBotAvatarState(for: AidenBotAvatarSignal(model: model)), .waiting, "an approved plan no longer waits")
+        XCTAssertNotEqual(
+            aidenBotAvatarState(for: AidenBotAvatarSignal(model: model)), .waiting, "an approved plan no longer waits")
         _ = await model.apply(try decode(AidenBotSessionEvent.self, events[2]))
         XCTAssertNil(model.plan)
         let legacy = try XCTUnwrap(section()["legacy"] as? [String: Any])
@@ -104,44 +123,98 @@ extension AidenBotPlanTests {
     func testStrictShapeBoundsCountersNullAndPrivateFields() throws {
         let base = try XCTUnwrap(section()["pending"] as? [String: Any])
         var bad: [[String: Any]] = []
-        for key in ["planId", "status", "title", "why", "steps", "items"] { var copy = base; copy.removeValue(forKey: key); bad.append(copy) }
-        for key in ["expiresAt", "from"] { var copy = base; copy[key] = NSNull(); bad.append(copy) }
-        for key in ["botId", "revision", "authorization", "proposal", "id"] { var copy = base; copy[key] = "private"; bad.append(copy) }
-        for (key, value): (String, Any) in [("title", String(repeating: "x", count: 81)), ("why", " "), ("planId", "../plan"), ("status", "approved"), ("from", "a\u{202E}b"), ("why", "a\u{2028}b"), ("steps", []), ("items", []), ("expiresAt", "2026-02-30T12:00:00Z")] {
-            var copy = base; copy[key] = value; bad.append(copy)
+        for key in ["planId", "status", "title", "why", "steps", "items"] {
+            var copy = base
+            copy.removeValue(forKey: key)
+            bad.append(copy)
+        }
+        for key in ["expiresAt", "from"] {
+            var copy = base
+            copy[key] = NSNull()
+            bad.append(copy)
+        }
+        for key in ["botId", "revision", "authorization", "proposal", "id"] {
+            var copy = base
+            copy[key] = "private"
+            bad.append(copy)
+        }
+        for (key, value): (String, Any) in [
+            ("title", String(repeating: "x", count: 81)), ("why", " "), ("planId", "../plan"), ("status", "approved"),
+            ("from", "a\u{202E}b"), ("why", "a\u{2028}b"), ("steps", []), ("items", []),
+            ("expiresAt", "2026-02-30T12:00:00Z"),
+        ] {
+            var copy = base
+            copy[key] = value
+            bad.append(copy)
         }
         let step: [String: Any] = ["text": "Do this", "status": "pending"]
-        for steps: Any in [Array(repeating: step, count: 11), [["text": "Do this", "status": "done", "id": "private"]], [["text": String(repeating: "x", count: 201), "status": "pending"]]] { var copy = base; copy["steps"] = steps; bad.append(copy) }
-        let item: [String: Any] = ["line": "Calendar", "details": []]
-        for fields: [String: Any] in [["used": 0], ["max": 1], ["used": NSNull(), "max": 1], ["used": "1", "max": 2], ["used": true, "max": 2], ["used": -1, "max": 2], ["used": 3, "max": 2], ["used": 0, "max": 26], ["used": 0, "max": 0], ["id": "private"], ["fileScope": ["path": "/private/host-only"]], ["details": Array(repeating: "detail", count: 7)], ["details": [NSNull()]], ["line": String(repeating: "x", count: 121)]] {
-            var copy = base; copy["items"] = [item.merging(fields) { _, new in new }]; bad.append(copy)
+        for steps: Any in [
+            Array(repeating: step, count: 11), [["text": "Do this", "status": "done", "id": "private"]],
+            [["text": String(repeating: "x", count: 201), "status": "pending"]],
+        ] {
+            var copy = base
+            copy["steps"] = steps
+            bad.append(copy)
         }
-        for object in bad { XCTAssertThrowsError(try decode(AidenRemoteBotPlan.self, object), "\(object.keys.sorted())") }
+        let item: [String: Any] = ["line": "Calendar", "details": []]
+        for fields: [String: Any] in [
+            ["used": 0], ["max": 1], ["used": NSNull(), "max": 1], ["used": "1", "max": 2], ["used": true, "max": 2],
+            ["used": -1, "max": 2], ["used": 3, "max": 2], ["used": 0, "max": 26], ["used": 0, "max": 0],
+            ["id": "private"], ["fileScope": ["path": "/private/host-only"]],
+            ["details": Array(repeating: "detail", count: 7)], ["details": [NSNull()]],
+            ["line": String(repeating: "x", count: 121)],
+        ] {
+            var copy = base
+            copy["items"] = [item.merging(fields) { _, new in new }]
+            bad.append(copy)
+        }
+        for object in bad {
+            XCTAssertThrowsError(try decode(AidenRemoteBotPlan.self, object), "\(object.keys.sorted())")
+        }
         var maximum = base
         maximum["title"] = String(repeating: "🙂", count: 80)
         maximum["why"] = String(repeating: "w", count: 300)
-        maximum["steps"] = Array(repeating: ["text": String(repeating: "s", count: 200), "status": "pending"], count: 10)
-        maximum["items"] = Array(repeating: ["line": String(repeating: "i", count: 120), "details": Array(repeating: String(repeating: "d", count: 160), count: 6), "used": 25, "max": 25] as [String: Any], count: 8)
+        maximum["steps"] = Array(
+            repeating: ["text": String(repeating: "s", count: 200), "status": "pending"], count: 10)
+        maximum["items"] = Array(
+            repeating: [
+                "line": String(repeating: "i", count: 120),
+                "details": Array(repeating: String(repeating: "d", count: 160), count: 6), "used": 25, "max": 25,
+            ] as [String: Any], count: 8)
         let decoded = try decode(AidenRemoteBotPlan.self, maximum)
         XCTAssertEqual(decoded.steps.count, 10)
         XCTAssertEqual(decoded.items.last?.used, 25)
         for payload: [String: Any] in [[:], ["plan": NSNull(), "extra": 1], ["plan": "invalid"]] {
             let session = try snapshot()
-            XCTAssertThrowsError(try decode(AidenBotSessionEvent.self, ["protocolVersion": 1, "botId": session.botId, "epoch": session.epoch, "seq": 1, "type": "plan", "payload": payload]))
+            XCTAssertThrowsError(
+                try decode(
+                    AidenBotSessionEvent.self,
+                    [
+                        "protocolVersion": 1, "botId": session.botId, "epoch": session.epoch, "seq": 1, "type": "plan",
+                        "payload": payload,
+                    ]))
         }
     }
     func testStrictDatesMatchHostFullOffsetRangeAndCalendar() throws {
         let base = try XCTUnwrap(section()["active"] as? [String: Any])
         for date in ["2026-11-04T13:00:00.123456789012+23:59", "2026-11-04T13:00:00-23:59", "0000-02-29T00:00:00Z"] {
-            var value = base; value["expiresAt"] = date
+            var value = base
+            value["expiresAt"] = date
             let plan = try decode(AidenRemoteBotPlan.self, value)
             XCTAssertEqual(plan.expiresAt, date)
             XCTAssertNotNil(plan.expiry)
         }
-        var offset = base; offset["expiresAt"] = "2026-11-04T13:00:00-23:59"
-        XCTAssertEqual(try decode(AidenRemoteBotPlan.self, offset).expiry, ISO8601DateFormatter().date(from: "2026-11-05T12:59:00Z"))
-        for date in ["2026-02-30T12:00:00Z", "2026-11-04T24:00:00Z", "2026-11-04T13:00:60Z", "2026-11-04T13:00:00+24:00", "2026-11-04T13:00:00+00:60", "2026-11-04 13:00:00Z"] {
-            var value = base; value["expiresAt"] = date
+        var offset = base
+        offset["expiresAt"] = "2026-11-04T13:00:00-23:59"
+        XCTAssertEqual(
+            try decode(AidenRemoteBotPlan.self, offset).expiry,
+            ISO8601DateFormatter().date(from: "2026-11-05T12:59:00Z"))
+        for date in [
+            "2026-02-30T12:00:00Z", "2026-11-04T24:00:00Z", "2026-11-04T13:00:60Z", "2026-11-04T13:00:00+24:00",
+            "2026-11-04T13:00:00+00:60", "2026-11-04 13:00:00Z",
+        ] {
+            var value = base
+            value["expiresAt"] = date
             XCTAssertThrowsError(try decode(AidenRemoteBotPlan.self, value))
         }
     }
@@ -170,7 +243,9 @@ extension AidenBotPlanTests {
         XCTAssertEqual(model.plan?.status, .pending)
     }
     func serverError(_ status: Int = 409, code: String = "plan_expired") throws -> Error {
-        let envelope = try decode(AidenRemoteErrorEnvelope.self, ["error": ["code": code, "message": "Gone", "requestId": "plan-test", "retryable": false]])
+        let envelope = try decode(
+            AidenRemoteErrorEnvelope.self,
+            ["error": ["code": code, "message": "Gone", "requestId": "plan-test", "retryable": false]])
         return AidenRemoteClientError.server(statusCode: status, body: envelope.error)
     }
     func testExpiredRemovesOnlyMatchingUnchangedCardAndReplacementStaysAnswerable() async throws {
@@ -178,7 +253,8 @@ extension AidenBotPlanTests {
         transport.failure = try serverError()
         _ = await model.respondToPlan(.approve)
         XCTAssertNil(model.plan)
-        var replacement = try XCTUnwrap(section()["pending"] as? [String: Any]); replacement["planId"] = "plan-replacement"
+        var replacement = try XCTUnwrap(section()["pending"] as? [String: Any])
+        replacement["planId"] = "plan-replacement"
         _ = await model.apply(try frame(replacement))
         XCTAssertEqual(model.plan?.planId, "plan-replacement")
         transport.receipt = "{\"planId\":\"plan-replacement\",\"status\":\"active\"}"
@@ -196,10 +272,12 @@ extension AidenBotPlanTests {
             await fulfillment(of: [entered], timeout: 3)
             var session = try XCTUnwrap(section()["session"] as? [String: Any])
             session["seq"] = 1
-            let event = try decode(AidenBotSessionEvent.self, [
-                "protocolVersion": 1, "botId": session["botId"]!, "epoch": session["epoch"]!,
-                "seq": 1, "type": "snapshot", "payload": ["session": session],
-            ])
+            let event = try decode(
+                AidenBotSessionEvent.self,
+                [
+                    "protocolVersion": 1, "botId": session["botId"]!, "epoch": session["epoch"]!,
+                    "seq": 1, "type": "snapshot", "payload": ["session": session],
+                ])
             _ = await model.apply(event)
             XCTAssertEqual(model.plan, try plan())
             XCTAssertTrue(model.composerHeldForPlan)
@@ -223,12 +301,17 @@ extension AidenBotPlanTests {
             await fulfillment(of: [entered], timeout: 3)
             let duplicate = await model.respondToPlan(.notNow)
             XCTAssertFalse(duplicate)
-            if outcome == "release" { model.release() }
-            else if outcome == "generation" { model.reopenFeed() }
-            else if outcome == "clear" { _ = await model.apply(try frame(NSNull())) }
-            else if outcome == "same-id-active" { _ = await model.apply(try frame(section()["active"]!)) }
-            else {
-                var replacement = try XCTUnwrap(section()["pending"] as? [String: Any]); replacement["planId"] = "plan-replacement"
+            if outcome == "release" {
+                model.release()
+            } else if outcome == "generation" {
+                model.reopenFeed()
+            } else if outcome == "clear" {
+                _ = await model.apply(try frame(NSNull()))
+            } else if outcome == "same-id-active" {
+                _ = await model.apply(try frame(section()["active"]!))
+            } else {
+                var replacement = try XCTUnwrap(section()["pending"] as? [String: Any])
+                replacement["planId"] = "plan-replacement"
                 _ = await model.apply(try frame(replacement))
                 XCTAssertTrue(model.canRespondToPlan(try XCTUnwrap(model.plan)))
             }
@@ -259,8 +342,12 @@ extension AidenBotPlanTests {
         XCTAssertEqual(activeTransport.calls.map(\.decision), [.stop])
     }
     func testReceiptWrongIdentityOrPendingIsRejectedWithoutSettlingCard() async throws {
-        for receipt in ["{\"planId\":\"different-plan\",\"status\":\"active\"}", "{\"planId\":\"plan-fixture-56\",\"status\":\"pending\"}"] {
-            let (model, transport) = try await loaded(); transport.receipt = receipt
+        for receipt in [
+            "{\"planId\":\"different-plan\",\"status\":\"active\"}",
+            "{\"planId\":\"plan-fixture-56\",\"status\":\"pending\"}",
+        ] {
+            let (model, transport) = try await loaded()
+            transport.receipt = receipt
             let result = await model.respondToPlan(.approve)
             XCTAssertFalse(result)
             XCTAssertEqual(model.plan, try plan())
@@ -273,31 +360,66 @@ private actor PlanTestBarrier {
     let entered: XCTestExpectation
     var continuation: CheckedContinuation<Void, Never>?
     init(entered: XCTestExpectation) { self.entered = entered }
-    func wait() async { await withCheckedContinuation { continuation = $0; entered.fulfill() } }
-    func release() { continuation?.resume(); continuation = nil }
+    func wait() async {
+        await withCheckedContinuation {
+            continuation = $0
+            entered.fulfill()
+        }
+    }
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
 }
 private final class PlanTestTransport: AidenBotSessionTransport, @unchecked Sendable {
-    struct Call { let planId: String; let decision: AidenBotPlanDecision; let key: UUID }
+    struct Call {
+        let planId: String
+        let decision: AidenBotPlanDecision
+        let key: UUID
+    }
     let snapshot: AidenBotSession
     var calls: [Call] = []
     var failure: Error?
     var barrier: PlanTestBarrier?
     var receipt = "{\"planId\":\"plan-fixture-56\",\"status\":\"active\"}"
     init(snapshot: AidenBotSession) { self.snapshot = snapshot }
-    func respondBotPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, idempotencyKey: UUID) async throws -> AidenBotPlanRespondReceipt {
+    func respondBotPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, idempotencyKey: UUID)
+        async throws -> AidenBotPlanRespondReceipt
+    {
         calls.append(Call(planId: planId, decision: request.decision, key: idempotencyKey))
         await barrier?.wait()
-        if let failure { self.failure = nil; throw failure }
+        if let failure {
+            self.failure = nil
+            throw failure
+        }
         return try AidenRemoteJSONDecoder.decode(AidenBotPlanRespondReceipt.self, from: Data(receipt.utf8))
     }
     func botSession(botId: String) async throws -> AidenBotSession { snapshot }
-    func botSessionEvents(botId: String) -> AsyncThrowingStream<AidenBotSessionEvent, Error> { AsyncThrowingStream { $0.finish() } }
-    func sendBotMessage(botId: String, request: AidenBotMessageRequest, idempotencyKey: UUID) async throws -> AidenBotMessageReceipt { throw URLError(.unsupportedURL) }
-    func resumeBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView { throw URLError(.unsupportedURL) }
-    func dismissBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView { throw URLError(.unsupportedURL) }
-    func stopBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView { throw URLError(.unsupportedURL) }
-    func answerBotQuestion(botId: String, waitId: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID) async throws -> AidenBotQuestionAnswerReceipt { throw URLError(.unsupportedURL) }
-    func respondToApproval(id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID) async throws -> AidenApprovalResponse { throw URLError(.unsupportedURL) }
-    func requestBotConnection(botId: String, request: AidenBotConnectionRequest, idempotencyKey: UUID) async throws -> AidenBotConnectionRequestReceipt { throw URLError(.unsupportedURL) }
-    func respondToBotRoutineProposal(botId: String, proposalId: String, request: AidenBotRoutineProposalRespondRequest, idempotencyKey: UUID) async throws -> AidenBotRoutineProposalRespondResult { throw URLError(.unsupportedURL) }
+    func botSessionEvents(botId: String) -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func sendBotMessage(botId: String, request: AidenBotMessageRequest, idempotencyKey: UUID) async throws
+        -> AidenBotMessageReceipt
+    { throw URLError(.unsupportedURL) }
+    func resumeBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
+        throw URLError(.unsupportedURL)
+    }
+    func dismissBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
+        throw URLError(.unsupportedURL)
+    }
+    func stopBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
+        throw URLError(.unsupportedURL)
+    }
+    func answerBotQuestion(botId: String, waitId: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID)
+        async throws -> AidenBotQuestionAnswerReceipt
+    { throw URLError(.unsupportedURL) }
+    func respondToApproval(
+        id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID
+    ) async throws -> AidenApprovalResponse { throw URLError(.unsupportedURL) }
+    func requestBotConnection(botId: String, request: AidenBotConnectionRequest, idempotencyKey: UUID) async throws
+        -> AidenBotConnectionRequestReceipt
+    { throw URLError(.unsupportedURL) }
+    func respondToBotRoutineProposal(
+        botId: String, proposalId: String, request: AidenBotRoutineProposalRespondRequest, idempotencyKey: UUID
+    ) async throws -> AidenBotRoutineProposalRespondResult { throw URLError(.unsupportedURL) }
 }

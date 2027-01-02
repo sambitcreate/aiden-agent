@@ -36,7 +36,8 @@ struct AidenNewChatChoices: Equatable {
         }
         var recents = Array(sorted.prefix(Self.recentLimit))
         if let pinned, !recents.contains(where: { $0.id == pinned }),
-           let picked = sorted.first(where: { $0.id == pinned }) {
+            let picked = sorted.first(where: { $0.id == pinned })
+        {
             recents.append(picked)
         }
         self.recents = recents
@@ -151,7 +152,11 @@ struct AidenNewChatSheet: View {
                 // The sheet follows the list as it is now. A choice that folds
                 // the name field away lowers the sheet's top edge; Start chat
                 // and the rows under the field stay where they are.
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    listHeight = $0
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.basedOnSize)
@@ -180,7 +185,11 @@ struct AidenNewChatSheet: View {
                 .padding(.vertical, AidenSpacing.s)
                 .frame(maxWidth: AidenSettingsTokens.readableWidth)
                 .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    barHeight = $0
+                }
                 .background { barBackground }
             }
             .navigationDestination(isPresented: $isShowingAllWorkspaces) {
@@ -210,7 +219,8 @@ struct AidenNewChatSheet: View {
     /// above it so scrolled rows soften into it rather than stop at an edge.
     private var barBackground: some View {
         let page = AidenSettingsTokens.pageBackground(palette)
-        return page
+        return
+            page
             .ignoresSafeArea(edges: .bottom)
             .overlay(alignment: .top) {
                 LinearGradient(colors: [page.opacity(0), page], startPoint: .top, endPoint: .bottom)

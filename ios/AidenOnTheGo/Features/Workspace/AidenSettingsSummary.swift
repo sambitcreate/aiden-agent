@@ -60,11 +60,17 @@ enum AidenSettingsSummary {
     /// and where voice audio goes in the chosen mode. Both say what leaves
     /// the phone, so they stay on the page rather than in a hint.
     nonisolated static func mainFooter(voiceInput: AidenVoiceInputMode) -> String {
-        let memory = String(localized: "Memory off stops recall, saving and indexing on your computer, and keeps what it already knows.")
-        let voice: String = switch voiceInput {
-        case .onDevice: String(localized: "Voice input stays on this iPhone.")
-        case .pairedMac: String(localized: "Voice audio goes to your paired computer over Aiden's encrypted connection and isn't kept.")
-        }
+        let memory = String(
+            localized: "Memory off stops recall, saving and indexing on your computer, and keeps what it already knows."
+        )
+        let voice: String =
+            switch voiceInput {
+            case .onDevice: String(localized: "Voice input stays on this iPhone.")
+            case .pairedMac:
+                String(
+                    localized:
+                        "Voice audio goes to your paired computer over Aiden's encrypted connection and isn't kept.")
+            }
         return "\(memory) \(voice)"
     }
 
@@ -72,8 +78,11 @@ enum AidenSettingsSummary {
     /// what the computer sends where, and how long the audio is kept.
     nonisolated static func readAloudFooter(ready: Bool) -> String {
         let retention = String(localized: "Audio is kept only for this session; replay doesn't make it again.")
-        let lead = ready
-            ? String(localized: "Tap to check again. Your computer sends the reply you play to Google, and charges may apply.")
+        let lead =
+            ready
+            ? String(
+                localized:
+                    "Tap to check again. Your computer sends the reply you play to Google, and charges may apply.")
             : String(localized: "Tap to check again. \(AidenReadAloudStatus.setupGuidance)")
         return "\(lead) \(retention)"
     }
@@ -84,9 +93,9 @@ enum AidenSettingsSummary {
         let short = (info?["CFBundleShortVersionString"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let build = (info?["CFBundleVersion"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         switch (short, build) {
-        case let (short?, build?): return short == build ? short : "\(short) (\(build))"
-        case let (short?, nil): return short
-        case let (nil, build?): return build
+        case (let short?, let build?): return short == build ? short : "\(short) (\(build))"
+        case (let short?, nil): return short
+        case (nil, let build?): return build
         case (nil, nil): return nil
         }
     }

@@ -48,9 +48,11 @@ struct AidenMessageImageAttachmentsView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(attachments.count == 1
-            ? "Double-tap to open the image viewer"
-            : "Swipe up or down to choose a photo. Double-tap to open the image viewer")
+        .accessibilityHint(
+            attachments.count == 1
+                ? "Double-tap to open the image viewer"
+                : "Swipe up or down to choose a photo. Double-tap to open the image viewer"
+        )
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { openGallery(at: deckSelection) }
         .accessibilityAdjustableAction { direction in
@@ -113,11 +115,13 @@ struct AidenMessageImageAttachmentsView: View {
         width: CGFloat
     ) -> some View {
         let isSelected = index == deckSelection
-        let isPreferredBackground = index == AidenInlineCardDeckLayout.preferredBackgroundIndex(
-            selection: deckSelection,
-            count: attachments.count,
-            translation: deckDragTranslation
-        )
+        let isPreferredBackground =
+            index
+            == AidenInlineCardDeckLayout.preferredBackgroundIndex(
+                selection: deckSelection,
+                count: attachments.count,
+                translation: deckDragTranslation
+            )
         return AidenAttachmentThumbnailView(
             attachment: attachment,
             loadData: loadData,
@@ -132,9 +136,10 @@ struct AidenMessageImageAttachmentsView: View {
         .aspectRatio(AidenInlineCardDeckLayout.viewportAspectRatio, contentMode: .fit)
         .scaleEffect(isSelected ? 1 : 0.94, anchor: edge.scaleAnchor)
         .rotationEffect(
-            .degrees(isSelected
-                ? Double(dragProgress * 2.4)
-                : edge.backgroundRotationDegrees),
+            .degrees(
+                isSelected
+                    ? Double(dragProgress * 2.4)
+                    : edge.backgroundRotationDegrees),
             anchor: edge.rotationAnchor
         )
         .offset(
@@ -156,16 +161,20 @@ struct AidenMessageImageAttachmentsView: View {
         DragGesture(minimumDistance: 6)
             .onChanged { value in
                 if deckDragAxis == nil {
-                    deckDragAxis = abs(value.translation.width) > abs(value.translation.height)
+                    deckDragAxis =
+                        abs(value.translation.width) > abs(value.translation.height)
                         ? .horizontal
                         : .vertical
                 }
                 guard deckDragAxis == .horizontal else { return }
-                deckDragTranslation = reduceMotion ? 0 : AidenInlineCardDeckLayout.resistedTranslation(
-                    current: deckSelection,
-                    count: attachments.count,
-                    translation: value.translation.width
-                )
+                deckDragTranslation =
+                    reduceMotion
+                    ? 0
+                    : AidenInlineCardDeckLayout.resistedTranslation(
+                        current: deckSelection,
+                        count: attachments.count,
+                        translation: value.translation.width
+                    )
             }
             .onEnded { value in
                 defer { deckDragAxis = nil }
@@ -247,10 +256,12 @@ struct AidenAttachmentThumbnailView: View {
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
                     .aidenImageArrivalReveal(revealsArrival) { onArrivalRevealed?() }
-                    .clipShape(RoundedRectangle(
-                        cornerRadius: imageCornerRadius,
-                        style: .continuous
-                    ))
+                    .clipShape(
+                        RoundedRectangle(
+                            cornerRadius: imageCornerRadius,
+                            style: .continuous
+                        )
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: imageAlignment)
             case .failed:
                 VStack(spacing: 6) {
@@ -267,11 +278,11 @@ struct AidenAttachmentThumbnailView: View {
         .task {
             state = .loading
             guard let data = await loadData(attachment), !Task.isCancelled,
-                  let image = await AidenAttachmentImageDecoding.thumbnail(
-                      data: data,
-                      maximumPixelSize: 960
-                  ),
-                  !Task.isCancelled
+                let image = await AidenAttachmentImageDecoding.thumbnail(
+                    data: data,
+                    maximumPixelSize: 960
+                ),
+                !Task.isCancelled
             else {
                 if !Task.isCancelled { state = .failed }
                 return
@@ -313,7 +324,7 @@ struct AidenAttachmentGalleryView: View {
                         loadData: loadData,
                         isActive: isNearSelection(attachment)
                     )
-                        .tag(attachment.id)
+                    .tag(attachment.id)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: attachments.count > 1 ? .always : .never))
@@ -385,14 +396,14 @@ struct AidenAttachmentGalleryView: View {
 
     private var positionLabel: String {
         guard attachments.count > 1,
-              let index = attachments.firstIndex(where: { $0.id == selectedID })
+            let index = attachments.firstIndex(where: { $0.id == selectedID })
         else { return attachments.first?.name ?? "Image" }
         return "\(index + 1) of \(attachments.count)"
     }
 
     private func isNearSelection(_ attachment: AidenMessageAttachment) -> Bool {
         guard let selectedIndex = attachments.firstIndex(where: { $0.id == selectedID }),
-              let attachmentIndex = attachments.firstIndex(where: { $0.id == attachment.id })
+            let attachmentIndex = attachments.firstIndex(where: { $0.id == attachment.id })
         else { return false }
         return AidenAttachmentGalleryWindow.contains(
             index: attachmentIndex,
@@ -413,9 +424,10 @@ struct AidenAttachmentGalleryView: View {
                     attachments: Array(requested.prefix(20)),
                     loadData: loadData
                 )
-                announce(savedCount == 1
-                    ? String(localized: "Saved to Photos")
-                    : String(localized: "Saved \(savedCount) images to Photos"))
+                announce(
+                    savedCount == 1
+                        ? String(localized: "Saved to Photos")
+                        : String(localized: "Saved \(savedCount) images to Photos"))
                 haptics.play(
                     .success,
                     scope: hapticScope,
@@ -484,11 +496,11 @@ private struct AidenFullSizeAttachmentView: View {
             failed = false
             guard isActive else { return }
             guard let data = await loadData(attachment), !Task.isCancelled,
-                  let decoded = await AidenAttachmentImageDecoding.thumbnail(
-                      data: data,
-                      maximumPixelSize: 2_560
-                  ),
-                  !Task.isCancelled
+                let decoded = await AidenAttachmentImageDecoding.thumbnail(
+                    data: data,
+                    maximumPixelSize: 2_560
+                ),
+                !Task.isCancelled
             else {
                 if !Task.isCancelled { failed = true }
                 return
@@ -548,21 +560,24 @@ private actor AidenAttachmentImageDecoder {
     func thumbnail(data: Data, maximumPixelSize: Int) -> UIImage? {
         guard !Task.isCancelled else { return nil }
         guard maximumPixelSize > 0 else { return nil }
-        let cacheKey = AidenAttachmentThumbnailCacheKey.make(
-            data: data,
-            maximumPixelSize: maximumPixelSize
-        ) as NSString
+        let cacheKey =
+            AidenAttachmentThumbnailCacheKey.make(
+                data: data,
+                maximumPixelSize: maximumPixelSize
+            ) as NSString
         if let cached = thumbnailCache.object(forKey: cacheKey) {
             return cached
         }
         guard !Task.isCancelled,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
-                  kCGImageSourceShouldCacheImmediately: true,
-              ] as CFDictionary)
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let image = CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ] as CFDictionary)
         else { return nil }
         guard !Task.isCancelled else { return nil }
         let decoded = UIImage(cgImage: image)
@@ -641,11 +656,13 @@ enum AidenPhotoLibrarySaving {
     ) async throws -> URL {
         let worker = Task.detached(priority: .utility) {
             try Task.checkCancellation()
-            guard AidenAttachmentImageValidation.validatedData(
-                data,
-                mimeType: attachment.mimeType,
-                declaredSize: attachment.size
-            ) != nil else { throw AidenPhotoLibrarySavingError.invalidImage }
+            guard
+                AidenAttachmentImageValidation.validatedData(
+                    data,
+                    mimeType: attachment.mimeType,
+                    declaredSize: attachment.size
+                ) != nil
+            else { throw AidenPhotoLibrarySavingError.invalidImage }
             let ext = attachment.mimeType == "image/png" ? "png" : "jpg"
             let url = directory.appending(path: "\(index)-\(UUID().uuidString).\(ext)")
             try data.write(to: url, options: [.atomic, .completeFileProtection])

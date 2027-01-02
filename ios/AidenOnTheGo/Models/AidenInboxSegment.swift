@@ -54,14 +54,18 @@ extension AidenUnifiedInbox {
     /// The sections a segment lists, leaving out any with no rows. All is the
     /// Inbox as it always was; the other two are a slice of it.
     func sections(for segment: AidenInboxSegment) -> [AidenInboxListSection] {
-        let sections: [AidenInboxListSection] = switch segment {
-        case .all:
-            [.init(kind: .needsYou, rows: needsYou), .init(kind: .updates, rows: updates), .init(kind: .earlier, rows: earlier)]
-        case .needsYou:
-            [.init(kind: .needsYou, rows: needsYou)]
-        case .done:
-            [.init(kind: .done, rows: done)]
-        }
+        let sections: [AidenInboxListSection] =
+            switch segment {
+            case .all:
+                [
+                    .init(kind: .needsYou, rows: needsYou), .init(kind: .updates, rows: updates),
+                    .init(kind: .earlier, rows: earlier),
+                ]
+            case .needsYou:
+                [.init(kind: .needsYou, rows: needsYou)]
+            case .done:
+                [.init(kind: .done, rows: done)]
+            }
         return sections.filter { !$0.rows.isEmpty }
     }
 
@@ -84,11 +88,13 @@ extension AidenUnifiedInbox {
     /// before.
     func answeredRows(_ answered: [AidenHostObjectID: String]) -> Set<AidenHostObjectID> {
         guard !answered.isEmpty else { return [] }
-        return Set(needsYou.compactMap { row in
-            guard let version = answered[row.id], case .chat(let summary, _) = row.content,
-                  summary.inboxPromptVersion == version else { return nil }
-            return row.id
-        })
+        return Set(
+            needsYou.compactMap { row in
+                guard let version = answered[row.id], case .chat(let summary, _) = row.content,
+                    summary.inboxPromptVersion == version
+                else { return nil }
+                return row.id
+            })
     }
 }
 

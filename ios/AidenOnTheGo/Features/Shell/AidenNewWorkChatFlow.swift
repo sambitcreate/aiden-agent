@@ -48,7 +48,8 @@ extension AidenRemoteCoordinator {
     }
 
     /// Nil when the machine revoked this phone while it was asked.
-    func createWorkspace(_ create: AidenWorkspaceCreate, on target: AidenNewWorkTarget) async throws -> AidenWorkspace? {
+    func createWorkspace(_ create: AidenWorkspaceCreate, on target: AidenNewWorkTarget) async throws -> AidenWorkspace?
+    {
         let owner = try ownerContext(for: target.instanceId)
         do {
             let workspace = try await remoteClient(for: owner).createWorkspace(create)
@@ -82,7 +83,8 @@ extension AidenRemoteCoordinator {
     /// for the caller.
     func refreshWorkspaces(on target: AidenNewWorkTarget) async {
         guard let owner = try? ownerContext(for: target.instanceId),
-              let connection = hosts.connection(for: target.instanceId) else { return }
+            let connection = hosts.connection(for: target.instanceId)
+        else { return }
         do {
             let listed = try await remoteClient(for: owner).workspaces()
             guard isLive(owner) else { return }
@@ -156,10 +158,11 @@ final class AidenNewWorkChatFlow {
 
     /// What Existing Workspace offers on the picked machine.
     var existingWorkspaces: [AidenWorkspace] {
-        AidenNoWorkspace.choices(AidenNoWorkspace.unarchived(
-            connection?.workspaces ?? [],
-            archivedIDs: coordinator.workspaceArchiveStore.archivedWorkspaceIDs(for: picker.target?.instanceId)
-        ))
+        AidenNoWorkspace.choices(
+            AidenNoWorkspace.unarchived(
+                connection?.workspaces ?? [],
+                archivedIDs: coordinator.workspaceArchiveStore.archivedWorkspaceIDs(for: picker.target?.instanceId)
+            ))
     }
 
     /// What the New chat sheet offers on the picked machine. `pinned` is the
@@ -245,7 +248,10 @@ final class AidenNewWorkChatFlow {
         switch destination {
         case .justChat:
             guard let home = AidenNoWorkspace.home(in: connection?.workspaces ?? []) else {
-                refuseStart(String(localized: "This computer can’t start a chat outside a workspace right now. Choose a workspace."))
+                refuseStart(
+                    String(
+                        localized: "This computer can’t start a chat outside a workspace right now. Choose a workspace."
+                    ))
                 return
             }
             await create(in: home)
@@ -258,9 +264,12 @@ final class AidenNewWorkChatFlow {
         case .newWorkspace:
             let name = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return }
-            await create(workspace: .folderless(name: name), status: String(localized: "Creating workspace…"), permission: permission)
+            await create(
+                workspace: .folderless(name: name), status: String(localized: "Creating workspace…"),
+                permission: permission)
         case .scratch:
-            await create(workspace: .scratch, status: String(localized: "Preparing scratch workspace…"), permission: permission)
+            await create(
+                workspace: .scratch, status: String(localized: "Preparing scratch workspace…"), permission: permission)
         }
     }
 
@@ -352,7 +361,9 @@ final class AidenNewWorkChatFlow {
         coordinator.haptics.play(.error, scope: hapticScope)
     }
 
-    private func createChat(in workspace: AidenWorkspace, on target: AidenNewWorkTarget, feedback: AidenHapticEvent) async {
+    private func createChat(in workspace: AidenWorkspace, on target: AidenNewWorkTarget, feedback: AidenHapticEvent)
+        async
+    {
         guard await awaitReady(target) else {
             reportUnavailable(target)
             return
@@ -379,10 +390,11 @@ final class AidenNewWorkChatFlow {
     /// workspaces, without the hidden records behind Just chat.
     func homeFolders(on instanceId: String?) -> [AidenWorkspace] {
         guard let instanceId, let connection = coordinator.hosts.connection(for: instanceId) else { return [] }
-        return AidenNoWorkspace.choices(AidenNoWorkspace.unarchived(
-            connection.workspaces,
-            archivedIDs: coordinator.workspaceArchiveStore.archivedWorkspaceIDs(for: instanceId)
-        ))
+        return AidenNoWorkspace.choices(
+            AidenNoWorkspace.unarchived(
+                connection.workspaces,
+                archivedIDs: coordinator.workspaceArchiveStore.archivedWorkspaceIDs(for: instanceId)
+            ))
     }
 
     /// Fresh folders for Home's "Where it runs" sheet.
@@ -395,8 +407,9 @@ final class AidenNewWorkChatFlow {
     /// commits, in the chat, with its own reason.
     func homeOffersNewWorktree(in workspaceId: String?, on instanceId: String?) -> Bool {
         guard let workspaceId, let instanceId,
-              let connection = coordinator.hosts.connection(for: instanceId),
-              let workspace = homeFolders(on: instanceId).first(where: { $0.id == workspaceId }) else { return false }
+            let connection = coordinator.hosts.connection(for: instanceId),
+            let workspace = homeFolders(on: instanceId).first(where: { $0.id == workspaceId })
+        else { return false }
         return AidenNewWorktreeAvailability.isOffered(in: workspace, server: connection.server)
     }
 
@@ -405,13 +418,15 @@ final class AidenNewWorkChatFlow {
     /// unavailable or on failure so callers fall back to locally known folders.
     func homeGitWorktrees(for workspaceId: String, on instanceId: String) async -> [AidenGitWorktree]? {
         guard let connection = coordinator.hosts.connection(for: instanceId),
-              connection.server?.capabilities.contains(.gitRead) == true,
-              let owner = try? coordinator.ownerContext(for: instanceId),
-              let client = try? coordinator.remoteClient(for: owner) else {
+            connection.server?.capabilities.contains(.gitRead) == true,
+            let owner = try? coordinator.ownerContext(for: instanceId),
+            let client = try? coordinator.remoteClient(for: owner)
+        else {
             return nil
         }
         guard let result = try? await client.gitWorktrees(workspaceId: workspaceId),
-              case .worktrees(let list)? = result.result else {
+            case .worktrees(let list)? = result.result
+        else {
             return nil
         }
         return list.worktrees
@@ -441,7 +456,8 @@ final class AidenNewWorkChatFlow {
             func folder() -> AidenWorkspace? { homeFolders(on: target.instanceId).first { $0.id == workspaceId } }
             if folder() == nil { await coordinator.refreshWorkspaces(on: target) }
             guard let found = folder() else {
-                return .failed(String(localized: "That folder isn’t on this computer any more. Choose another, or Just chat."))
+                return .failed(
+                    String(localized: "That folder isn’t on this computer any more. Choose another, or Just chat."))
             }
             workspace = found
         } else {
@@ -503,7 +519,8 @@ final class AidenNewWorkChatFlow {
             )
         }
         guard let owner = try? coordinator.ownerContext(for: target.instanceId),
-              let connection = coordinator.hosts.connection(for: target.instanceId) else {
+            let connection = coordinator.hosts.connection(for: target.instanceId)
+        else {
             return .failed(AidenNewWorkMachine.noLongerPaired)
         }
         if let message = chatRefusalMessage(for: connection.installation) {
@@ -515,7 +532,8 @@ final class AidenNewWorkChatFlow {
         if home() == nil {
             await coordinator.refreshWorkspaces(on: target)
             guard coordinator.isLive(owner),
-                  let refreshed = coordinator.hosts.connection(for: target.instanceId) else {
+                let refreshed = coordinator.hosts.connection(for: target.instanceId)
+            else {
                 return .failed(AidenNewWorkMachine.noLongerPaired)
             }
             if let message = chatRefusalMessage(for: refreshed.installation) {
@@ -647,7 +665,9 @@ extension View {
         isActive: Bool = true,
         ownsHaptics: Bool = true
     ) -> some View {
-        modifier(AidenNewWorkPresentation(flow: flow, coordinator: coordinator, isActive: isActive, ownsHaptics: ownsHaptics))
+        modifier(
+            AidenNewWorkPresentation(flow: flow, coordinator: coordinator, isActive: isActive, ownsHaptics: ownsHaptics)
+        )
     }
 }
 

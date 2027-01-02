@@ -59,11 +59,14 @@ final class AidenBotAvatarStateTests: XCTestCase {
 
     func testTheActivitySignalPicksTheState() {
         XCTAssertEqual(aidenBotAvatarState(for: .init()), .idle)
-        XCTAssertEqual(aidenBotAvatarState(for: .init(lastTurnFailed: true)), .error, "a failed turn heads to error; the settler decides if it shows")
+        XCTAssertEqual(
+            aidenBotAvatarState(for: .init(lastTurnFailed: true)), .error,
+            "a failed turn heads to error; the settler decides if it shows")
         XCTAssertEqual(aidenBotAvatarState(for: .init(session: .interrupted)), .error)
         XCTAssertEqual(aidenBotAvatarState(for: .init(session: .needsModel)), .error)
         XCTAssertEqual(aidenBotAvatarState(for: .init(session: .paused)), .idle)
-        XCTAssertEqual(aidenBotAvatarState(for: .init(sending: true)), .thinking, "a message on its way shows thought at once")
+        XCTAssertEqual(
+            aidenBotAvatarState(for: .init(sending: true)), .thinking, "a message on its way shows thought at once")
         XCTAssertEqual(aidenBotAvatarState(for: working(nil)), .thinking)
         XCTAssertEqual(aidenBotAvatarState(for: working("preparing")), .thinking)
         XCTAssertEqual(aidenBotAvatarState(for: working("thinking")), .thinking)
@@ -73,7 +76,9 @@ final class AidenBotAvatarStateTests: XCTestCase {
         }
         XCTAssertEqual(aidenBotAvatarState(for: working("editing")), .editing)
         XCTAssertEqual(aidenBotAvatarState(for: working("writing")), .writing)
-        for phase in ["command", "app", "computer", "helper", "remembering", "routine", "working", "a-phase-from-a-newer-mac"] {
+        for phase in [
+            "command", "app", "computer", "helper", "remembering", "routine", "working", "a-phase-from-a-newer-mac",
+        ] {
             XCTAssertEqual(aidenBotAvatarState(for: working(phase)), .tool, phase)
         }
     }
@@ -81,7 +86,8 @@ final class AidenBotAvatarStateTests: XCTestCase {
     func testStreamedTextIsWritingOnlyWhenTheTurnSaysNothingElseOrWrites() {
         XCTAssertEqual(aidenBotAvatarState(for: working(nil, streaming: true)), .writing)
         XCTAssertEqual(aidenBotAvatarState(for: working("writing", streaming: true)), .writing)
-        XCTAssertEqual(aidenBotAvatarState(for: working("thinking", streaming: true)), .thinking, "thinking stays thinking")
+        XCTAssertEqual(
+            aidenBotAvatarState(for: working("thinking", streaming: true)), .thinking, "thinking stays thinking")
         XCTAssertEqual(aidenBotAvatarState(for: working("command", streaming: true)), .tool)
         XCTAssertEqual(aidenBotAvatarState(for: working("reading", streaming: true)), .reading)
     }
@@ -284,8 +290,9 @@ final class AidenBotAvatarStateSettlerTests: XCTestCase {
         XCTAssertEqual(settle(.done, stopping: true), .idle, "a stop that lands as done is still quiet")
         XCTAssertEqual(settle(nil), .idle, "a stream cleared mid-run was abandoned, not finished")
         XCTAssertEqual(AidenBotAvatarStateSettler(signal: .init(stream: nil, isStopping: false), at: 0).shown, .idle)
-        XCTAssertEqual(AidenBotAvatarStateSettler(signal: .init(stream: .done, isStopping: false), at: 0).shown, .idle,
-                       "opening a finished chat shows idle, not done")
+        XCTAssertEqual(
+            AidenBotAvatarStateSettler(signal: .init(stream: .done, isStopping: false), at: 0).shown, .idle,
+            "opening a finished chat shows idle, not done")
     }
 
     func testAnApprovalBetweenTurnsWaitsThenTheTurnEnds() {
@@ -331,8 +338,10 @@ final class AidenBotSpritePoseTests: XCTestCase {
             // From the second loop on: writing's columns join over its first.
             for tick in 0..<40 {
                 let t = period + Double(tick) * period / 40 + 0.0037
-                XCTAssertEqual(AidenBotSpritePose(state: state, elapsed: t), AidenBotSpritePose(state: state, elapsed: t + 3 * period),
-                               "\(state) at \(t) s")
+                XCTAssertEqual(
+                    AidenBotSpritePose(state: state, elapsed: t),
+                    AidenBotSpritePose(state: state, elapsed: t + 3 * period),
+                    "\(state) at \(t) s")
             }
         }
     }
@@ -412,9 +421,10 @@ final class AidenBotSpritePoseTests: XCTestCase {
             if steps.period == nil {
                 XCTAssertEqual(dates.count, 2, "\(state)")
                 let settled = dates[1].timeIntervalSince(start)
-                XCTAssertEqual(AidenBotSpritePose(state: state, elapsed: settled),
-                               AidenBotSpritePose(state: state, elapsed: settled + 60),
-                               "\(state) held a pose it later leaves")
+                XCTAssertEqual(
+                    AidenBotSpritePose(state: state, elapsed: settled),
+                    AidenBotSpritePose(state: state, elapsed: settled + 60),
+                    "\(state) held a pose it later leaves")
             } else {
                 XCTAssertEqual(dates, [start], "\(state) kept animating")
             }
@@ -442,8 +452,9 @@ final class AidenBotSpritePoseTests: XCTestCase {
                     let pose = AidenBotSpritePose(state: state, elapsed: wake)
                     for step in 1..<20 {
                         let t = wake + (until - wake) * Double(step) / 20
-                        XCTAssertEqual(AidenBotSpritePose(state: state, elapsed: t), pose,
-                                       "\(state) changed at \(t) s between wakes at \(wake) and \(until)")
+                        XCTAssertEqual(
+                            AidenBotSpritePose(state: state, elapsed: t), pose,
+                            "\(state) changed at \(t) s between wakes at \(wake) and \(until)")
                     }
                 }
             }
@@ -455,25 +466,33 @@ final class AidenBotSpritePoseTests: XCTestCase {
 final class AidenBotSpriteRenderTests: XCTestCase {
     private struct Pixel: Hashable { let r: UInt8, g: UInt8, b: UInt8, a: UInt8 }
 
-    private func pixels(_ state: AidenBotAvatarState, color: AidenBotAvatarColor, size: CGFloat, scale: CGFloat) throws -> [Pixel] {
+    private func pixels(_ state: AidenBotAvatarState, color: AidenBotAvatarColor, size: CGFloat, scale: CGFloat) throws
+        -> [Pixel]
+    {
         try pixels(AidenBotSpritePose(still: state), color: color, size: size, scale: scale)
     }
 
-    private func pixels(_ pose: AidenBotSpritePose, color: AidenBotAvatarColor, size: CGFloat, scale: CGFloat) throws -> [Pixel] {
+    private func pixels(_ pose: AidenBotSpritePose, color: AidenBotAvatarColor, size: CGFloat, scale: CGFloat) throws
+        -> [Pixel]
+    {
         let view = AidenBotSpriteCanvas(shape: .orb, color: color, size: size, pose: pose)
             .environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: view)
         renderer.scale = scale
         let image = try XCTUnwrap(renderer.cgImage)
-        let width = image.width, height = image.height
+        let width = image.width
+        let height = image.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let context = try XCTUnwrap(CGContext(
-            data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
+        let context = try XCTUnwrap(
+            CGContext(
+                data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return stride(from: 0, to: bytes.count, by: 4).map { Pixel(r: bytes[$0], g: bytes[$0 + 1], b: bytes[$0 + 2], a: bytes[$0 + 3]) }
+        return stride(from: 0, to: bytes.count, by: 4).map {
+            Pixel(r: bytes[$0], g: bytes[$0 + 1], b: bytes[$0 + 2], a: bytes[$0 + 3])
+        }
     }
 
     private func matches(_ pixel: Pixel, _ rgb: UInt32) -> Bool {
@@ -491,7 +510,8 @@ final class AidenBotSpriteRenderTests: XCTestCase {
             for pixel in try pixels(.idle, color: .rose, size: size, scale: scale) {
                 XCTAssertTrue(pixel.a == 0 || pixel.a == 255, "a blended edge at \(size) pt @\(scale)x")
                 if pixel.a == 255 {
-                    XCTAssertTrue(palette.contains { matches(pixel, $0) }, "\(pixel) is not a tone at \(size) pt @\(scale)x")
+                    XCTAssertTrue(
+                        palette.contains { matches(pixel, $0) }, "\(pixel) is not a tone at \(size) pt @\(scale)x")
                 }
             }
         }
@@ -503,7 +523,8 @@ final class AidenBotSpriteRenderTests: XCTestCase {
         let light = AidenBotAvatarColor.sky.spriteTone.light
         XCTAssertTrue(try pixels(.idle, color: .sky, size: 48, scale: 2).contains { $0.a == 255 && matches($0, light) })
         XCTAssertTrue(try pixels(.idle, color: .sky, size: 26, scale: 3).contains { $0.a == 255 && matches($0, light) })
-        XCTAssertFalse(try pixels(.idle, color: .sky, size: 24, scale: 2).contains { $0.a == 255 && matches($0, light) })
+        XCTAssertFalse(
+            try pixels(.idle, color: .sky, size: 24, scale: 2).contains { $0.a == 255 && matches($0, light) })
     }
 
     /// Eyes are `deep` at every size; the small cut's open eye wears a white
@@ -515,7 +536,8 @@ final class AidenBotSpriteRenderTests: XCTestCase {
         let small = try pixels(.idle, color: .rose, size: 24, scale: 2)
         XCTAssertTrue(matches(small[21 * 48 + 18], tone.deep), "\(small[21 * 48 + 18]) is not the deep eye")
         XCTAssertTrue(matches(small[23 * 48 + 20], tone.deep))
-        XCTAssertTrue(matches(small[19 * 48 + 16], AidenBotSprite.smallGlintRGB), "\(small[19 * 48 + 16]) is not the white glint")
+        XCTAssertTrue(
+            matches(small[19 * 48 + 16], AidenBotSprite.smallGlintRGB), "\(small[19 * 48 + 16]) is not the white glint")
         let full = try pixels(.idle, color: .rose, size: 48, scale: 1)
         XCTAssertTrue(matches(full[21 * 48 + 18], tone.deep), "full-size eyes are deep")
     }
@@ -525,14 +547,16 @@ final class AidenBotSpriteRenderTests: XCTestCase {
         let tone = AidenBotAvatarColor.rose.spriteTone
         let shut = AidenBotSpritePose(state: .idle, elapsed: 5.9)
         XCTAssertTrue(shut.eyesShut, "the idle loop's last 3% is the shut frame")
-        XCTAssertFalse(AidenBotSpritePose(state: .idle, elapsed: 5.7).eyesShut, "the blink steps, with no closing frames")
+        XCTAssertFalse(
+            AidenBotSpritePose(state: .idle, elapsed: 5.7).eyesShut, "the blink steps, with no closing frames")
         let faces = [
             ("shut", try pixels(shut, color: .rose, size: 24, scale: 3)),
             ("done", try pixels(.done, color: .rose, size: 24, scale: 2)),
             ("error", try pixels(.error, color: .rose, size: 24, scale: 2)),
         ]
         for (name, face) in faces {
-            XCTAssertFalse(face.contains { $0.a == 255 && matches($0, AidenBotSprite.smallGlintRGB) }, "\(name) shows white")
+            XCTAssertFalse(
+                face.contains { $0.a == 255 && matches($0, AidenBotSprite.smallGlintRGB) }, "\(name) shows white")
             XCTAssertTrue(face.contains { $0.a == 255 && matches($0, tone.deep) }, name)
         }
     }

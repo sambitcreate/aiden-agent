@@ -15,7 +15,7 @@ let package = Package(
         .executable(
             name: "AidenCuaS1FormsHelper",
             targets: ["AidenCuaS1FormsHelper"]
-        )
+        ),
     ],
     targets: [
         .target(
@@ -29,6 +29,6 @@ let package = Package(
             name: "AidenCuaS1FormsCoreTests",
             dependencies: ["AidenCuaS1FormsCore"],
             resources: [.copy("Fixtures")]
-        )
+        ),
     ]
 )

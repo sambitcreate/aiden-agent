@@ -105,12 +105,13 @@ struct AidenScheduledTaskRow: View {
             trailing
                 .padding(.horizontal, AidenSettingsTokens.rowHPadding)
         }
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: icon == nil ? nil : AidenSettingsTokens.iconColumnWidth))
+        .aidenSeparatorInset(
+            AidenSettingsTokens.separatorInset(iconColumn: icon == nil ? nil : AidenSettingsTokens.iconColumnWidth))
     }
 
     @ViewBuilder private var trailing: some View {
         switch status {
-        case let .toggle(isOn, lastRunFailed):
+        case .toggle(let isOn, let lastRunFailed):
             HStack(spacing: AidenSpacing.m) {
                 if lastRunFailed {
                     Text("Failed")
@@ -144,10 +145,14 @@ struct AidenScheduledTaskRow: View {
 
 #Preview("Scheduled task rows") {
     AidenGroupedCard {
-        AidenScheduledTaskRow(name: "Morning briefing", icon: nil, status: .toggle(isOn: true), onOpen: {}, onToggle: { _ in })
+        AidenScheduledTaskRow(
+            name: "Morning briefing", icon: nil, status: .toggle(isOn: true), onOpen: {}, onToggle: { _ in })
         AidenScheduledTaskRow(name: "Triage crash reports", icon: nil, status: .running, onOpen: {}, onToggle: { _ in })
-        AidenScheduledTaskRow(name: "Nightly test sweep", icon: nil, status: .toggle(isOn: false, lastRunFailed: true), onOpen: {}, onToggle: { _ in })
-        AidenScheduledTaskRow(name: "Weekly report", detail: "Off", status: .toggle(isOn: false), onOpen: {}, onToggle: { _ in })
+        AidenScheduledTaskRow(
+            name: "Nightly test sweep", icon: nil, status: .toggle(isOn: false, lastRunFailed: true), onOpen: {},
+            onToggle: { _ in })
+        AidenScheduledTaskRow(
+            name: "Weekly report", detail: "Off", status: .toggle(isOn: false), onOpen: {}, onToggle: { _ in })
     }
     .padding()
 }

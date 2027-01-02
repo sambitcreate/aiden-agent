@@ -22,10 +22,11 @@ final class AidenBotProfileGlanceTests: XCTestCase {
     }
 
     func testHeaderAddsHowLongAgoTheBotWasActiveWhenKnown() throws {
-        let line = try XCTUnwrap(AidenBotProfileGlance.headerLine(
-            machineName: "Studio Mac", sessionState: .idle, paused: false,
-            lastActive: now.addingTimeInterval(-4 * 60), now: now, locale: locale
-        ))
+        let line = try XCTUnwrap(
+            AidenBotProfileGlance.headerLine(
+                machineName: "Studio Mac", sessionState: .idle, paused: false,
+                lastActive: now.addingTimeInterval(-4 * 60), now: now, locale: locale
+            ))
         XCTAssertTrue(line.hasPrefix("Runs on Studio Mac · active "), line)
         XCTAssertTrue(line.contains("4"), line)
     }
@@ -39,24 +40,27 @@ final class AidenBotProfileGlanceTests: XCTestCase {
         let detailObject = try XCTUnwrap(shared["botDetail"] as? [String: Any])
         let detail = try decode(AidenBotDetail.self, detailObject)
         func listed(id: String) throws -> AidenBotSummary {
-            try decode(AidenBotSummary.self, [
-                "id": id, "name": "Listed", "purpose": "",
-                "avatar": ["semantic": ["version": 1, "shape": "hex", "color": "mint"]],
-                "health": "ready", "sessionState": "idle",
-                "createdAt": "2026-11-01T10:00:00.000Z", "updatedAt": "2026-11-01T10:00:00.000Z",
-                "revision": "bot_revision_listed",
-                "lastActiveAt": "2026-11-12T09:00:00.000Z", "lastTurnEnd": "failed",
-            ])
+            try decode(
+                AidenBotSummary.self,
+                [
+                    "id": id, "name": "Listed", "purpose": "",
+                    "avatar": ["semantic": ["version": 1, "shape": "hex", "color": "mint"]],
+                    "health": "ready", "sessionState": "idle",
+                    "createdAt": "2026-11-01T10:00:00.000Z", "updatedAt": "2026-11-01T10:00:00.000Z",
+                    "revision": "bot_revision_listed",
+                    "lastActiveAt": "2026-11-12T09:00:00.000Z", "lastTurnEnd": "failed",
+                ])
         }
 
         let same = AidenBotSummary(detail: detail, listed: try listed(id: detail.id))
         let lastActive = try XCTUnwrap(same.lastActiveAt, "The list's time survives the detail")
         XCTAssertEqual(same.lastTurnEnd, .failed)
         XCTAssertEqual(same.name, detail.name, "Everything else comes from the detail")
-        let line = try XCTUnwrap(AidenBotProfileGlance.headerLine(
-            machineName: "Studio Mac", sessionState: .idle, paused: false,
-            lastActive: same.lastActiveAt, now: lastActive.addingTimeInterval(5 * 60), locale: locale
-        ))
+        let line = try XCTUnwrap(
+            AidenBotProfileGlance.headerLine(
+                machineName: "Studio Mac", sessionState: .idle, paused: false,
+                lastActive: same.lastActiveAt, now: lastActive.addingTimeInterval(5 * 60), locale: locale
+            ))
         XCTAssertTrue(line.hasPrefix("Runs on Studio Mac · active "), line)
 
         let other = AidenBotSummary(detail: detail, listed: try listed(id: detail.id + "_other"))
@@ -91,12 +95,15 @@ final class AidenBotProfileGlanceTests: XCTestCase {
         )
         XCTAssertEqual(moved, later)
         XCTAssertEqual(
-            AidenBotProfileGlance.lastActive(shown: opened, refreshed: try list([try summary(lastActiveAt: "2026-11-29T08:00:00.000Z")])),
+            AidenBotProfileGlance.lastActive(
+                shown: opened, refreshed: try list([try summary(lastActiveAt: "2026-11-29T08:00:00.000Z")])),
             opened.lastActiveAt,
             "An older list never turns the time back"
         )
         XCTAssertEqual(
-            AidenBotProfileGlance.lastActive(shown: opened, refreshed: try list([try summary(id: "bot_2", lastActiveAt: "2026-11-29T12:00:00.000Z")])),
+            AidenBotProfileGlance.lastActive(
+                shown: opened, refreshed: try list([try summary(id: "bot_2", lastActiveAt: "2026-11-29T12:00:00.000Z")])
+            ),
             opened.lastActiveAt,
             "Another Bot's time is never lent"
         )
@@ -113,32 +120,39 @@ final class AidenBotProfileGlanceTests: XCTestCase {
             try AidenRemoteJSONDecoder.decode(AidenRemoteTimestamp.self, from: Data("\"\(text)\"".utf8))
         }
         let entries: [AidenBotSessionEntry] = [
-            .message(AidenBotSessionMessage(
-                id: "m1", role: .user, text: "Hi", createdAt: try stamp("2026-11-29T08:00:00.000Z"), label: nil, interrupted: false
-            )),
+            .message(
+                AidenBotSessionMessage(
+                    id: "m1", role: .user, text: "Hi", createdAt: try stamp("2026-11-29T08:00:00.000Z"), label: nil,
+                    interrupted: false
+                )),
             .memoryUpdate(id: "u1", createdAt: try stamp("2026-11-29T10:30:00.000Z")),
-            .message(AidenBotSessionMessage(
-                id: "m2", role: .assistant, text: "Done", createdAt: try stamp("2026-11-29T10:00:00.000Z"), label: nil, interrupted: false
-            )),
+            .message(
+                AidenBotSessionMessage(
+                    id: "m2", role: .assistant, text: "Done", createdAt: try stamp("2026-11-29T10:00:00.000Z"),
+                    label: nil, interrupted: false
+                )),
             .memoryUpdate(id: "u2", createdAt: nil),
         ]
         let chatTime = try XCTUnwrap(AidenBotProfileGlance.lastActivity(in: entries))
         XCTAssertEqual(chatTime, try stamp("2026-11-29T10:30:00.000Z").date, "The newest thing the chat saw")
         XCTAssertNil(AidenBotProfileGlance.lastActivity(in: []))
 
-        let listed = try decode(AidenBotSummary.self, [
-            "id": "bot_1", "name": "Relay", "purpose": "",
-            "avatar": ["semantic": ["version": 1, "shape": "hex", "color": "mint"]],
-            "health": "ready", "sessionState": "idle",
-            "createdAt": "2026-11-01T10:00:00.000Z", "updatedAt": "2026-11-01T10:00:00.000Z",
-            "revision": "bot_revision_1", "lastActiveAt": "2026-11-28T09:00:00.000Z",
-        ])
+        let listed = try decode(
+            AidenBotSummary.self,
+            [
+                "id": "bot_1", "name": "Relay", "purpose": "",
+                "avatar": ["semantic": ["version": 1, "shape": "hex", "color": "mint"]],
+                "health": "ready", "sessionState": "idle",
+                "createdAt": "2026-11-01T10:00:00.000Z", "updatedAt": "2026-11-01T10:00:00.000Z",
+                "revision": "bot_revision_1", "lastActiveAt": "2026-11-28T09:00:00.000Z",
+            ])
         let opened = listed.lastActive(atLeast: chatTime)
         XCTAssertEqual(opened.lastActiveAt, chatTime)
-        let line = try XCTUnwrap(AidenBotProfileGlance.headerLine(
-            machineName: "Studio Mac", sessionState: .idle, paused: false,
-            lastActive: opened.lastActiveAt, now: chatTime.addingTimeInterval(4 * 60), locale: locale
-        ))
+        let line = try XCTUnwrap(
+            AidenBotProfileGlance.headerLine(
+                machineName: "Studio Mac", sessionState: .idle, paused: false,
+                lastActive: opened.lastActiveAt, now: chatTime.addingTimeInterval(4 * 60), locale: locale
+            ))
         XCTAssertTrue(line.contains("4"), "Minutes since the chat, not a day since the list: \(line)")
 
         let older = try stamp("2026-11-20T09:00:00.000Z").date
@@ -163,17 +177,20 @@ final class AidenBotProfileGlanceTests: XCTestCase {
     }
 
     func testNoMacNameAndNothingToSayGivesNoLine() {
-        XCTAssertNil(AidenBotProfileGlance.headerLine(
-            machineName: "  ", sessionState: nil, paused: false, lastActive: nil, now: now, locale: locale
-        ))
+        XCTAssertNil(
+            AidenBotProfileGlance.headerLine(
+                machineName: "  ", sessionState: nil, paused: false, lastActive: nil, now: now, locale: locale
+            ))
     }
 
     // MARK: Tiles
 
     func testChatIsAlwaysOfferedAndPauseTurnsIntoResume() {
         XCTAssertEqual(AidenBotProfileGlance.actions(offersVoice: false, canPause: false, paused: false), [.chat])
-        XCTAssertEqual(AidenBotProfileGlance.actions(offersVoice: true, canPause: true, paused: false), [.chat, .voice, .pause])
-        XCTAssertEqual(AidenBotProfileGlance.actions(offersVoice: false, canPause: true, paused: true), [.chat, .resume])
+        XCTAssertEqual(
+            AidenBotProfileGlance.actions(offersVoice: true, canPause: true, paused: false), [.chat, .voice, .pause])
+        XCTAssertEqual(
+            AidenBotProfileGlance.actions(offersVoice: false, canPause: true, paused: true), [.chat, .resume])
     }
 
     // MARK: Memory
@@ -181,21 +198,26 @@ final class AidenBotProfileGlanceTests: XCTestCase {
     private func memory(user: [String], notes: [String], readable: Bool = true) throws -> AidenBotMemory {
         func group(_ texts: [String], start: Int) -> [String: Any] {
             [
-                "entries": texts.enumerated().map { ["id": String(format: "%016x", start + $0.offset), "text": $0.element] },
+                "entries": texts.enumerated().map {
+                    ["id": String(format: "%016x", start + $0.offset), "text": $0.element]
+                },
                 "usedChars": texts.reduce(0) { $0 + $1.count }, "limitChars": 2_000, "overBudget": false,
             ]
         }
-        return try decode(AidenBotMemory.self, [
-            "botId": "bot_scout", "revision": "00000000000000aa", "readable": readable,
-            "memory": group(notes, start: 100), "user": group(user, start: 1), "updatedAt": NSNull(),
-        ])
+        return try decode(
+            AidenBotMemory.self,
+            [
+                "botId": "bot_scout", "revision": "00000000000000aa", "readable": readable,
+                "memory": group(notes, start: 100), "user": group(user, start: 1), "updatedAt": NSNull(),
+            ])
     }
 
     func testChipsPutWhatTheBotKnowsAboutThePersonFirstAndCountTheRest() throws {
-        let glance = AidenBotProfileGlance.memoryChips(try memory(
-            user: ["Vegetarian", "Cooks for two"],
-            notes: ["Shops on Saturdays", "No mushrooms", "Likes Thai"]
-        ))
+        let glance = AidenBotProfileGlance.memoryChips(
+            try memory(
+                user: ["Vegetarian", "Cooks for two"],
+                notes: ["Shops on Saturdays", "No mushrooms", "Likes Thai"]
+            ))
         XCTAssertEqual(glance.chips.map(\.text), ["Vegetarian", "Cooks for two", "Shops on Saturdays"])
         XCTAssertEqual(glance.more, 2)
     }
@@ -212,7 +234,8 @@ final class AidenBotProfileGlanceTests: XCTestCase {
             AidenBotProfileGlance.memoryStatus(try memory(user: ["Vegetarian"], notes: [], readable: false)),
             .unreadable
         )
-        XCTAssertEqual(AidenBotProfileGlance.memoryStatus(try memory(user: [], notes: [], readable: false)), .unreadable)
+        XCTAssertEqual(
+            AidenBotProfileGlance.memoryStatus(try memory(user: [], notes: [], readable: false)), .unreadable)
         XCTAssertEqual(AidenBotProfileGlance.memoryStatus(try memory(user: [], notes: [])), .empty)
         XCTAssertEqual(AidenBotProfileGlance.memoryStatus(try memory(user: ["  "], notes: [])), .empty)
         XCTAssertEqual(AidenBotProfileGlance.memoryStatus(nil), .unknown)
@@ -223,7 +246,8 @@ final class AidenBotProfileGlanceTests: XCTestCase {
             AidenBotProfileGlance.memoryStatus(try memory(user: ["Vegetarian"], notes: ["A", "B", "C", "D"])),
             .remembers(more: 2)
         )
-        XCTAssertEqual(AidenBotProfileGlance.memoryStatus(try memory(user: ["Vegetarian"], notes: [])), .remembers(more: 0))
+        XCTAssertEqual(
+            AidenBotProfileGlance.memoryStatus(try memory(user: ["Vegetarian"], notes: [])), .remembers(more: 0))
     }
 
     // MARK: Can use
@@ -232,19 +256,21 @@ final class AidenBotProfileGlanceTests: XCTestCase {
         func option(_ id: String, _ label: String, available: Bool = true) -> [String: Any] {
             ["id": id, "label": label, "available": available]
         }
-        return try decode(AidenBotCapabilityCatalog.self, [
-            "revision": "catalog_1",
-            "providers": [],
-            "fileScopes": [
-                ["id": "scope_home", "label": "Its own folder", "available": true, "kind": "bot_home"],
-                ["id": "scope_full", "label": "Your whole Mac", "available": false, "kind": "full_mac"],
-            ],
-            "shellAvailable": shell,
-            "connections": [option("conn_reminders", "Reminders"), option("conn_mail", "Mail", available: false)],
-            "skills": [option("skill_notes", "Notes")],
-            "skillsEnabled": skillsEnabled,
-            "otherCapabilities": [option("cap_web", "Web search")],
-        ])
+        return try decode(
+            AidenBotCapabilityCatalog.self,
+            [
+                "revision": "catalog_1",
+                "providers": [],
+                "fileScopes": [
+                    ["id": "scope_home", "label": "Its own folder", "available": true, "kind": "bot_home"],
+                    ["id": "scope_full", "label": "Your whole Mac", "available": false, "kind": "full_mac"],
+                ],
+                "shellAvailable": shell,
+                "connections": [option("conn_reminders", "Reminders"), option("conn_mail", "Mail", available: false)],
+                "skills": [option("skill_notes", "Notes")],
+                "skillsEnabled": skillsEnabled,
+                "otherCapabilities": [option("cap_web", "Web search")],
+            ])
     }
 
     private func access(custom: [String: Any]? = nil) throws -> AidenBotAccessView {
@@ -275,7 +301,8 @@ final class AidenBotProfileGlanceTests: XCTestCase {
     }
 
     func testSkillsAndShellStayOffWhenTheMacTurnedThemOff() throws {
-        let items = AidenBotProfileGlance.canUseItems(access: try access(), catalog: try catalog(shell: false, skillsEnabled: false))
+        let items = AidenBotProfileGlance.canUseItems(
+            access: try access(), catalog: try catalog(shell: false, skillsEnabled: false))
         XCTAssertFalse(items.contains { $0.id == "shell" || $0.id == "skill_notes" })
     }
 

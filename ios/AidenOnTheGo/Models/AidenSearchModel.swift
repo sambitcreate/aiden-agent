@@ -146,14 +146,18 @@ final class AidenSearchModel {
         let text = trimmedQuery
         guard searchesBots, !text.isEmpty else { return [] }
         let current = machines().filter { !$0.isBlocked }
-        let names = Dictionary(current.map { (Self.key($0.instanceId, $0.deviceId), $0.name) }, uniquingKeysWith: { first, _ in first })
+        let names = Dictionary(
+            current.map { (Self.key($0.instanceId, $0.deviceId), $0.name) }, uniquingKeysWith: { first, _ in first })
         let rank = Dictionary(current.enumerated().map { ($1.instanceId, $0) }, uniquingKeysWith: { first, _ in first })
         let input = chatInput()
         var loaded: [AidenHostObjectID: (bot: AidenBotSummary, machine: String)] = [:]
-        for snapshot in input.snapshots where !snapshot.isBlocked && !input.hiddenMachines.contains(snapshot.instanceId) {
+        for snapshot in input.snapshots where !snapshot.isBlocked && !input.hiddenMachines.contains(snapshot.instanceId)
+        {
             guard let machine = names[Self.key(snapshot.instanceId, snapshot.deviceId)] else { continue }
             for bot in snapshot.bots {
-                loaded[AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: bot.id)] = (bot, machine)
+                loaded[
+                    AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: bot.id)] =
+                    (bot, machine)
             }
         }
         var found: [AidenHostObjectID: AidenSearchBotResult] = [:]
@@ -169,8 +173,10 @@ final class AidenSearchModel {
                 matchedConversation: true
             )
         }
-        for (id, entry) in loaded where found[id] == nil
-            && entry.bot.name.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+        for (id, entry) in loaded
+        where found[id] == nil
+            && entry.bot.name.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        {
             found[id] = AidenSearchBotResult(
                 id: id,
                 name: entry.bot.name,
@@ -196,7 +202,10 @@ final class AidenSearchModel {
     var unsearchedMachines: [String] {
         guard searchesBots, isSearching else { return [] }
         return machines()
-            .filter { $0.canReadBots && !$0.isBlocked && (skippedMachines.contains($0.instanceId) || failedMachines.contains($0.instanceId)) }
+            .filter {
+                $0.canReadBots && !$0.isBlocked
+                    && (skippedMachines.contains($0.instanceId) || failedMachines.contains($0.instanceId))
+            }
             .map(\.name)
     }
 
@@ -244,7 +253,8 @@ final class AidenSearchModel {
     /// once per row.
     func chatDetails() -> AidenSearchChatDetails {
         AidenSearchChatDetails(
-            machineNames: Dictionary(machines().map { ($0.instanceId, $0.name) }, uniquingKeysWith: { first, _ in first }),
+            machineNames: Dictionary(
+                machines().map { ($0.instanceId, $0.name) }, uniquingKeysWith: { first, _ in first }),
             snapshots: chatInput().snapshots
         )
     }
@@ -264,8 +274,9 @@ final class AidenSearchModel {
         let text = trimmedQuery
         let all = machines()
         if !text.isEmpty, let answered, answered.query == text,
-           answered.machines == Self.askable(in: all),
-           now().timeIntervalSince(answered.at) < Self.answerLifetime {
+            answered.machines == Self.askable(in: all),
+            now().timeIntervalSince(answered.at) < Self.answerLifetime
+        {
             return
         }
         // The same query asked again (the drawer reopening after the answer
@@ -381,12 +392,16 @@ final class AidenSearchModel {
         Set(machines.filter { $0.canReadBots && !$0.isConnected }.map(\.instanceId))
     }
 
-    private static func hits(from items: [AidenBotConversationItem], on machine: AidenSearchMachine) -> [AidenSearchBotHit] {
+    private static func hits(from items: [AidenBotConversationItem], on machine: AidenSearchMachine)
+        -> [AidenSearchBotHit]
+    {
         // A Bot has one durable chat, so a Bot is one hit.
         aidenCanonicalBotConversations(items).map { item in
             AidenSearchBotHit(
-                id: AidenHostObjectID(instanceId: machine.instanceId, deviceId: machine.deviceId, objectId: item.chatId),
-                botID: AidenHostObjectID(instanceId: machine.instanceId, deviceId: machine.deviceId, objectId: item.botId),
+                id: AidenHostObjectID(
+                    instanceId: machine.instanceId, deviceId: machine.deviceId, objectId: item.chatId),
+                botID: AidenHostObjectID(
+                    instanceId: machine.instanceId, deviceId: machine.deviceId, objectId: item.botId),
                 machineName: machine.name,
                 title: item.title.isEmpty ? String(localized: "Untitled conversation") : item.title,
                 preview: item.preview?.isEmpty == false ? item.preview : nil,
@@ -397,7 +412,9 @@ final class AidenSearchModel {
 
     /// Newest first, then the machines' order, so the list never depends on
     /// which machine answered first.
-    private static func merged(_ hits: [String: [AidenSearchBotHit]], order: [AidenSearchMachine]) -> [AidenSearchBotHit] {
+    private static func merged(_ hits: [String: [AidenSearchBotHit]], order: [AidenSearchMachine])
+        -> [AidenSearchBotHit]
+    {
         let rank = Dictionary(order.enumerated().map { ($1.instanceId, $0) }, uniquingKeysWith: { first, _ in first })
         return hits.values.flatMap { $0 }.sorted { left, right in
             if left.updatedAt != right.updatedAt { return left.updatedAt > right.updatedAt }
@@ -420,9 +437,10 @@ extension AidenSearchMachine {
     @MainActor
     static func machines(
         in coordinator: AidenRemoteCoordinator,
-        preferences: AidenMachinePreferencesStore = .shared
+        preferences: AidenMachinePreferencesStore? = nil
     ) -> [AidenSearchMachine] {
-        coordinator.hosts.ordered.filter { !preferences.isHidden($0.instanceId) }.map { connection in
+        let preferences = preferences ?? .shared
+        return coordinator.hosts.ordered.filter { !preferences.isHidden($0.instanceId) }.map { connection in
             let instanceId = connection.instanceId
             let deviceId = connection.installation.deviceId
             return AidenSearchMachine(
@@ -439,7 +457,8 @@ extension AidenSearchMachine {
                     do {
                         let client = try coordinator.remoteClient(for: context)
                         // The text goes as a query item, never in the path.
-                        let page = try await client.botConversations(query: AidenBotConversationQuery(query: query, limit: AidenBotWire.maxConversationPage))
+                        let page = try await client.botConversations(
+                            query: AidenBotConversationQuery(query: query, limit: AidenBotWire.maxConversationPage))
                         guard coordinator.isLive(context) else { throw AidenRemoteClientError.installationChanged }
                         return page.conversations
                     } catch {

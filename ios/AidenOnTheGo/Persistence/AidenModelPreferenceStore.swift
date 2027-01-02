@@ -41,9 +41,10 @@ final class AidenModelPreferenceStore: @unchecked Sendable {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.snapshotKey),
-           data.count <= Self.maximumSnapshotBytes,
-           let decoded = try? JSONDecoder().decode(Snapshot.self, from: data),
-           decoded.version == 1 {
+            data.count <= Self.maximumSnapshotBytes,
+            let decoded = try? JSONDecoder().decode(Snapshot.self, from: data),
+            decoded.version == 1
+        {
             snapshot = Snapshot(
                 selections: decoded.selections.filter { instanceID, entry in
                     Self.isSafeID(instanceID) && Self.isSafe(entry)
@@ -51,8 +52,9 @@ final class AidenModelPreferenceStore: @unchecked Sendable {
                 chatSelections: decoded.chatSelections?
                     .filter { instanceID, _ in Self.isSafeID(instanceID) }
                     .mapValues { entries in
-                        Array(entries.filter { Self.isSafeID($0.chatId) && Self.isSafe($0.entry) }
-                            .prefix(Self.maximumChatSelections))
+                        Array(
+                            entries.filter { Self.isSafeID($0.chatId) && Self.isSafe($0.entry) }
+                                .prefix(Self.maximumChatSelections))
                     }
                     .filter { !$0.value.isEmpty }
             )
@@ -119,7 +121,8 @@ final class AidenModelPreferenceStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let existing = snapshot.chatSelections?[instanceID],
-              let stored = existing.first(where: { $0.chatId == chatID }) else { return }
+            let stored = existing.first(where: { $0.chatId == chatID })
+        else { return }
         // A newer pick made while a send was pending stays.
         if let selection, stored.entry != Self.entry(selection) { return }
         var next = snapshot
@@ -140,7 +143,8 @@ final class AidenModelPreferenceStore: @unchecked Sendable {
 
     private static func entry(_ selection: AidenChatModelSelection) -> Entry? {
         guard let providerId = selection.providerId, isSafeID(providerId),
-              let modelId = selection.modelId, isSafeID(modelId) else { return nil }
+            let modelId = selection.modelId, isSafeID(modelId)
+        else { return nil }
         return Entry(
             providerId: providerId,
             modelId: modelId,
@@ -154,7 +158,8 @@ final class AidenModelPreferenceStore: @unchecked Sendable {
 
     private func persistLocked(_ next: Snapshot) {
         guard let data = try? JSONEncoder().encode(next),
-              data.count <= Self.maximumSnapshotBytes else { return }
+            data.count <= Self.maximumSnapshotBytes
+        else { return }
         snapshot = next
         defaults.set(data, forKey: Self.snapshotKey)
     }

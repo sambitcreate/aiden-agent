@@ -122,7 +122,8 @@ enum AidenCumulativeReplyText {
         let checked = min(receivedUTF8Count, joinCheckBytes)
         let incomingTail = utf8[utf8.index(join, offsetBy: -checked)..<join]
         guard incomingTail.elementsEqual(receivedTail(checked)),
-              let suffix = String(utf8[join...]) else { return .replace }
+            let suffix = String(utf8[join...])
+        else { return .replace }
         return .append(suffix)
     }
 }

@@ -31,21 +31,31 @@ public struct FoundationModelsTitleService: Sendable {
 
         let session = LanguageModelSession(
             model: SystemLanguageModel.default,
-            instructions: Instructions("""
-            Write short, concrete titles for coding conversations.
-            Use only facts present in the prompt. Never add a prefix or explanation.
-            """)
+            instructions: Instructions(
+                """
+                Write short, concrete titles for coding conversations.
+                Use only facts present in the prompt. Never add a prefix or explanation.
+                """)
         )
 
         do {
-            let response = try await session.respond(
-                to: Prompt(prompt),
-                generating: GeneratedChatTitle.self,
-                options: GenerationOptions(
+            #if compiler(>=6.4)
+                let options = GenerationOptions(
+                    samplingMode: .greedy,
+                    temperature: 0.1,
+                    maximumResponseTokens: 32
+                )
+            #else
+                let options = GenerationOptions(
                     sampling: .greedy,
                     temperature: 0.1,
                     maximumResponseTokens: 32
                 )
+            #endif
+            let response = try await session.respond(
+                to: Prompt(prompt),
+                generating: GeneratedChatTitle.self,
+                options: options
             )
             let title = response.content.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else {

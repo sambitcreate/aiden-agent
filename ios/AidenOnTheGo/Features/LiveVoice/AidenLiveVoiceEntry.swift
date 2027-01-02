@@ -10,10 +10,11 @@ struct AidenLiveVoiceTarget: Equatable {
     @MainActor
     static func picked(by picker: AidenNewWorkPicker, in coordinator: AidenRemoteCoordinator) -> AidenLiveVoiceTarget? {
         guard let machine = picker.pickedMachine,
-              let connection = coordinator.hosts.connection(for: machine.id),
-              connection.connectionState == .connected,
-              !connection.isRevoked,
-              connection.installation.hasNegotiatedAccess(to: .liveVoice) else { return nil }
+            let connection = coordinator.hosts.connection(for: machine.id),
+            connection.connectionState == .connected,
+            !connection.isRevoked,
+            connection.installation.hasNegotiatedAccess(to: .liveVoice)
+        else { return nil }
         return AidenLiveVoiceTarget(instanceId: connection.instanceId, name: connection.installation.name)
     }
 }
@@ -66,27 +67,31 @@ final class AidenLiveVoiceLauncher {
     /// Screenshots open the demo's call straight away; a real call never opens itself.
     func openDemoOnLaunch(_ target: AidenLiveVoiceTarget?, coordinator: AidenRemoteCoordinator) {
         #if DEBUG
-        guard let target, AidenDemoLiveVoice.opensOnLaunch, !didAutoOpen, AidenDemoLiveVoice.isDemo(coordinator, target) else { return }
-        didAutoOpen = true
-        open(target, coordinator: coordinator)
+            guard let target, AidenDemoLiveVoice.opensOnLaunch, !didAutoOpen,
+                AidenDemoLiveVoice.isDemo(coordinator, target)
+            else { return }
+            didAutoOpen = true
+            open(target, coordinator: coordinator)
         #endif
     }
 
-    static func model(for target: AidenLiveVoiceTarget, coordinator: AidenRemoteCoordinator) -> AidenLiveVoiceCallModel? {
+    static func model(for target: AidenLiveVoiceTarget, coordinator: AidenRemoteCoordinator) -> AidenLiveVoiceCallModel?
+    {
         #if DEBUG
-        if AidenDemoLiveVoice.isDemo(coordinator, target) {
-            return AidenLiveVoiceCallModel(
-                machineName: target.name,
-                transport: AidenDemoLiveVoiceTransport(
-                    endsWithTimeLimit: AidenDemoLiveVoice.endsOnItsOwn,
-                    longReply: AidenDemoLiveVoice.longReply
-                ),
-                audio: AidenDemoLiveVoiceAudio()
-            )
-        }
+            if AidenDemoLiveVoice.isDemo(coordinator, target) {
+                return AidenLiveVoiceCallModel(
+                    machineName: target.name,
+                    transport: AidenDemoLiveVoiceTransport(
+                        endsWithTimeLimit: AidenDemoLiveVoice.endsOnItsOwn,
+                        longReply: AidenDemoLiveVoice.longReply
+                    ),
+                    audio: AidenDemoLiveVoiceAudio()
+                )
+            }
         #endif
         guard let context = try? coordinator.ownerContext(for: target.instanceId),
-              let client = try? coordinator.remoteClient(for: context) else { return nil }
+            let client = try? coordinator.remoteClient(for: context)
+        else { return nil }
         return AidenLiveVoiceCallModel(machineName: target.name, transport: client, audio: AidenLiveVoiceAudioEngine())
     }
 }

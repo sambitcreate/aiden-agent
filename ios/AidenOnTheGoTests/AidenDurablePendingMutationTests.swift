@@ -156,7 +156,9 @@ final class AidenDurablePendingMutationTests: XCTestCase {
 
         // Retry enters inFlight(previouslyUnknown: true), then receives a definite 403 capability_denied.
         XCTAssertEqual(engine.beginRetry(now: attempt.createdAt.addingTimeInterval(10)), .started(attempt))
-        XCTAssertTrue(engine.isUncertain, "Retrying an already-unknown attempt stays uncertain for concurrent load() reconciliation")
+        XCTAssertTrue(
+            engine.isUncertain,
+            "Retrying an already-unknown attempt stays uncertain for concurrent load() reconciliation")
         let retryFailure = engine.resolveFailure(
             matching: attempt.id,
             error: try durableTestServerError(403, "capability_denied")

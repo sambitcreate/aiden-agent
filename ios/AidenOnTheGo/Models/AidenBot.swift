@@ -8,15 +8,18 @@ enum AidenBotContractError: Error, Equatable, LocalizedError {
         switch self {
         case .invalidCombination("no available provider and model"):
             String(
-                localized: "Set up a provider and model on your paired computer. In Aiden Agent, open Settings → Providers, connect or refresh a provider, and make at least one chat model available. Then tap Try Again."
+                localized:
+                    "Set up a provider and model on your paired computer. In Aiden Agent, open Settings → Providers, connect or refresh a provider, and make at least one chat model available. Then tap Try Again."
             )
         case .invalidCombination("unavailable custom access"):
             String(
-                localized: "One or more selected AI, Files, Connections, or Skills are no longer available. Review this Bot’s access choices and try again."
+                localized:
+                    "One or more selected AI, Files, Connections, or Skills are no longer available. Review this Bot’s access choices and try again."
             )
         case .invalidField, .invalidCombination:
             String(
-                localized: "Aiden Agent returned Bot information this version of Aiden On The Go can’t use. Update Aiden Agent and Aiden On The Go, then try again."
+                localized:
+                    "Aiden Agent returned Bot information this version of Aiden On The Go can’t use. Update Aiden Agent and Aiden On The Go, then try again."
             )
         }
     }
@@ -136,7 +139,7 @@ enum AidenBotWire {
         maxLength: Int,
         allowEmpty: Bool
     ) throws {
-        guard (allowEmpty || !value.isEmpty), value.unicodeScalars.count <= maxLength else {
+        guard allowEmpty || !value.isEmpty, value.unicodeScalars.count <= maxLength else {
             throw AidenBotContractError.invalidField(field)
         }
     }
@@ -231,7 +234,7 @@ enum AidenBotSemanticAvatar: Codable, Equatable, Sendable {
 
     var recipe: AidenBotAvatarRecipe {
         switch self {
-        case let .recipe(value): value
+        case .recipe(let value): value
         }
     }
 
@@ -272,8 +275,9 @@ struct AidenBotAvatarAsset: Codable, Equatable, Sendable {
         height = try values.decode(Int.self, forKey: .height)
         byteSize = try values.decode(Int.self, forKey: .byteSize)
         guard width == 512,
-              height == 512,
-              (1...AidenBotWire.maxAvatarBytes).contains(byteSize) else {
+            height == 512,
+            (1...AidenBotWire.maxAvatarBytes).contains(byteSize)
+        else {
             throw AidenBotContractError.invalidField("avatar.asset")
         }
     }
@@ -414,8 +418,10 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
         rawLastTurnEnd = try AidenBotWire.optional(String.self, from: values, forKey: .rawLastTurnEnd)
             .map { String($0.prefix(64)) }
         // Archive was replaced by Delete in revision 25 (as the host parser).
-        guard try decoder.container(keyedBy: AidenDynamicCodingKey.self)
-            .allKeys.contains(where: { $0.stringValue == "archivedAt" }) == false else {
+        guard
+            try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+                .allKeys.contains(where: { $0.stringValue == "archivedAt" }) == false
+        else {
             throw AidenBotContractError.invalidField("archivedAt")
         }
         let createdTimestamp = try values.decode(AidenRemoteTimestamp.self, forKey: .createdAt)
@@ -427,10 +433,12 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
             forKey: .revision,
             maxLength: AidenRemoteProtocol.maxIdentifierLength
         )
-        guard AidenRemoteTimestamp.isOrdered(
-            createdAt: createdTimestamp,
-            updatedAt: updatedTimestamp
-        ) else {
+        guard
+            AidenRemoteTimestamp.isOrdered(
+                createdAt: createdTimestamp,
+                updatedAt: updatedTimestamp
+            )
+        else {
             throw AidenBotContractError.invalidCombination("bot timestamps")
         }
     }
@@ -477,7 +485,9 @@ struct AidenBotList: Codable, Equatable, Sendable {
     let maxBots: Int
     let messaging: AidenBotMessagingSettings?
 
-    init(bots: [AidenBotSummary], maxBots: Int = AidenBotWire.maxBots, messaging: AidenBotMessagingSettings? = nil) throws {
+    init(bots: [AidenBotSummary], maxBots: Int = AidenBotWire.maxBots, messaging: AidenBotMessagingSettings? = nil)
+        throws
+    {
         guard Self.isValid(bots: bots, maxBots: maxBots) else {
             throw AidenBotContractError.invalidField("bots")
         }
@@ -598,10 +608,12 @@ struct AidenBotDetail: Codable, Equatable, Identifiable, Sendable {
         guard access.botId == id else {
             throw AidenBotContractError.invalidCombination("bot detail identity/state")
         }
-        guard AidenRemoteTimestamp.isOrdered(
-            createdAt: createdTimestamp,
-            updatedAt: updatedTimestamp
-        ) else {
+        guard
+            AidenRemoteTimestamp.isOrdered(
+                createdAt: createdTimestamp,
+                updatedAt: updatedTimestamp
+            )
+        else {
             throw AidenBotContractError.invalidCombination("bot timestamps")
         }
     }
@@ -678,9 +690,11 @@ struct AidenBotCreateRequest: Codable, Equatable, Sendable {
         access: AidenBotAccessUpdate? = nil
     ) throws {
         try AidenBotWire.validateString(name, field: "name", maxLength: AidenBotWire.maxNameLength, allowEmpty: false)
-        try AidenBotWire.validateString(purpose, field: "purpose", maxLength: AidenBotWire.maxPurposeLength, allowEmpty: true)
+        try AidenBotWire.validateString(
+            purpose, field: "purpose", maxLength: AidenBotWire.maxPurposeLength, allowEmpty: true)
         if let instructions {
-            try AidenBotWire.validateString(instructions, field: "instructions", maxLength: AidenBotWire.maxInstructionsLength, allowEmpty: false)
+            try AidenBotWire.validateString(
+                instructions, field: "instructions", maxLength: AidenBotWire.maxInstructionsLength, allowEmpty: false)
         }
         self.name = name
         self.purpose = purpose
@@ -739,12 +753,24 @@ struct AidenBotIdentityPatch: Codable, Equatable, Sendable {
         chatActivity: AidenBotChatActivity? = nil,
         botMessaging: AidenBotMessagingPatch? = nil
     ) throws {
-        guard name != nil || purpose != nil || instructions != nil || avatar != nil || chatActivity != nil || botMessaging != nil else {
+        guard
+            name != nil || purpose != nil || instructions != nil || avatar != nil || chatActivity != nil
+                || botMessaging != nil
+        else {
             throw AidenBotContractError.invalidCombination("empty identity patch")
         }
-        if let name { try AidenBotWire.validateString(name, field: "name", maxLength: AidenBotWire.maxNameLength, allowEmpty: false) }
-        if let purpose { try AidenBotWire.validateString(purpose, field: "purpose", maxLength: AidenBotWire.maxPurposeLength, allowEmpty: true) }
-        if let instructions { try AidenBotWire.validateString(instructions, field: "instructions", maxLength: AidenBotWire.maxInstructionsLength, allowEmpty: false) }
+        if let name {
+            try AidenBotWire.validateString(
+                name, field: "name", maxLength: AidenBotWire.maxNameLength, allowEmpty: false)
+        }
+        if let purpose {
+            try AidenBotWire.validateString(
+                purpose, field: "purpose", maxLength: AidenBotWire.maxPurposeLength, allowEmpty: true)
+        }
+        if let instructions {
+            try AidenBotWire.validateString(
+                instructions, field: "instructions", maxLength: AidenBotWire.maxInstructionsLength, allowEmpty: false)
+        }
         self.name = name
         self.purpose = purpose
         self.instructions = instructions
@@ -782,7 +808,10 @@ struct AidenBotIdentityPatch: Codable, Equatable, Sendable {
         }
         botMessaging = try AidenBotWire.optional(AidenBotMessagingPatch.self, from: values, forKey: .botMessaging)
         chatActivity = try values.decodeIfPresent(AidenBotChatActivity.self, forKey: .chatActivity)
-        guard name != nil || purpose != nil || instructions != nil || avatar != nil || chatActivity != nil || botMessaging != nil else {
+        guard
+            name != nil || purpose != nil || instructions != nil || avatar != nil || chatActivity != nil
+                || botMessaging != nil
+        else {
             throw AidenBotContractError.invalidCombination("empty identity patch")
         }
     }
@@ -846,11 +875,13 @@ struct AidenBotConversationItem: Codable, Equatable, Identifiable, Sendable {
             forKey: .revision,
             maxLength: AidenRemoteProtocol.maxIdentifierLength
         )
-        guard AidenRemoteTimestamp.isOrdered(
-                  createdAt: createdTimestamp,
-                  updatedAt: updatedTimestamp
-              ),
-              !canRespondToApproval || activityState == .waitingForApproval else {
+        guard
+            AidenRemoteTimestamp.isOrdered(
+                createdAt: createdTimestamp,
+                updatedAt: updatedTimestamp
+            ),
+            !canRespondToApproval || activityState == .waitingForApproval
+        else {
             throw AidenBotContractError.invalidCombination("conversation activity/timestamps")
         }
     }
@@ -874,7 +905,8 @@ struct AidenBotConversationPage: Codable, Equatable, Sendable {
             maxLength: AidenRemoteProtocol.maxIdentifierLength
         )
         guard conversations.count <= AidenBotWire.maxConversationPage,
-              Set(conversations.map(\.chatId)).count == conversations.count else {
+            Set(conversations.map(\.chatId)).count == conversations.count
+        else {
             throw AidenBotContractError.invalidField("conversations")
         }
     }
@@ -952,7 +984,9 @@ struct AidenBotChatCreateRequest: Codable, Equatable, Sendable {
         guard (providerId == nil) == (modelId == nil) else {
             throw AidenBotContractError.invalidCombination("chat provider/model override")
         }
-        if let providerId { try AidenBotWire.validateString(providerId, field: "providerId", maxLength: 256, allowEmpty: false) }
+        if let providerId {
+            try AidenBotWire.validateString(providerId, field: "providerId", maxLength: 256, allowEmpty: false)
+        }
         if let modelId { try AidenBotWire.validateString(modelId, field: "modelId", maxLength: 512, allowEmpty: false) }
         self.providerId = providerId
         self.modelId = modelId
@@ -1011,9 +1045,10 @@ struct AidenBotChatCreateResponse: Codable, Equatable, Sendable {
             )
         }
         guard (chat.providerId == nil) == (chat.modelId == nil),
-              chat.messages.count <= AidenBotWire.maxChatMessages,
-              chat.updatedAt >= chat.createdAt,
-              chat.titlePending != false else {
+            chat.messages.count <= AidenBotWire.maxChatMessages,
+            chat.updatedAt >= chat.createdAt,
+            chat.titlePending != false
+        else {
             throw AidenBotContractError.invalidCombination("bot chat projection")
         }
         for message in chat.messages {
@@ -1116,7 +1151,8 @@ struct AidenBotProviderOption: Codable, Equatable, Identifiable, Sendable {
         available = try values.decode(Bool.self, forKey: .available)
         models = try values.decode([AidenBotModelOption].self, forKey: .models)
         guard models.count <= AidenBotWire.maxModels,
-              Set(models.map(\.id)).count == models.count else {
+            Set(models.map(\.id)).count == models.count
+        else {
             throw AidenBotContractError.invalidField("models")
         }
     }
@@ -1144,28 +1180,31 @@ struct AidenBotCapabilityCatalog: Codable, Equatable, Sendable {
         shellAvailable = try values.decode(Bool.self, forKey: .shellAvailable)
         connections = try values.decode([AidenBotCapabilityOption].self, forKey: .connections)
         skills = try values.decode([AidenBotCapabilityOption].self, forKey: .skills)
-        skillsEnabled = values.contains(.skillsEnabled)
+        skillsEnabled =
+            values.contains(.skillsEnabled)
             ? try values.decode(Bool.self, forKey: .skillsEnabled) : true
         otherCapabilities = try values.decode([AidenBotCapabilityOption].self, forKey: .otherCapabilities)
 
         guard providers.count <= AidenBotWire.maxProviders,
-              providers.reduce(0, { $0 + $1.models.count }) <= AidenBotWire.maxAggregateModels,
-              fileScopes.count <= AidenBotWire.maxFileScopes,
-              connections.count <= AidenBotWire.maxConnections,
-              skills.count <= AidenBotWire.maxSkills,
-              otherCapabilities.count <= AidenBotWire.maxOtherCapabilities,
-              Set(providers.map(\.id)).count == providers.count,
-              Set(fileScopes.map(\.id)).count == fileScopes.count,
-              Set(connections.map(\.id)).count == connections.count,
-              Set(skills.map(\.id)).count == skills.count,
-              Set(otherCapabilities.map(\.id)).count == otherCapabilities.count else {
+            providers.reduce(0, { $0 + $1.models.count }) <= AidenBotWire.maxAggregateModels,
+            fileScopes.count <= AidenBotWire.maxFileScopes,
+            connections.count <= AidenBotWire.maxConnections,
+            skills.count <= AidenBotWire.maxSkills,
+            otherCapabilities.count <= AidenBotWire.maxOtherCapabilities,
+            Set(providers.map(\.id)).count == providers.count,
+            Set(fileScopes.map(\.id)).count == fileScopes.count,
+            Set(connections.map(\.id)).count == connections.count,
+            Set(skills.map(\.id)).count == skills.count,
+            Set(otherCapabilities.map(\.id)).count == otherCapabilities.count
+        else {
             throw AidenBotContractError.invalidField("capability catalog")
         }
     }
 
     func contains(_ selection: AidenBotCustomSelection) -> Bool {
         guard let provider = providers.first(where: { $0.id == selection.providerId }),
-              provider.models.contains(where: { $0.id == selection.modelId }) else {
+            provider.models.contains(where: { $0.id == selection.modelId })
+        else {
             return false
         }
         return Set(selection.fileScopeIds).isSubset(of: Set(fileScopes.map(\.id)))
@@ -1183,7 +1222,8 @@ struct AidenBotCapabilityCatalog: Codable, Equatable, Sendable {
     // still prohibit adding an unavailable choice and the Mac enforces saved ownership.
     func containsAvailable(_ selection: AidenBotCustomSelection) -> Bool {
         guard containsAvailable(providerId: selection.providerId, modelId: selection.modelId),
-              !selection.shellEnabled || shellAvailable else {
+            !selection.shellEnabled || shellAvailable
+        else {
             return false
         }
         return Set(selection.fileScopeIds).isSubset(of: Set(fileScopes.filter(\.available).map(\.id)))
@@ -1199,7 +1239,8 @@ struct AidenBotCapabilityCatalog: Codable, Equatable, Sendable {
 
     func containsAvailable(providerId: String, modelId: String) -> Bool {
         guard let provider = providers.first(where: { $0.id == providerId }),
-              provider.available else {
+            provider.available
+        else {
             return false
         }
         return provider.models.contains(where: { $0.id == modelId && $0.available })
@@ -1369,7 +1410,7 @@ enum AidenBotAccessUpdate: Codable, Equatable, Sendable {
 
     var catalogRevision: String {
         switch self {
-        case let .full(catalogRevision, _, _), let .custom(catalogRevision, _, _):
+        case .full(let catalogRevision, _, _), .custom(let catalogRevision, _, _):
             return catalogRevision
         }
     }
@@ -1378,14 +1419,14 @@ enum AidenBotAccessUpdate: Codable, Equatable, Sendable {
         switch self {
         case .full:
             return nil
-        case let .custom(_, selection, _):
+        case .custom(_, let selection, _):
             return selection
         }
     }
 
     var visionSelection: AidenBotModelSelection? {
         switch self {
-        case let .full(_, _, selection), let .custom(_, _, selection): selection
+        case .full(_, _, let selection), .custom(_, _, let selection): selection
         }
     }
 
@@ -1401,7 +1442,8 @@ enum AidenBotAccessUpdate: Codable, Equatable, Sendable {
         switch mode {
         case .full:
             guard try values.decode(Bool.self, forKey: .confirmedForeground),
-                  !values.contains(.custom) else {
+                !values.contains(.custom)
+            else {
                 throw AidenBotContractError.invalidCombination("full access update")
             }
             let providerId = try AidenBotWire.optionalString(values, forKey: .providerId, maxLength: 256)
@@ -1421,8 +1463,9 @@ enum AidenBotAccessUpdate: Codable, Equatable, Sendable {
             )
         case .custom:
             guard !values.contains(.confirmedForeground),
-                  !values.contains(.providerId),
-                  !values.contains(.modelId) else {
+                !values.contains(.providerId),
+                !values.contains(.modelId)
+            else {
                 throw AidenBotContractError.invalidCombination("custom access update")
             }
             self = .custom(
@@ -1441,14 +1484,14 @@ enum AidenBotAccessUpdate: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .full(catalogRevision, selection, visionSelection):
+        case .full(let catalogRevision, let selection, let visionSelection):
             try values.encode(AidenBotAccessMode.full, forKey: .accessMode)
             try values.encode(catalogRevision, forKey: .catalogRevision)
             try values.encode(true, forKey: .confirmedForeground)
             try values.encodeIfPresent(selection?.providerId, forKey: .providerId)
             try values.encodeIfPresent(selection?.modelId, forKey: .modelId)
             try values.encode(visionSelection, forKey: .visionModel)
-        case let .custom(catalogRevision, selection, visionSelection):
+        case .custom(let catalogRevision, let selection, let visionSelection):
             try values.encode(AidenBotAccessMode.custom, forKey: .accessMode)
             try values.encode(catalogRevision, forKey: .catalogRevision)
             try values.encode(selection, forKey: .custom)
@@ -1467,10 +1510,11 @@ struct AidenBotAvatarUpload: Codable, Equatable, Sendable {
 
     init(mimeType: AidenBotAvatarUploadMimeType, data: String) throws {
         guard data.count <= AidenBotWire.maxAvatarBase64Length,
-              let decoded = Data(base64Encoded: data),
-              !decoded.isEmpty,
-              decoded.count <= AidenBotWire.maxAvatarBytes,
-              decoded.base64EncodedString() == data else {
+            let decoded = Data(base64Encoded: data),
+            !decoded.isEmpty,
+            decoded.count <= AidenBotWire.maxAvatarBytes,
+            decoded.base64EncodedString() == data
+        else {
             throw AidenBotContractError.invalidField("avatar.data")
         }
         self.mimeType = mimeType
@@ -1483,10 +1527,11 @@ struct AidenBotAvatarUpload: Codable, Equatable, Sendable {
         mimeType = try values.decode(AidenBotAvatarUploadMimeType.self, forKey: .mimeType)
         data = try values.decode(String.self, forKey: .data)
         guard data.count <= AidenBotWire.maxAvatarBase64Length,
-              let decoded = Data(base64Encoded: data),
-              !decoded.isEmpty,
-              decoded.count <= AidenBotWire.maxAvatarBytes,
-              decoded.base64EncodedString() == data else {
+            let decoded = Data(base64Encoded: data),
+            !decoded.isEmpty,
+            decoded.count <= AidenBotWire.maxAvatarBytes,
+            decoded.base64EncodedString() == data
+        else {
             throw AidenBotContractError.invalidField("avatar.data")
         }
     }

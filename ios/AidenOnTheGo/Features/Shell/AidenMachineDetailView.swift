@@ -126,7 +126,8 @@ struct AidenMachineDetailView: View {
             statusLine(row)
 
             AidenGroupedCard {
-                ForEach(AidenMachineDetailFacts.facts(for: row, openChats: inboxStore?.openChatCount(on: instanceId))) { fact in
+                ForEach(AidenMachineDetailFacts.facts(for: row, openChats: inboxStore?.openChatCount(on: instanceId))) {
+                    fact in
                     AidenSettingsRow(title: "\(fact.title)", accessory: .value("\(fact.value)"))
                 }
                 if row.offersReconnectNow {
@@ -141,11 +142,17 @@ struct AidenMachineDetailView: View {
                 }
             }
 
-            AidenSettingsSection(footer: "A hidden computer stays paired. Its chats, approvals and questions leave Chats and the Inbox; open it any time from Computers.") {
-                AidenSettingsRow(title: "Hide from Inbox", accessory: .toggle(Binding(
-                    get: { row.isHidden },
-                    set: { model.setHidden(instanceId, $0) }
-                )))
+            AidenSettingsSection(
+                footer:
+                    "A hidden computer stays paired. Its chats, approvals and questions leave Chats and the Inbox; open it any time from Computers."
+            ) {
+                AidenSettingsRow(
+                    title: "Hide from Inbox",
+                    accessory: .toggle(
+                        Binding(
+                            get: { row.isHidden },
+                            set: { model.setHidden(instanceId, $0) }
+                        )))
             }
 
             keepAwakeSlot(row)
@@ -214,7 +221,11 @@ struct AidenMachineDetailView: View {
 
     private func moreMenu(_ row: AidenMachineRow) -> some View {
         Menu {
-            Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
+            Button {
+                editing = true
+            } label: {
+                Label("Edit", systemImage: "pencil")
+            }
             if row.isSelected {
                 Label("Default computer", systemImage: "checkmark")
             } else {
@@ -253,14 +264,20 @@ struct AidenMachineDetailView: View {
 
     private var keepAwakeAccessory: AidenSettingsAccessory {
         guard let isOn = keepAwake.isOn else { return .loadingToggle }
-        return .toggle(Binding(
-            get: { isOn },
-            set: { keepAwake.setEnabled($0, transport: keepAwakeTransport()) }
-        ))
+        return .toggle(
+            Binding(
+                get: { isOn },
+                set: { keepAwake.setEnabled($0, transport: keepAwakeTransport()) }
+            ))
     }
 
     private var keepAwakeFooter: String {
-        var lines = [String(localized: "Stops idle sleep while a chat answers or a check runs, so Bots and chats keep going. The display can still sleep, and closing a laptop's lid still puts it to sleep.")]
+        var lines = [
+            String(
+                localized:
+                    "Stops idle sleep while a chat answers or a check runs, so Bots and chats keep going. The display can still sleep, and closing a laptop's lid still puts it to sleep."
+            )
+        ]
         if let error = keepAwake.errorMessage {
             lines.append(error)
         } else if keepAwake.isHoldingAwake {
@@ -272,7 +289,8 @@ struct AidenMachineDetailView: View {
     private func keepAwakeDisabledReason(_ row: AidenMachineRow) -> String? {
         if row.status != .online { return AidenKeepAwakeModel.notConnected }
         if !hasAccess(.scheduleWrite) {
-            return String(localized: "This phone can read this setting but not change it. Pair it again to allow changes.")
+            return String(
+                localized: "This phone can read this setting but not change it. Pair it again to allow changes.")
         }
         return nil
     }
@@ -292,7 +310,8 @@ struct AidenMachineDetailView: View {
     /// older than revision 71 (no `host`), or `aiden serve`, which answers 404.
     private func keepAwakeTransport() -> (any AidenKeepAwakeTransport)? {
         guard let row = model.row(instanceId), row.status == .online,
-              let host = row.host, !host.isHeadlessServer, hasAccess(.scheduleRead) else { return nil }
+            let host = row.host, !host.isHeadlessServer, hasAccess(.scheduleRead)
+        else { return nil }
         return try? coordinator.remoteClient(for: coordinator.ownerContext(for: instanceId))
     }
 
@@ -322,7 +341,9 @@ struct AidenMachineDetailView: View {
         // only "did not answer" when the selection itself went through.
         failure = model.failureMessage(
             for: outcome,
-            fallback: String(localized: "The computer did not answer. It is now the default computer, and you can reconnect from here.")
+            fallback: String(
+                localized:
+                    "The computer did not answer. It is now the default computer, and you can reconnect from here.")
         )
     }
 
@@ -338,6 +359,7 @@ struct AidenMachineDetailView: View {
         case .busy, .cancelled, .stale:
             break
         }
-        failure = model.failureMessage(for: outcome, fallback: String(localized: "The computer is still paired. Try again in a moment."))
+        failure = model.failureMessage(
+            for: outcome, fallback: String(localized: "The computer is still paired. Try again in a moment."))
     }
 }

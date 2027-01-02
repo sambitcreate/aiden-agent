@@ -129,7 +129,7 @@ struct AidenChatScrollObserver: UIViewRepresentable {
                 },
                 scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
                     Self.reportObservedMetrics(for: self)
-                }
+                },
             ]
             reportMetrics()
         }

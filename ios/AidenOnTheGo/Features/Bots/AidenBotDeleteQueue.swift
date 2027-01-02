@@ -84,7 +84,7 @@ final class AidenBotDeleteQueue {
     ) {
         Task { @MainActor in
             let outcome = await delete(key, name: name, operation: operation)
-            if case let .refused(message) = outcome { report(message) }
+            if case .refused(let message) = outcome { report(message) }
             completion(outcome)
         }
     }

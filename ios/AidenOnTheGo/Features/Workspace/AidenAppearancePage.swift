@@ -21,14 +21,21 @@ struct AidenAppearancePage: View {
                 AidenThemeGrid(appearance: appearance)
             }
 
-            AidenGroupedCard(footer: "Adds the end of a reply to the Live Activity on the Lock Screen. Off, it shows only how the run is going. The same switch as Notifications → Show reply text on Lock Screen.") {
+            AidenGroupedCard(
+                footer:
+                    "Adds the end of a reply to the Live Activity on the Lock Screen. Off, it shows only how the run is going. The same switch as Notifications → Show reply text on Lock Screen."
+            ) {
                 AidenSettingsRow(
                     icon: "lock",
                     title: "Lock Screen excerpts",
-                    accessory: .toggle(Binding(
-                        get: { AidenLockScreenExcerpts.isOn(in: notificationPreferences) },
-                        set: { notificationPreferences = AidenLockScreenExcerpts.setting($0, in: notificationPreferences) }
-                    ))
+                    accessory: .toggle(
+                        Binding(
+                            get: { AidenLockScreenExcerpts.isOn(in: notificationPreferences) },
+                            set: {
+                                notificationPreferences = AidenLockScreenExcerpts.setting(
+                                    $0, in: notificationPreferences)
+                            }
+                        ))
                 )
                 .accessibilityIdentifier("settings.appearance.lockScreenExcerpts")
             }
@@ -150,7 +157,8 @@ struct AidenAmbientBackgroundSection: View {
     }
 
     static func footer(lowPowerMode: Bool) -> String {
-        let base = "A soft light behind Home that shows when work runs, finishes or needs you. Still with Reduce Motion, Reduce Transparency or VoiceOver."
+        let base =
+            "A soft light behind Home that shows when work runs, finishes or needs you. Still with Reduce Motion, Reduce Transparency or VoiceOver."
         return base + (lowPowerMode ? " Off now, while Low Power Mode is on." : " Off in Low Power Mode.")
     }
 }

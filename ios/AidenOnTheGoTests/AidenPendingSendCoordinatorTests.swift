@@ -56,40 +56,54 @@ final class AidenPendingSendCoordinatorTests: XCTestCase {
         // 2. Expired retry window (>= 24h) -> false
         XCTAssertFalse(coordinator.canRetry(inputs: baseline, now: now.addingTimeInterval(24 * 60 * 60)))
         // 3. Disconnected -> false
-        XCTAssertFalse(coordinator.canRetry(inputs: .init(
-            isConnected: false, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
-            isRestoringStream: false, hasActiveStream: false, isStreaming: false
-        ), now: now))
+        XCTAssertFalse(
+            coordinator.canRetry(
+                inputs: .init(
+                    isConnected: false, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
+                    isRestoringStream: false, hasActiveStream: false, isStreaming: false
+                ), now: now))
         // 4. Owner not live -> false
-        XCTAssertFalse(coordinator.canRetry(inputs: .init(
-            isConnected: true, isOwnerLive: false, isStarting: false, isSubmittingRunInput: false,
-            isRestoringStream: false, hasActiveStream: false, isStreaming: false
-        ), now: now))
+        XCTAssertFalse(
+            coordinator.canRetry(
+                inputs: .init(
+                    isConnected: true, isOwnerLive: false, isStarting: false, isSubmittingRunInput: false,
+                    isRestoringStream: false, hasActiveStream: false, isStreaming: false
+                ), now: now))
         // 5. Starting -> false
-        XCTAssertFalse(coordinator.canRetry(inputs: .init(
-            isConnected: true, isOwnerLive: true, isStarting: true, isSubmittingRunInput: false,
-            isRestoringStream: false, hasActiveStream: false, isStreaming: false
-        ), now: now))
+        XCTAssertFalse(
+            coordinator.canRetry(
+                inputs: .init(
+                    isConnected: true, isOwnerLive: true, isStarting: true, isSubmittingRunInput: false,
+                    isRestoringStream: false, hasActiveStream: false, isStreaming: false
+                ), now: now))
         // 6. Submitting run input -> false
-        XCTAssertFalse(coordinator.canRetry(inputs: .init(
-            isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: true,
-            isRestoringStream: false, hasActiveStream: false, isStreaming: false
-        ), now: now))
+        XCTAssertFalse(
+            coordinator.canRetry(
+                inputs: .init(
+                    isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: true,
+                    isRestoringStream: false, hasActiveStream: false, isStreaming: false
+                ), now: now))
         // 7. Restoring stream -> false
-        XCTAssertFalse(coordinator.canRetry(inputs: .init(
-            isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
-            isRestoringStream: true, hasActiveStream: false, isStreaming: false
-        ), now: now))
+        XCTAssertFalse(
+            coordinator.canRetry(
+                inputs: .init(
+                    isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
+                    isRestoringStream: true, hasActiveStream: false, isStreaming: false
+                ), now: now))
         // 8. Active stream blocks a fresh turn retry
-        XCTAssertFalse(coordinator.canRetry(inputs: .init(
-            isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
-            isRestoringStream: false, hasActiveStream: true, isStreaming: false
-        ), now: now))
+        XCTAssertFalse(
+            coordinator.canRetry(
+                inputs: .init(
+                    isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
+                    isRestoringStream: false, hasActiveStream: true, isStreaming: false
+                ), now: now))
         // 9. Streaming blocks a fresh turn retry
-        XCTAssertFalse(coordinator.canRetry(inputs: .init(
-            isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
-            isRestoringStream: false, hasActiveStream: false, isStreaming: true
-        ), now: now))
+        XCTAssertFalse(
+            coordinator.canRetry(
+                inputs: .init(
+                    isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
+                    isRestoringStream: false, hasActiveStream: false, isStreaming: true
+                ), now: now))
 
         // Run-input pending send (streamId != nil) IS retryable while streaming/activeStream.
         try await coordinator.discard(session: session)
@@ -104,10 +118,12 @@ final class AidenPendingSendCoordinatorTests: XCTestCase {
         )
         try await coordinator.persistBeforeSend(runInputAttempt, session: session)
         coordinator.adoptPersistedAttempt(runInputAttempt)
-        XCTAssertTrue(coordinator.canRetry(inputs: .init(
-            isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
-            isRestoringStream: false, hasActiveStream: true, isStreaming: true
-        ), now: now))
+        XCTAssertTrue(
+            coordinator.canRetry(
+                inputs: .init(
+                    isConnected: true, isOwnerLive: true, isStarting: false, isSubmittingRunInput: false,
+                    isRestoringStream: false, hasActiveStream: true, isStreaming: true
+                ), now: now))
     }
 
     func testScheduleRateLimitedSendRetryEnforcesMaxBudgetOfThreeAndRotatesKeys() async throws {

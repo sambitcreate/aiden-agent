@@ -13,10 +13,14 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testOfflineRecoveryOffersSwitchingOrPairAgainWhenRetryIsUnsafe() throws {
         let forgotten = try alertServerError(401, code: "authentication_required")
         for error in [URLError(.cannotConnectToHost) as Error, AidenServerTrustError.publicKeyPinMismatch, forgotten] {
-            let coordinator = AidenRemoteCoordinator(installationStore: AidenInstallationStore(keychain: AidenRecoveryMemoryKeychain()))
+            let coordinator = AidenRemoteCoordinator(
+                installationStore: AidenInstallationStore(keychain: AidenRecoveryMemoryKeychain()))
             let issue = AidenConnectionIssue.classify(error)
-            let host = UIHostingController(rootView:
-                AidenConnectionRecoveryView(coordinator: coordinator, issue: issue, switchConnection: {}, pairAgain: {})
+            let host = UIHostingController(
+                rootView:
+                    AidenConnectionRecoveryView(
+                        coordinator: coordinator, issue: issue, switchConnection: {}, pairAgain: {}
+                    )
                     .environment(AidenHapticCenter())
                     .environment(\.colorScheme, .light)
             )
@@ -40,7 +44,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
             let recognition = VNRecognizeTextRequest()
             recognition.recognitionLevel = .accurate
             try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([recognition])
-            let raw = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            let raw = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
+                separator: " ")
             let text = raw.lowercased()
             // A forgotten device offers one way back, Pair again, so VoiceOver hears no duplicate.
             XCTAssertEqual(text.contains("switch connection"), !issue.pairAgain, "\(issue.title): \(text)")
@@ -52,7 +57,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     @MainActor
     func testExternalVoiceLinkHasNoRecordingAuthorityAndForgedProvenanceIsRejected() throws {
-        let external = try XCTUnwrap(AidenDeepLink.request(from: URL(string: "aiden-otg://new-chat-voice?instance=mac&workspace=workspace")!))
+        let external = try XCTUnwrap(
+            AidenDeepLink.request(from: URL(string: "aiden-otg://new-chat-voice?instance=mac&workspace=workspace")!))
         XCTAssertEqual(external.destination, .newChat)
         XCTAssertFalse(external.startsVoice)
         for query in ["internal=true", "trusted=1", "startsVoice=true", "action=voice"] {
@@ -63,8 +69,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
     @MainActor
     func testExternalNewChatWaitsForReadinessThenOffersConsentOnlyOnce() throws {
         let queue = AidenExternalNewChatQueue()
-        let request = try XCTUnwrap(AidenDeepLink.request(from: URL(string: "aiden-otg://new-chat-voice?instance=mac&workspace=project")!))
-        let entry = AidenExternalNewChatQueue.Entry(request: request, origin: nil, instanceID: "mac", deviceID: "phone", pairedAt: Date())
+        let request = try XCTUnwrap(
+            AidenDeepLink.request(from: URL(string: "aiden-otg://new-chat-voice?instance=mac&workspace=project")!))
+        let entry = AidenExternalNewChatQueue.Entry(
+            request: request, origin: nil, instanceID: "mac", deviceID: "phone", pairedAt: Date())
         queue.receive(entry)
         var presentations = 0
         for _ in 0..<3 {
@@ -84,8 +92,9 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testNewerNavigationAndRevocationDiscardWaitingNewChatRequests() throws {
         let queue = AidenExternalNewChatQueue()
         func entry(_ workspace: String) -> AidenExternalNewChatQueue.Entry {
-            .init(request: .init(destination: .newChat, instanceId: "mac", workspaceId: workspace, startsVoice: false),
-                  origin: nil, instanceID: "mac", deviceID: "phone", pairedAt: Date())
+            .init(
+                request: .init(destination: .newChat, instanceId: "mac", workspaceId: workspace, startsVoice: false),
+                origin: nil, instanceID: "mac", deviceID: "phone", pairedAt: Date())
         }
         queue.receive(entry("older"))
         XCTAssertNil(queue.takeIfReady(false, isValid: { _ in true }))
@@ -115,30 +124,48 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let consent = AidenNewChatLinkConsent()
         let now = Date()
         func target(_ workspace: String = "workspace") -> AidenNewChatLinkConsent.Target {
-            .init(instanceID: "mac", deviceID: "phone", pairedAt: now, installationName: "My Mac",
-                  workspaceID: workspace, workspaceName: workspace, origin: nil, startsVoice: false, createdAt: now)
+            .init(
+                instanceID: "mac", deviceID: "phone", pairedAt: now, installationName: "My Mac",
+                workspaceID: workspace, workspaceName: workspace, origin: nil, startsVoice: false, createdAt: now)
         }
         var creates = 0
         let cancelled = target()
         XCTAssertTrue(consent.propose(cancelled))
         XCTAssertFalse(consent.propose(target("other")))
         consent.invalidate()
-        let cancelledResult = await consent.perform(id: cancelled.id, isValid: { true }) { _ in creates += 1; return 1 }
+        let cancelledResult = await consent.perform(
+            id: cancelled.id, isValid: { true },
+            operation: { _ in
+                creates += 1
+                return 1
+            })
         XCTAssertNil(cancelledResult)
         let stale = target()
         XCTAssertTrue(consent.propose(stale))
-        let staleResult = await consent.perform(id: stale.id, isValid: { false }) { _ in creates += 1; return 1 }
+        let staleResult = await consent.perform(
+            id: stale.id, isValid: { false },
+            operation: { _ in
+                creates += 1
+                return 1
+            })
         XCTAssertNil(staleResult)
         XCTAssertEqual(creates, 0)
         let accepted = target()
         XCTAssertTrue(consent.propose(accepted))
-        let result = await consent.perform(id: accepted.id, isValid: { true }) { frozen in
-            XCTAssertEqual(frozen.workspaceID, "workspace")
-            creates += 1
-            let duplicate = await consent.perform(id: accepted.id, isValid: { true }) { _ in creates += 1; return 2 }
-            XCTAssertNil(duplicate)
-            return 1
-        }
+        let result = await consent.perform(
+            id: accepted.id, isValid: { true },
+            operation: { frozen in
+                XCTAssertEqual(frozen.workspaceID, "workspace")
+                creates += 1
+                let duplicate = await consent.perform(
+                    id: accepted.id, isValid: { true },
+                    operation: { _ in
+                        creates += 1
+                        return 2
+                    })
+                XCTAssertNil(duplicate)
+                return 1
+            })
         XCTAssertEqual(result, 1)
         XCTAssertEqual(creates, 1)
     }
@@ -147,20 +174,28 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testNewChatConsentDropsLateResultsAndExpiredApproval() async {
         let consent = AidenNewChatLinkConsent()
         let now = Date()
-        let target = AidenNewChatLinkConsent.Target(instanceID: "mac", deviceID: "phone", pairedAt: now,
+        let target = AidenNewChatLinkConsent.Target(
+            instanceID: "mac", deviceID: "phone", pairedAt: now,
             installationName: "My Mac", workspaceID: "workspace", workspaceName: "Project", origin: nil,
             startsVoice: false, createdAt: now)
         _ = consent.propose(target)
         var creates = 0
-        let expired = await consent.perform(id: target.id, now: now.addingTimeInterval(60), isValid: { true }) { _ in creates += 1; return 1 }
+        let expired = await consent.perform(
+            id: target.id, now: now.addingTimeInterval(60), isValid: { true },
+            operation: { _ in
+                creates += 1
+                return 1
+            })
         XCTAssertNil(expired)
         XCTAssertEqual(creates, 0)
         _ = consent.propose(target)
-        let late = await consent.perform(id: target.id, isValid: { true }) { _ in
-            creates += 1
-            consent.invalidate() // Revocation/background/navigation won while the request was suspended.
-            return 1
-        }
+        let late = await consent.perform(
+            id: target.id, isValid: { true },
+            operation: { _ in
+                creates += 1
+                consent.invalidate()  // Revocation/background/navigation won while the request was suspended.
+                return 1
+            })
         XCTAssertNil(late)
         XCTAssertEqual(creates, 1)
     }
@@ -168,7 +203,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testDiagnosticVocabularyIsClosedAndContentFree() {
         XCTAssertEqual(
             Set(AidenDiagnosticArea.allCases.map(\.rawValue)),
-            Set(["connection", "authentication", "contract", "cache", "stream", "speech", "notification", "liveActivity", "priorTermination", "app"])
+            Set([
+                "connection", "authentication", "contract", "cache", "stream", "speech", "notification", "liveActivity",
+                "priorTermination", "app",
+            ])
         )
         XCTAssertTrue(AidenDiagnosticEvent.allCases.contains(.contractRejected))
         XCTAssertTrue(AidenDiagnosticEvent.allCases.contains(.keyboardReachMissed))
@@ -208,12 +246,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
         try await DiagnosticsTestScope.$current.withValue(scope) {
             AidenNativeActivityURLProtocol.handler = { request in
-                let response = try XCTUnwrap(HTTPURLResponse(
-                    url: try XCTUnwrap(request.url),
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: ["Content-Type": "image/gif"]
-                ))
+                let response = try XCTUnwrap(
+                    HTTPURLResponse(
+                        url: try XCTUnwrap(request.url),
+                        statusCode: 200,
+                        httpVersion: nil,
+                        headerFields: ["Content-Type": "image/gif"]
+                    ))
                 return (response, Data("GIF89a".utf8))
             }
             do {
@@ -222,16 +261,17 @@ final class AidenNativeIntegrationTests: XCTestCase {
             } catch AidenRemoteClientError.invalidResponse {}
 
             AidenNativeActivityURLProtocol.handler = { request in
-                let response = try XCTUnwrap(HTTPURLResponse(
-                    url: try XCTUnwrap(request.url),
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: [
-                        "Content-Type": "image/png",
-                        "Cache-Control": "public",
-                        "X-Content-Type-Options": "nosniff",
-                    ]
-                ))
+                let response = try XCTUnwrap(
+                    HTTPURLResponse(
+                        url: try XCTUnwrap(request.url),
+                        statusCode: 200,
+                        httpVersion: nil,
+                        headerFields: [
+                            "Content-Type": "image/png",
+                            "Cache-Control": "public",
+                            "X-Content-Type-Options": "nosniff",
+                        ]
+                    ))
                 return (response, Data([137, 80, 78, 71, 13, 10, 26, 10]))
             }
             do {
@@ -244,9 +284,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         }
 
         XCTAssertEqual(records.count, 2)
-        XCTAssertTrue(records.allSatisfy {
-            $0.0 == .contract && $0.1 == .contractRejected && $0.2 == .failed && $0.3 == .invalidResponse
-        })
+        XCTAssertTrue(
+            records.allSatisfy {
+                $0.0 == .contract && $0.1 == .contractRejected && $0.2 == .failed && $0.3 == .invalidResponse
+            })
     }
 
     @MainActor
@@ -258,16 +299,18 @@ final class AidenNativeIntegrationTests: XCTestCase {
             streamID: "stream-shared",
             startedAt: Date()
         )
-        XCTAssertTrue(AidenRemoteLiveActivityManager.matches(
-            attributes,
-            instanceID: "instance-a",
-            streamID: "stream-shared"
-        ))
-        XCTAssertFalse(AidenRemoteLiveActivityManager.matches(
-            attributes,
-            instanceID: "instance-b",
-            streamID: "stream-shared"
-        ))
+        XCTAssertTrue(
+            AidenRemoteLiveActivityManager.matches(
+                attributes,
+                instanceID: "instance-a",
+                streamID: "stream-shared"
+            ))
+        XCTAssertFalse(
+            AidenRemoteLiveActivityManager.matches(
+                attributes,
+                instanceID: "instance-b",
+                streamID: "stream-shared"
+            ))
     }
 
     func testIntentCatalogContainsOnlyBoundedDisplayNamesAndStableIDs() throws {
@@ -283,11 +326,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
             for: "instance-1"
         )
 
-        XCTAssertEqual(store.load(), AidenIntentCatalogSnapshot(
-            installations: [.init(id: "instance-1", name: "Studio Mac")],
-            workspaces: [.init(id: "workspace-1", instanceId: "instance-1", name: "Aiden")],
-            activeInstallationId: "instance-1"
-        ))
+        XCTAssertEqual(
+            store.load(),
+            AidenIntentCatalogSnapshot(
+                installations: [.init(id: "instance-1", name: "Studio Mac")],
+                workspaces: [.init(id: "workspace-1", instanceId: "instance-1", name: "Aiden")],
+                activeInstallationId: "instance-1"
+            ))
         let data = try XCTUnwrap(defaults.data(forKey: "aiden.intent-catalog.v1"))
         let serialized = try XCTUnwrap(String(data: data, encoding: .utf8)).lowercased()
         for forbidden in ["https://", "credential", "token", "pin", "/users/"] {
@@ -319,20 +364,22 @@ final class AidenNativeIntegrationTests: XCTestCase {
             AidenWorkspaceIntentEntity(workspaceId: "shared-id", instanceId: "instance-1", name: "First").id,
             AidenWorkspaceIntentEntity(workspaceId: "shared-id", instanceId: "instance-2", name: "Second").id
         )
-        let serialized = try XCTUnwrap(String(
-            data: try XCTUnwrap(defaults.data(forKey: "aiden.intent-catalog.v1")),
-            encoding: .utf8
-        ))
+        let serialized = try XCTUnwrap(
+            String(
+                data: try XCTUnwrap(defaults.data(forKey: "aiden.intent-catalog.v1")),
+                encoding: .utf8
+            ))
         XCTAssertFalse(serialized.contains("../../secret"))
         XCTAssertFalse(serialized.contains("Orphan"))
     }
 
     func testDeepLinksCarryOnlyStableIdentifiersAndRejectAmbiguousInput() throws {
-        let newChat = try XCTUnwrap(AidenDeepLink.newChatURL(
-            instanceId: "instance-1",
-            workspaceId: "workspace-1",
-            startsVoice: true
-        ))
+        let newChat = try XCTUnwrap(
+            AidenDeepLink.newChatURL(
+                instanceId: "instance-1",
+                workspaceId: "workspace-1",
+                startsVoice: true
+            ))
         XCTAssertEqual(
             AidenDeepLink.request(from: newChat),
             AidenNavigationRequest(
@@ -370,7 +417,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let bare = try XCTUnwrap(URL(string: "aiden-otg://bot/bot:ops.1/chat"))
         XCTAssertEqual(AidenDeepLink.request(from: bare)?.destination, .botChat("bot:ops.1"))
         XCTAssertNil(AidenDeepLink.request(from: bare)?.instanceId)
-        XCTAssertEqual(AidenDeepLink.request(from: URL(string: "AIDEN-OTG://BOT/b1/chat")!)?.destination, .botChat("b1"))
+        XCTAssertEqual(
+            AidenDeepLink.request(from: URL(string: "AIDEN-OTG://BOT/b1/chat")!)?.destination, .botChat("b1"))
 
         for rejected in [
             "aiden-otg://bot/b1",
@@ -489,11 +537,12 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testLiveActivityStateEncodedBeforeFreshnessChipsStillDecodes() throws {
         // Activities persisted by an older build have no `toolCallCount`.
-        let legacy = Data("""
-        {"sessionID":"chat-1","sessionTitle":"Chat","status":"usingTool",
-         "currentActivity":"Using tool","responseExcerpt":"","startedAt":0,
-         "updatedAt":12,"isStale":false,"isFinal":false}
-        """.utf8)
+        let legacy = Data(
+            """
+            {"sessionID":"chat-1","sessionTitle":"Chat","status":"usingTool",
+             "currentActivity":"Using tool","responseExcerpt":"","startedAt":0,
+             "updatedAt":12,"isStale":false,"isFinal":false}
+            """.utf8)
         let decoded = try JSONDecoder().decode(AgentRunActivityAttributes.ContentState.self, from: legacy)
         XCTAssertEqual(decoded.toolCallCount, 0)
         XCTAssertEqual(decoded.status, .usingTool)
@@ -546,7 +595,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testFinishedLiveActivityIsNeverPresentedAsStaleWaiting() {
         let start = Date(timeIntervalSince1970: 1_000)
         let waiting = AgentRunActivityStateReducer.waitingForApproval(
-            state: AgentRunActivityStateReducer.initialState(sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
+            state: AgentRunActivityStateReducer.initialState(
+                sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
             now: start + 1
         )
         let done = AgentRunActivityStateReducer.final(
@@ -560,11 +610,12 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testStaleWaitingStateWithoutActivityLineFallsBackToWaitingTitle() throws {
         // State persisted by an older build: no `toolCallCount`, empty activity line.
-        let legacy = Data("""
-        {"sessionID":"chat-1","sessionTitle":"Chat","status":"waitingForApproval",
-         "currentActivity":"","responseExcerpt":"","startedAt":0,
-         "updatedAt":12,"isStale":true,"isFinal":false}
-        """.utf8)
+        let legacy = Data(
+            """
+            {"sessionID":"chat-1","sessionTitle":"Chat","status":"waitingForApproval",
+             "currentActivity":"","responseExcerpt":"","startedAt":0,
+             "updatedAt":12,"isStale":true,"isFinal":false}
+            """.utf8)
         let decoded = try JSONDecoder().decode(AgentRunActivityAttributes.ContentState.self, from: legacy)
         XCTAssertEqual(
             AgentRunStalePresentation.copy(for: decoded, systemMarkedStale: false),
@@ -599,7 +650,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(p.compactStatus, AgentRunActivityStatus.runningCommand.compactTitle)
         XCTAssertNil(p.detail)
         XCTAssertEqual(
-            AgentRunTextPresentation.make(state: liveState(status: .thinking, activity: ""), systemMarkedStale: false).status,
+            AgentRunTextPresentation.make(state: liveState(status: .thinking, activity: ""), systemMarkedStale: false)
+                .status,
             "Thinking"
         )
     }
@@ -613,7 +665,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(reading.status, "Latest status shown")
         XCTAssertEqual(reading.compactStatus, "Latest")
         XCTAssertEqual(reading.timing, .updated(at: updated))
-        let waiting = AgentRunTextPresentation.make(state: liveState(status: .waitingForApproval), systemMarkedStale: true)
+        let waiting = AgentRunTextPresentation.make(
+            state: liveState(status: .waitingForApproval), systemMarkedStale: true)
         XCTAssertEqual(waiting.status, "Waiting for approval · Open to answer")
     }
 
@@ -627,7 +680,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(done.detail, "All 12 tests pass.")
         XCTAssertEqual(done.timing, .none)
         XCTAssertNil(
-            AgentRunTextPresentation.make(state: liveState(status: .complete, isFinal: true), systemMarkedStale: false).detail
+            AgentRunTextPresentation.make(state: liveState(status: .complete, isFinal: true), systemMarkedStale: false)
+                .detail
         )
         XCTAssertEqual(
             AgentRunTextPresentation.make(
@@ -637,11 +691,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
             "Mac went to sleep"
         )
         XCTAssertEqual(
-            AgentRunTextPresentation.make(state: liveState(status: .failed, isFinal: true), systemMarkedStale: false).status,
+            AgentRunTextPresentation.make(state: liveState(status: .failed, isFinal: true), systemMarkedStale: false)
+                .status,
             "Failed"
         )
         XCTAssertEqual(
-            AgentRunTextPresentation.make(state: liveState(status: .cancelled, isFinal: true), systemMarkedStale: false).status,
+            AgentRunTextPresentation.make(state: liveState(status: .cancelled, isFinal: true), systemMarkedStale: false)
+                .status,
             "Stopped"
         )
     }
@@ -657,7 +713,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertNil(AgentRunActivityStateReducer.toolStarted(name: "bash", state: waiting).approval)
         XCTAssertNil(AgentRunActivityStateReducer.reasoning("", state: waiting).approval)
         XCTAssertNil(
-            AgentRunActivityStateReducer.final(status: .complete, activity: "Done", state: waiting, errorSummary: nil).approval
+            AgentRunActivityStateReducer.final(status: .complete, activity: "Done", state: waiting, errorSummary: nil)
+                .approval
         )
         let denied = AgentRunActivityStateReducer.answered(decision: .deny, state: waiting)
         XCTAssertNil(denied.approval)
@@ -681,11 +738,12 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testStateWithoutApprovalTargetDecodesWithoutActions() throws {
         // Encoded by a build before approval targets existed.
-        let json = Data("""
-        {"sessionID":"chat-1","sessionTitle":"Chat","status":"waitingForApproval",
-         "currentActivity":"Needs your approval","responseExcerpt":"","startedAt":0,
-         "updatedAt":12,"isStale":false,"isFinal":false,"toolCallCount":1}
-        """.utf8)
+        let json = Data(
+            """
+            {"sessionID":"chat-1","sessionTitle":"Chat","status":"waitingForApproval",
+             "currentActivity":"Needs your approval","responseExcerpt":"","startedAt":0,
+             "updatedAt":12,"isStale":false,"isFinal":false,"toolCallCount":1}
+            """.utf8)
         let state = try JSONDecoder().decode(AgentRunActivityAttributes.ContentState.self, from: json)
         XCTAssertNil(state.approval)
         XCTAssertEqual(AgentRunTextPresentation.make(state: state, systemMarkedStale: false).actions, [.review])
@@ -703,25 +761,32 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testResponderDeniesOnTheStreamOrRunRoute() async throws {
         let fake = FakeAlertTransport()
         let responder = AidenAlertActionResponder(lookup: { _ in .client(fake) })
-        let streamOutcome = await responder.run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: nil)))
+        let streamOutcome = await responder.run(
+            .deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: nil)))
         XCTAssertEqual(streamOutcome, .done)
-        let runOutcome = await responder.run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: "r1")))
+        let runOutcome = await responder.run(
+            .deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: "r1")))
         XCTAssertEqual(runOutcome, .done)
-        let approveOutcome = await responder.run(.approve(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap2", runID: nil)))
+        let approveOutcome = await responder.run(
+            .approve(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap2", runID: nil)))
         XCTAssertEqual(approveOutcome, .done)
-        XCTAssertEqual(fake.calls, [
-            .streamApproval(id: "ap", decision: .deny, scope: nil),
-            .runApproval(runId: "r1", approvalId: "ap", decision: .deny, scope: nil),
-            .streamApproval(id: "ap2", decision: .allow, scope: nil),
-        ])
+        XCTAssertEqual(
+            fake.calls,
+            [
+                .streamApproval(id: "ap", decision: .deny, scope: nil),
+                .runApproval(runId: "r1", approvalId: "ap", decision: .deny, scope: nil),
+                .streamApproval(id: "ap2", decision: .allow, scope: nil),
+            ])
         // Every attempt carries its own idempotency key.
         XCTAssertEqual(Set(fake.idempotencyKeys).count, 3)
     }
 
     @MainActor
     func testResponderTreatsResolvedApprovalAsDone() async throws {
-        for code in ["approval_resolved", "approval_already_resolved", "approval_expired",
-                     "question_already_resolved", "question_expired"] {
+        for code in [
+            "approval_resolved", "approval_already_resolved", "approval_expired",
+            "question_already_resolved", "question_expired",
+        ] {
             let fake = FakeAlertTransport(failure: try alertServerError(409, code: code))
             let outcome = await AidenAlertActionResponder(lookup: { _ in .client(fake) })
                 .run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: nil)))
@@ -774,9 +839,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let target = AgentRunApprovalTarget(approvalID: "ap-\(UUID().uuidString)", runID: "r1")
         await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1")
         await manager.approvalRequired(instanceID: mac, streamID: "s1", target: target)
-        let activity = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
-        })
+        let activity = try XCTUnwrap(
+            Activity<AgentRunActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
+            })
         // The card starts without an approval, so wait for the approval to land
         // before answering; otherwise the opening state reads as "answered".
         let waiting = await deliveredContent(of: activity, expecting: "the approval", where: { $0.approval != nil })
@@ -813,9 +879,11 @@ final class AidenNativeIntegrationTests: XCTestCase {
         for (status, code) in [(409, "operation_stale"), (404, "run_gone")] {
             let fake = FakeAlertTransport(failure: try alertServerError(status, code: code))
             let responder = AidenAlertActionResponder(lookup: { _ in .client(fake) })
-            let deny = await responder.run(.deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: "r1")))
+            let deny = await responder.run(
+                .deny(instanceID: "mac", chatID: "c", target: .init(approvalID: "ap", runID: "r1")))
             XCTAssertEqual(deny, .alreadyResolved(winner: nil), code)
-            let reply = await responder.run(.reply(instanceID: "mac", chatID: "c", promptID: "q", runID: "r1", text: "Yes"))
+            let reply = await responder.run(
+                .reply(instanceID: "mac", chatID: "c", promptID: "q", runID: "r1", text: "Yes"))
             XCTAssertEqual(reply, .alreadyResolved(winner: nil), code)
         }
     }
@@ -847,12 +915,20 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testResponderRepliesAsTheFirstQuestionsCustomAnswer() async {
         let fake = FakeAlertTransport()
         let responder = AidenAlertActionResponder(lookup: { _ in .client(fake) })
-        _ = await responder.run(.reply(instanceID: "mac", chatID: "c", promptID: "q1", runID: nil, text: "Just the App Store version"))
+        _ = await responder.run(
+            .reply(instanceID: "mac", chatID: "c", promptID: "q1", runID: nil, text: "Just the App Store version"))
         _ = await responder.run(.reply(instanceID: "mac", chatID: "c", promptID: "q2", runID: "r1", text: "Yes"))
-        XCTAssertEqual(fake.calls, [
-            .question(id: "q1", request: .init(cancelled: false, answers: [.custom(questionIndex: 0, answer: "Just the App Store version")])),
-            .runQuestion(runId: "r1", promptId: "q2", request: .init(cancelled: false, answers: [.custom(questionIndex: 0, answer: "Yes")])),
-        ])
+        XCTAssertEqual(
+            fake.calls,
+            [
+                .question(
+                    id: "q1",
+                    request: .init(
+                        cancelled: false, answers: [.custom(questionIndex: 0, answer: "Just the App Store version")])),
+                .runQuestion(
+                    runId: "r1", promptId: "q2",
+                    request: .init(cancelled: false, answers: [.custom(questionIndex: 0, answer: "Yes")])),
+            ])
     }
 
     @MainActor
@@ -919,7 +995,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(make(.needsApproval, detail, showMessageText: true).body, "Run npm run test:e2e")
         XCTAssertEqual(make(.needsApproval, detail, showMessageText: false).body, AidenRunAlertKind.needsApproval.body)
-        let question = AidenRunAlertDetail.question(promptID: "q", runID: nil, text: "Which build?\u{202E}", acceptsReply: true)
+        let question = AidenRunAlertDetail.question(
+            promptID: "q", runID: nil, text: "Which build?\u{202E}", acceptsReply: true)
         XCTAssertEqual(make(.needsAnswer, question).body, "Which build?")
         XCTAssertEqual(make(.completed, nil).body, AidenRunAlertKind.completed.body)
     }
@@ -934,7 +1011,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
     }
 
     func testMultiQuestionPromptGetsOpenOnly() {
-        let content = make(.needsAnswer, .question(promptID: "q", runID: nil, text: "Which build?", acceptsReply: false))
+        let content = make(
+            .needsAnswer, .question(promptID: "q", runID: nil, text: "Which build?", acceptsReply: false))
         XCTAssertEqual(content.categoryIdentifier, AidenRunAlertCategory.question)
         let single = make(.needsAnswer, .question(promptID: "q", runID: nil, text: "Which build?", acceptsReply: true))
         XCTAssertEqual(single.categoryIdentifier, AidenRunAlertCategory.questionReply)
@@ -944,27 +1022,39 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let target = AgentRunApprovalTarget(approvalID: "ap", runID: "r1")
         let content = make(.needsApproval, .approval(target: target, summary: "x", canAllow: true))
         XCTAssertEqual(
-            AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil),
+            AidenAlertAction(
+                actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil),
             .deny(instanceID: "mac", chatID: "c1", target: target)
         )
         XCTAssertEqual(
-            AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionApprove, userInfo: content.userInfo, replyText: nil),
+            AidenAlertAction(
+                actionIdentifier: AidenRunAlertCategory.actionApprove, userInfo: content.userInfo, replyText: nil),
             .approve(instanceID: "mac", chatID: "c1", target: target)
         )
         XCTAssertNil(AidenAlertAction(actionIdentifier: "unknown", userInfo: content.userInfo, replyText: nil))
-        XCTAssertNil(AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: content.userInfo, replyText: "  "))
+        XCTAssertNil(
+            AidenAlertAction(
+                actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: content.userInfo, replyText: "  "))
 
-        let question = make(.needsAnswer, .question(promptID: "q", runID: "r2", text: "Which build?", acceptsReply: true))
+        let question = make(
+            .needsAnswer, .question(promptID: "q", runID: "r2", text: "Which build?", acceptsReply: true))
         XCTAssertEqual(
-            AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: question.userInfo, replyText: " staging "),
+            AidenAlertAction(
+                actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: question.userInfo, replyText: " staging "
+            ),
             .reply(instanceID: "mac", chatID: "c1", promptID: "q", runID: "r2", text: "staging")
         )
-        XCTAssertNil(AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: question.userInfo, replyText: "  "))
-        XCTAssertNil(AidenAlertAction(actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: question.userInfo, replyText: nil))
+        XCTAssertNil(
+            AidenAlertAction(
+                actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: question.userInfo, replyText: "  "))
+        XCTAssertNil(
+            AidenAlertAction(
+                actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: question.userInfo, replyText: nil))
     }
 
     func testAlertTapOpensTheChatOnItsOwnMac() {
-        let content = make(.needsApproval, .approval(target: .init(approvalID: "ap", runID: nil), summary: "x", canAllow: true))
+        let content = make(
+            .needsApproval, .approval(target: .init(approvalID: "ap", runID: nil), summary: "x", canAllow: true))
         let tap = AidenNotificationTap(userInfo: content.userInfo)
         XCTAssertEqual(tap.link, AidenDeepLink.chatURL(instanceId: "mac", chatId: "c1"))
         XCTAssertEqual(tap.instanceID, "mac")
@@ -975,57 +1065,73 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let approval = categories.first { $0.identifier == AidenRunAlertCategory.approval }!
         let approve = approval.actions.first { $0.identifier == AidenRunAlertCategory.actionApprove }!
         XCTAssertTrue(approve.options.contains(.authenticationRequired))
-        XCTAssertTrue(approval.actions.first { $0.identifier == AidenRunAlertCategory.actionDeny }!.options.contains(.destructive))
+        XCTAssertTrue(
+            approval.actions.first { $0.identifier == AidenRunAlertCategory.actionDeny }!.options.contains(.destructive)
+        )
         let denyOnly = categories.first { $0.identifier == AidenRunAlertCategory.approvalDenyOnly }!
         XCTAssertFalse(denyOnly.actions.contains { $0.identifier == AidenRunAlertCategory.actionApprove })
         let reply = categories.first { $0.identifier == AidenRunAlertCategory.questionReply }!
         XCTAssertTrue(reply.actions.contains { $0 is UNTextInputNotificationAction })
         XCTAssertEqual(categories.count, 4)
         for category in categories {
-            XCTAssertFalse(category.hiddenPreviewsBodyPlaceholder.isEmpty,
-                           "\(category.identifier) has no copy for hidden previews")
+            XCTAssertFalse(
+                category.hiddenPreviewsBodyPlaceholder.isEmpty,
+                "\(category.identifier) has no copy for hidden previews")
         }
     }
 
     @MainActor
     func testNotificationActionAnswersInPlaceOrOpensTheChat() async {
-        let content = make(.needsApproval, .approval(target: .init(approvalID: "ap", runID: nil), summary: "x", canAllow: true))
+        let content = make(
+            .needsApproval, .approval(target: .init(approvalID: "ap", runID: nil), summary: "x", canAllow: true))
         let chatURL = AidenDeepLink.chatURL(instanceId: "mac", chatId: "c1")
         let broker = AidenBackgroundActionBroker()
         var ran: [AidenAlertAction] = []
-        broker.perform = { action in ran.append(action); return .done }
+        broker.perform = { action in
+            ran.append(action)
+            return .done
+        }
 
         let answered = await AidenNotificationPresentationDelegate.respond(
-            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil, broker: broker
+            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil,
+            broker: broker
         )
         XCTAssertNil(answered)
         XCTAssertEqual(ran, [.deny(instanceID: "mac", chatID: "c1", target: .init(approvalID: "ap", runID: nil))])
 
         broker.perform = { _ in .openApp(nil) }
         let failed = await AidenNotificationPresentationDelegate.respond(
-            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil, broker: broker
+            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil,
+            broker: broker
         )
         XCTAssertEqual(failed?.link, chatURL)
         XCTAssertEqual(failed?.instanceID, "mac")
 
         broker.perform = { _ in .dropped }
         let forgotten = await AidenNotificationPresentationDelegate.respond(
-            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil, broker: broker
+            actionIdentifier: AidenRunAlertCategory.actionDeny, userInfo: content.userInfo, replyText: nil,
+            broker: broker
         )
         XCTAssertNil(forgotten)
 
         ran = []
-        broker.perform = { action in ran.append(action); return .done }
+        broker.perform = { action in
+            ran.append(action)
+            return .done
+        }
         let blankReply = await AidenNotificationPresentationDelegate.respond(
-            actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: content.userInfo, replyText: " ", broker: broker
+            actionIdentifier: AidenRunAlertCategory.actionReply, userInfo: content.userInfo, replyText: " ",
+            broker: broker
         )
         XCTAssertEqual(blankReply?.link, chatURL)
         let tapped = await AidenNotificationPresentationDelegate.respond(
-            actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: content.userInfo, replyText: nil, broker: broker
+            actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: content.userInfo, replyText: nil,
+            broker: broker
         )
         XCTAssertEqual(tapped?.link, chatURL)
         let dismissed = await AidenNotificationPresentationDelegate.respond(
-            actionIdentifier: UNNotificationDismissActionIdentifier, userInfo: content.userInfo, replyText: nil, broker: broker
+            actionIdentifier: UNNotificationDismissActionIdentifier, userInfo: content.userInfo, replyText: nil,
+            broker: broker
         )
         XCTAssertNil(dismissed)
         XCTAssertEqual(ran, [])
@@ -1073,13 +1179,16 @@ final class AidenNativeIntegrationTests: XCTestCase {
             machineName: "Mac"
         )
         XCTAssertEqual(two.trailing, "2 need you")
-        XCTAssertNil(AidenRunsSummaryPolicy.headline(rows: [row("b", .thinking), row("c", .thinking)], machineName: "Mac").trailing)
+        XCTAssertNil(
+            AidenRunsSummaryPolicy.headline(rows: [row("b", .thinking), row("c", .thinking)], machineName: "Mac")
+                .trailing)
     }
 
     func testSummaryRowStatusUsesPlainWords() {
         XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .waitingForApproval)), "Needs approval")
         XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .waitingForAnswer)), "Has a question")
-        XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .runningCommand)), AgentRunActivityStatus.runningCommand.title)
+        XCTAssertEqual(
+            AidenRunsSummaryPolicy.rowStatus(row("a", .runningCommand)), AgentRunActivityStatus.runningCommand.title)
         XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .complete, final: true)), "Done")
         XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .failed, final: true)), "Failed")
         XCTAssertEqual(AidenRunsSummaryPolicy.rowStatus(row("a", .cancelled, final: true)), "Stopped")
@@ -1098,15 +1207,17 @@ final class AidenNativeIntegrationTests: XCTestCase {
     /// flag through a round trip.
     func testASummaryRowFromTheEarlierBuildStillDecodes() throws {
         typealias Row = AidenRunsSummaryActivityAttributes.Row
-        let earlier = Data("""
-        {"streamID":"s1","chatID":"c1","title":"One","status":"thinking","updatedAt":0,"isFinal":false}
-        """.utf8)
+        let earlier = Data(
+            """
+            {"streamID":"s1","chatID":"c1","title":"One","status":"thinking","updatedAt":0,"isFinal":false}
+            """.utf8)
         let row = try JSONDecoder().decode(Row.self, from: earlier)
         XCTAssertEqual(row.streamID, "s1")
         XCTAssertFalse(row.isStale)
 
-        let stale = Row(streamID: "s2", chatID: "c2", title: "Two", status: .thinking,
-                        updatedAt: Date(timeIntervalSince1970: 0), isFinal: false, isStale: true)
+        let stale = Row(
+            streamID: "s2", chatID: "c2", title: "Two", status: .thinking,
+            updatedAt: Date(timeIntervalSince1970: 0), isFinal: false, isStale: true)
         let decoded = try JSONDecoder().decode(Row.self, from: JSONEncoder().encode(stale))
         XCTAssertTrue(decoded.isStale)
     }
@@ -1150,9 +1261,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
         await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
         await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
-        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac
-        })
+        let summary = try XCTUnwrap(
+            Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
 
         await manager.markAllStale()
         let stale = await eventually("the summary to be marked stale") { summary.content.state.isStale }
@@ -1175,9 +1287,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
         await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
         await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
-        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac
-        })
+        let summary = try XCTUnwrap(
+            Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
         await manager.approvalRequired(instanceID: mac, streamID: "s1", target: nil)
 
         await manager.markStale(instanceID: mac, streamID: "s1")
@@ -1202,9 +1315,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         defer { Task { @MainActor in await before.endAll(forInstanceID: mac) } }
         await before.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
         await before.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
-        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac
-        })
+        let summary = try XCTUnwrap(
+            Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
         await before.approvalRequired(instanceID: mac, streamID: "s1", target: nil)
         await before.markStale(instanceID: mac, streamID: "s1")
         let stale = await eventually("the summary to read as old") { summary.content.state.isStale }
@@ -1237,17 +1351,21 @@ final class AidenNativeIntegrationTests: XCTestCase {
             }
         }
 
-        await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1", machineName: "MacBook Pro")
-        let first = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
-        })
+        await manager.start(
+            instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1", machineName: "MacBook Pro")
+        let first = try XCTUnwrap(
+            Activity<AgentRunActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
+            })
         XCTAssertTrue(summaries().isEmpty, "one run keeps its own card")
 
-        await manager.start(instanceID: mac, chatID: "c2", title: "Write docs", streamID: "s2", machineName: "MacBook Pro")
+        await manager.start(
+            instanceID: mac, chatID: "c2", title: "Write docs", streamID: "s2", machineName: "MacBook Pro")
         await assertDeliveredEnd(of: first)
-        XCTAssertFalse(Activity<AgentRunActivityAttributes>.activities.contains {
-            $0.attributes.instanceID == mac && ($0.activityState == .active || $0.activityState == .stale)
-        })
+        XCTAssertFalse(
+            Activity<AgentRunActivityAttributes>.activities.contains {
+                $0.attributes.instanceID == mac && ($0.activityState == .active || $0.activityState == .stale)
+            })
         let summary = try XCTUnwrap(summaries().first)
         XCTAssertEqual(summaries().count, 1)
         XCTAssertEqual(summary.attributes.machineName, "MacBook Pro")
@@ -1279,9 +1397,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
         await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1", machineName: "Mac")
         await manager.start(instanceID: mac, chatID: "c2", title: "Write docs", streamID: "s2", machineName: "Mac")
-        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac
-        })
+        let summary = try XCTUnwrap(
+            Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
         await manager.approvalRequired(instanceID: mac, streamID: "s1", target: nil)
         let waiting = await eventually("s1 to read Needs approval") {
             summary.content.state.rows.first { $0.streamID == "s1" }?.status == .waitingForApproval
@@ -1309,16 +1428,20 @@ final class AidenNativeIntegrationTests: XCTestCase {
         defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
         await manager.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1")
         await manager.questionRequired(instanceID: mac, streamID: "s1")
-        let activity = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
-        })
-        let asking = await deliveredContent(of: activity, expecting: "the question", where: { $0.status == .waitingForAnswer })
+        let activity = try XCTUnwrap(
+            Activity<AgentRunActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac && $0.attributes.streamID == "s1"
+            })
+        let asking = await deliveredContent(
+            of: activity, expecting: "the question", where: { $0.status == .waitingForAnswer })
         XCTAssertNotNil(asking)
 
-        let perform = AidenBackgroundActionBroker.perform(lookup: { _ in .client(FakeAlertTransport()) }, liveActivities: manager)
+        let perform = AidenBackgroundActionBroker.perform(
+            lookup: { _ in .client(FakeAlertTransport()) }, liveActivities: manager)
         let outcome = await perform(.reply(instanceID: mac, chatID: "c1", promptID: "q1", runID: nil, text: "Yes"))
         XCTAssertEqual(outcome, .done)
-        let shown = await deliveredContent(of: activity, expecting: "the answered state", where: { $0.status != .waitingForAnswer })
+        let shown = await deliveredContent(
+            of: activity, expecting: "the answered state", where: { $0.status != .waitingForAnswer })
         XCTAssertEqual(shown?.currentActivity, "Answered")
     }
 
@@ -1334,9 +1457,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         defer { Task { @MainActor in await before.endAll(forInstanceID: mac) } }
         await before.start(instanceID: mac, chatID: "c1", title: "Fix login", streamID: "s1", machineName: "Mac")
         await before.start(instanceID: mac, chatID: "c2", title: "Write docs", streamID: "s2", machineName: "Mac")
-        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac
-        })
+        let summary = try XCTUnwrap(
+            Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
         await before.questionRequired(instanceID: mac, streamID: "s1")
         let asking = await eventually("s1 to ask") {
             summary.content.state.rows.first { $0.streamID == "s1" }?.status == .waitingForAnswer
@@ -1344,7 +1468,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertTrue(asking)
 
         let relaunched = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
-        let perform = AidenBackgroundActionBroker.perform(lookup: { _ in .client(FakeAlertTransport()) }, liveActivities: relaunched)
+        let perform = AidenBackgroundActionBroker.perform(
+            lookup: { _ in .client(FakeAlertTransport()) }, liveActivities: relaunched)
         let outcome = await perform(.reply(instanceID: mac, chatID: "c1", promptID: "q1", runID: nil, text: "Yes"))
         XCTAssertEqual(outcome, .done)
         let answered = await eventually("s1 to stop asking") {
@@ -1368,9 +1493,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
             ($0.attributes.instanceID == macA || $0.attributes.instanceID == macB) && $0.activityState == .active
         }
         XCTAssertEqual(runs.count, 2)
-        XCTAssertFalse(Activity<AidenRunsSummaryActivityAttributes>.activities.contains {
-            $0.attributes.instanceID == macA || $0.attributes.instanceID == macB
-        })
+        XCTAssertFalse(
+            Activity<AidenRunsSummaryActivityAttributes>.activities.contains {
+                $0.attributes.instanceID == macA || $0.attributes.instanceID == macB
+            })
         await manager.endAll(forInstanceID: macA)
         await manager.endAll(forInstanceID: macB)
     }
@@ -1396,9 +1522,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         }
         await merge.value
         await finishFirst.value
-        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac
-        })
+        let summary = try XCTUnwrap(
+            Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
         await manager.finish(instanceID: mac, streamID: "s2", status: .complete, message: "Done")
 
         let ended = await eventually("the summary to end once both runs finished") {
@@ -1416,9 +1543,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
         await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
         await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
-        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
-            $0.attributes.instanceID == mac
-        })
+        let summary = try XCTUnwrap(
+            Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
         await manager.endAll(forInstanceID: mac)
         let ended = await eventually("the summary to end") {
             summary.activityState == .ended || summary.activityState == .dismissed
@@ -1478,7 +1606,6 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertFalse(manager.hasLiveRuns, "forgetting a Mac ends its runs")
         XCTAssertEqual(changes, [true, false, true, false], "one call per change, never a repeat")
     }
-
 
     @MainActor
     private func eventually(
@@ -1546,27 +1673,31 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testQuietInOpenChatOffAlertsForTheChatOnScreenWhileInactive() {
         var prefs = AidenNotificationPreferences()
-        XCTAssertFalse(AidenRunAlertPolicy.shouldPost(
-            kind: .completed, appState: .inactive, isChatOnScreen: true,
-            alreadyAlerted: false, isAuthorized: true, preferences: prefs
-        ))
+        XCTAssertFalse(
+            AidenRunAlertPolicy.shouldPost(
+                kind: .completed, appState: .inactive, isChatOnScreen: true,
+                alreadyAlerted: false, isAuthorized: true, preferences: prefs
+            ))
         prefs.quietInOpenChat = false
-        XCTAssertTrue(AidenRunAlertPolicy.shouldPost(
-            kind: .completed, appState: .inactive, isChatOnScreen: true,
-            alreadyAlerted: false, isAuthorized: true, preferences: prefs
-        ))
-        XCTAssertFalse(AidenRunAlertPolicy.shouldPost(
-            kind: .completed, appState: .active, isChatOnScreen: true,
-            alreadyAlerted: false, isAuthorized: true, preferences: prefs
-        ))
+        XCTAssertTrue(
+            AidenRunAlertPolicy.shouldPost(
+                kind: .completed, appState: .inactive, isChatOnScreen: true,
+                alreadyAlerted: false, isAuthorized: true, preferences: prefs
+            ))
+        XCTAssertFalse(
+            AidenRunAlertPolicy.shouldPost(
+                kind: .completed, appState: .active, isChatOnScreen: true,
+                alreadyAlerted: false, isAuthorized: true, preferences: prefs
+            ))
     }
 
     func testDeniedPermissionBlocksEveryKindAndShowsOpenSettings() {
         for kind in [AidenRunAlertKind.needsApproval, .needsAnswer, .completed, .failed] {
-            XCTAssertFalse(AidenRunAlertPolicy.shouldPost(
-                kind: kind, appState: .background, isChatOnScreen: false,
-                alreadyAlerted: false, isAuthorized: false, preferences: .init()
-            ))
+            XCTAssertFalse(
+                AidenRunAlertPolicy.shouldPost(
+                    kind: kind, appState: .background, isChatOnScreen: false,
+                    alreadyAlerted: false, isAuthorized: false, preferences: .init()
+                ))
         }
         XCTAssertEqual(AidenNotificationPermissionRow.state(for: .denied), .off(canAsk: false))
         XCTAssertEqual(AidenNotificationPermissionRow.state(for: .notDetermined), .off(canAsk: true))
@@ -1585,9 +1716,11 @@ final class AidenNativeIntegrationTests: XCTestCase {
             let id = "reply-text-\(UUID().uuidString)"
             let manager = AidenRemoteLiveActivityManager(preferences: { prefs })
             await manager.start(instanceID: id, chatID: id, title: "Fix flaky login test", streamID: id)
-            guard let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
-                $0.attributes.instanceID == id && $0.attributes.streamID == id
-            }) else {
+            guard
+                let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
+                    $0.attributes.instanceID == id && $0.attributes.streamID == id
+                })
+            else {
                 XCTFail("ActivityKit did not create the requested Aiden Live Activity.")
                 return nil
             }
@@ -1600,10 +1733,11 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
         let hidden = await finalExcerpt(replyTextOnLockScreen: false)
         XCTAssertEqual(hidden, "")
-        XCTAssertNil(AgentRunTextPresentation.make(
-            state: liveState(status: .complete, excerpt: hidden ?? "", isFinal: true),
-            systemMarkedStale: false
-        ).detail)
+        XCTAssertNil(
+            AgentRunTextPresentation.make(
+                state: liveState(status: .complete, excerpt: hidden ?? "", isFinal: true),
+                systemMarkedStale: false
+            ).detail)
         let shown = await finalExcerpt(replyTextOnLockScreen: true)
         XCTAssertEqual(shown, "All 12 tests pass.")
     }
@@ -1721,9 +1855,11 @@ final class AidenNativeIntegrationTests: XCTestCase {
             streamID: proofID
         )
 
-        guard let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
-            $0.attributes.instanceID == proofID && $0.attributes.streamID == proofID
-        }) else {
+        guard
+            let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
+                $0.attributes.instanceID == proofID && $0.attributes.streamID == proofID
+            })
+        else {
             await manager.endAll(forInstanceID: proofID)
             XCTFail("ActivityKit did not create the requested Aiden Live Activity.")
             return
@@ -1737,7 +1873,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         await manager.appendResponse("private response text", instanceID: proofID, streamID: proofID)
         await manager.markStale(instanceID: proofID, streamID: proofID)
 
-        guard let stale = await deliveredContent(of: activity, expecting: "the stale state", where: { $0.isStale }) else {
+        guard let stale = await deliveredContent(of: activity, expecting: "the stale state", where: { $0.isStale })
+        else {
             await manager.endAll(forInstanceID: proofID)
             return
         }
@@ -1773,9 +1910,11 @@ final class AidenNativeIntegrationTests: XCTestCase {
             streamID: proofID
         )
 
-        guard let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
-            $0.attributes.instanceID == proofID && $0.attributes.streamID == proofID
-        }) else {
+        guard
+            let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
+                $0.attributes.instanceID == proofID && $0.attributes.streamID == proofID
+            })
+        else {
             await originalManager?.endAll(forInstanceID: proofID)
             XCTFail("ActivityKit did not persist the Aiden activity for adoption.")
             return
@@ -1787,16 +1926,21 @@ final class AidenNativeIntegrationTests: XCTestCase {
             XCTAssertEqual(request.url?.path, "/api/aiden/v1/streams/\(proofID)")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer proof-credential")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Aiden-Protocol-Version"), "1")
-            let response = try XCTUnwrap(HTTPURLResponse(
-                url: try XCTUnwrap(request.url),
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            ))
-            return (response, Data("""
-            {"streamId":"\(proofID)","chatId":"\(proofID)","turnId":"turn-1",
-            "state":"running","lastSequence":3,"updatedAt":"2026-08-19T19:00:00.000Z"}
-            """.utf8))
+            let response = try XCTUnwrap(
+                HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json"]
+                ))
+            return (
+                response,
+                Data(
+                    """
+                    {"streamId":"\(proofID)","chatId":"\(proofID)","turnId":"turn-1",
+                    "state":"running","lastSequence":3,"updatedAt":"2026-08-19T19:00:00.000Z"}
+                    """.utf8)
+            )
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [AidenNativeActivityURLProtocol.self]
@@ -1809,11 +1953,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
         let persisted = activity.content.state
         await adoptingManager.reconcile(instanceID: proofID, client: client, isCurrent: { true })
-        guard let reconciled = await deliveredContent(
-            of: activity,
-            expecting: "a reconciled state after the persisted one",
-            where: { $0 != persisted }
-        ) else {
+        guard
+            let reconciled = await deliveredContent(
+                of: activity,
+                expecting: "a reconciled state after the persisted one",
+                where: { $0 != persisted }
+            )
+        else {
             await adoptingManager.endAll(forInstanceID: proofID)
             return
         }
@@ -1845,8 +1991,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertLessThanOrEqual(proofID.utf8.count, 128)
         XCTAssertNil(proofID.unicodeScalars.first(where: { !permittedProofCharacters.contains($0) }))
         guard !proofID.isEmpty,
-              proofID.utf8.count <= 128,
-              proofID.unicodeScalars.allSatisfy(permittedProofCharacters.contains)
+            proofID.utf8.count <= 128,
+            proofID.unicodeScalars.allSatisfy(permittedProofCharacters.contains)
         else {
             return
         }
@@ -1868,18 +2014,21 @@ final class AidenNativeIntegrationTests: XCTestCase {
                 title: "Process relaunch verification",
                 streamID: proofID
             )
-            let activity = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first(where: {
-                $0.attributes.instanceID == proofID && $0.attributes.streamID == proofID
-            }))
+            let activity = try XCTUnwrap(
+                Activity<AgentRunActivityAttributes>.activities.first(where: {
+                    $0.attributes.instanceID == proofID && $0.attributes.streamID == proofID
+                }))
             XCTAssertTrue(activity.activityState == .active || activity.activityState == .stale)
             XCTAssertEqual(activity.content.state.status, .starting)
             XCTAssertEqual(activity.content.state.responseExcerpt, "")
             print("AIDEN_ACTIVITYKIT_PROCESS checkpoint=started proof=\(proofID)")
 
         case "reconcile":
-            guard let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
-                $0.attributes.instanceID == proofID && $0.attributes.streamID == proofID
-            }) else {
+            guard
+                let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
+                    $0.attributes.instanceID == proofID && $0.attributes.streamID == proofID
+                })
+            else {
                 XCTFail("The system-persisted Aiden Live Activity was not available after process relaunch.")
                 return
             }
@@ -1889,16 +2038,21 @@ final class AidenNativeIntegrationTests: XCTestCase {
                 XCTAssertEqual(request.url?.path, "/api/aiden/v1/streams/\(proofID)")
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer process-proof-credential")
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Aiden-Protocol-Version"), "1")
-                let response = try XCTUnwrap(HTTPURLResponse(
-                    url: try XCTUnwrap(request.url),
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: ["Content-Type": "application/json"]
-                ))
-                return (response, Data("""
-                {"streamId":"\(proofID)","chatId":"\(proofID)","turnId":"turn-process-proof",
-                "state":"running","lastSequence":4,"updatedAt":"2026-08-19T19:00:00.000Z"}
-                """.utf8))
+                let response = try XCTUnwrap(
+                    HTTPURLResponse(
+                        url: try XCTUnwrap(request.url),
+                        statusCode: 200,
+                        httpVersion: nil,
+                        headerFields: ["Content-Type": "application/json"]
+                    ))
+                return (
+                    response,
+                    Data(
+                        """
+                        {"streamId":"\(proofID)","chatId":"\(proofID)","turnId":"turn-process-proof",
+                        "state":"running","lastSequence":4,"updatedAt":"2026-08-19T19:00:00.000Z"}
+                        """.utf8)
+                )
             }
             defer { AidenNativeActivityURLProtocol.handler = nil }
 
@@ -1913,11 +2067,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
             let persisted = activity.content.state
             await manager.reconcile(instanceID: proofID, client: client, isCurrent: { true })
 
-            guard let reconciled = await deliveredContent(
-                of: activity,
-                expecting: "a reconciled state after the persisted one",
-                where: { $0 != persisted }
-            ) else {
+            guard
+                let reconciled = await deliveredContent(
+                    of: activity,
+                    expecting: "a reconciled state after the persisted one",
+                    where: { $0 != persisted }
+                )
+            else {
                 await manager.endAll(forInstanceID: proofID)
                 return
             }
@@ -1933,9 +2089,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         case "cleanup":
             let manager = AidenRemoteLiveActivityManager(defaults: defaults)
             await manager.endAll(forInstanceID: proofID)
-            XCTAssertFalse(Activity<AgentRunActivityAttributes>.activities.contains(where: {
-                $0.attributes.instanceID == proofID
-            }))
+            XCTAssertFalse(
+                Activity<AgentRunActivityAttributes>.activities.contains(where: {
+                    $0.attributes.instanceID == proofID
+                }))
             print("AIDEN_ACTIVITYKIT_PROCESS checkpoint=cleanup proof=\(proofID)")
 
         default:
@@ -1949,11 +2106,12 @@ final class AidenNativeIntegrationTests: XCTestCase {
             "Please summarize locally"
         )
         XCTAssertFalse(ComposerVoiceInputStartPolicy.canStart(appIsActive: false))
-        XCTAssertThrowsError(try ComposerVoiceInputStartPolicy.validateAudioSessionInput(
-            isInputAvailable: false,
-            sampleRate: 44_100,
-            inputNumberOfChannels: 1
-        ))
+        XCTAssertThrowsError(
+            try ComposerVoiceInputStartPolicy.validateAudioSessionInput(
+                isInputAvailable: false,
+                sampleRate: 44_100,
+                inputNumberOfChannels: 1
+            ))
     }
 
     func testHostedAppDeclaresVoiceAndLiveActivityPrivacyKeys() throws {
@@ -1964,10 +2122,11 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "NSSupportsLiveActivities") as? Bool, true)
         XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity"))
 
-        let privacyManifestURL = try XCTUnwrap(Bundle.main.url(
-            forResource: "PrivacyInfo",
-            withExtension: "xcprivacy"
-        ))
+        let privacyManifestURL = try XCTUnwrap(
+            Bundle.main.url(
+                forResource: "PrivacyInfo",
+                withExtension: "xcprivacy"
+            ))
         let privacyManifest = try XCTUnwrap(
             PropertyListSerialization.propertyList(
                 from: try Data(contentsOf: privacyManifestURL),
@@ -1977,11 +2136,12 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(privacyManifest["NSPrivacyTracking"] as? Bool, false)
         XCTAssertTrue((privacyManifest["NSPrivacyCollectedDataTypes"] as? [Any])?.isEmpty == true)
 
-        let noticeURL = try XCTUnwrap(Bundle.main.url(
-            forResource: "NOTICE",
-            withExtension: "txt",
-            subdirectory: "ThirdPartyNotices"
-        ))
+        let noticeURL = try XCTUnwrap(
+            Bundle.main.url(
+                forResource: "NOTICE",
+                withExtension: "txt",
+                subdirectory: "ThirdPartyNotices"
+            ))
         let notice = try String(contentsOf: noticeURL, encoding: .utf8)
         XCTAssertTrue(notice.contains("Hermex (adapted SwiftUI interaction and implementation foundation)"))
         XCTAssertTrue(notice.contains("KeychainAccess 4.2.2"))
@@ -1991,19 +2151,21 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertFalse(notice.contains("swift-eventsource"))
 
         for licenseName in ["MarkdownUI-LICENSE", "NetworkImage-LICENSE", "swift-cmark-COPYING"] {
-            let licenseURL = try XCTUnwrap(Bundle.main.url(
-                forResource: licenseName,
-                withExtension: "txt",
-                subdirectory: "ThirdPartyNotices"
-            ))
+            let licenseURL = try XCTUnwrap(
+                Bundle.main.url(
+                    forResource: licenseName,
+                    withExtension: "txt",
+                    subdirectory: "ThirdPartyNotices"
+                ))
             XCTAssertFalse(try String(contentsOf: licenseURL, encoding: .utf8).isEmpty)
         }
 
-        let hermexLicenseURL = try XCTUnwrap(Bundle.main.url(
-            forResource: "Hermex-LICENSE",
-            withExtension: "txt",
-            subdirectory: "ThirdPartyNotices"
-        ))
+        let hermexLicenseURL = try XCTUnwrap(
+            Bundle.main.url(
+                forResource: "Hermex-LICENSE",
+                withExtension: "txt",
+                subdirectory: "ThirdPartyNotices"
+            ))
         let hermexLicense = try String(contentsOf: hermexLicenseURL, encoding: .utf8)
         XCTAssertTrue(hermexLicense.contains("MIT License"))
         XCTAssertTrue(hermexLicense.contains("Copyright (c) 2026 Uzair Ansar"))
@@ -2070,10 +2232,11 @@ final class AidenNativeIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(
             manual,
-            .success(.manual(
-                endpoint: URL(string: "https://mac.local:49220/api/aiden/v1")!,
-                code: "K7M2-9P4X-V8Q3-4R1N-T6B8"
-            ))
+            .success(
+                .manual(
+                    endpoint: URL(string: "https://mac.local:49220/api/aiden/v1")!,
+                    code: "K7M2-9P4X-V8Q3-4R1N-T6B8"
+                ))
         )
         XCTAssertEqual(
             AidenPairingInputParser.submission(address: "", code: jsonPayload),
@@ -2104,8 +2267,11 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testPairingScanWindowReadsCodesAnywhereInsideTheRoundedViewfinder() {
         let square = CGRect(x: 0, y: 0, width: 300, height: 300)
         XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 150), in: square))
-        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 292), in: square), "near an edge still reads")
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 2, y: 2), in: square), "outside the rounded corner")
+        XCTAssertTrue(
+            AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 292), in: square), "near an edge still reads"
+        )
+        XCTAssertFalse(
+            AidenPairingScanWindow.containsCode(center: CGPoint(x: 2, y: 2), in: square), "outside the rounded corner")
         XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 320), in: square))
         // A preview laid out wider than tall reads only within the centred square.
         let wide = CGRect(x: 0, y: 0, width: 360, height: 244)
@@ -2117,7 +2283,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testDesktopDownloadLinksPointToWebsiteForMacAndGitHubForLinuxAndServer() {
         XCTAssertEqual(AidenDesktopDownloadLinks.macURL.absoluteString, "https://chatwithaiden.com/")
         XCTAssertEqual(AidenDesktopDownloadLinks.linuxURL.absoluteString, "https://github.com/sambitcreate/aiden-agent")
-        XCTAssertEqual(AidenDesktopDownloadLinks.serverURL.absoluteString, "https://github.com/sambitcreate/aiden-agent")
+        XCTAssertEqual(
+            AidenDesktopDownloadLinks.serverURL.absoluteString, "https://github.com/sambitcreate/aiden-agent")
     }
 
     func testVoiceInputModeDefaultsAndLabelsRemainStable() {
@@ -2153,12 +2320,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
     }
 
     func testMacSpeechAccumulatorProducesBoundedLittleEndian16kPCM() throws {
-        let format = try XCTUnwrap(AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: 16_000,
-            channels: 1,
-            interleaved: false
-        ))
+        let format = try XCTUnwrap(
+            AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: 16_000,
+                channels: 1,
+                interleaved: false
+            ))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4))
         buffer.frameLength = 4
         let channel = try XCTUnwrap(buffer.floatChannelData?[0])
@@ -2195,7 +2363,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         let start = Date(timeIntervalSince1970: 1_000)
         let running = AgentRunActivityStateReducer.toolStarted(
             name: "bash",
-            state: AgentRunActivityStateReducer.initialState(sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
+            state: AgentRunActivityStateReducer.initialState(
+                sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
             now: start + 1
         )
         let answer = AgentRunActivityStateReducer.waitingForAnswer(state: running, now: start + 2)
@@ -2213,7 +2382,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testServerWaitingSnapshotAndStaleMarkingKeepAQuestionWait() {
         let start = Date(timeIntervalSince1970: 1_000)
-        let initial = AgentRunActivityStateReducer.initialState(sessionID: "chat-1", sessionTitle: "Chat", startedAt: start)
+        let initial = AgentRunActivityStateReducer.initialState(
+            sessionID: "chat-1", sessionTitle: "Chat", startedAt: start)
         let answer = AgentRunActivityStateReducer.waitingForAnswer(state: initial, now: start + 3)
 
         // A reconcile reports only `waiting_for_approval`; it must not flip a
@@ -2238,7 +2408,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testQuestionWaitRoundTripsAndOlderApprovalStateStillDecodes() throws {
         let start = Date(timeIntervalSince1970: 1_000)
         let answer = AgentRunActivityStateReducer.waitingForAnswer(
-            state: AgentRunActivityStateReducer.initialState(sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
+            state: AgentRunActivityStateReducer.initialState(
+                sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
             now: start + 1
         )
         let roundTripped = try JSONDecoder().decode(
@@ -2248,832 +2419,887 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(roundTripped, answer)
 
         // State persisted by a build that predates the question status.
-        let legacy = Data("""
-        {"sessionID":"chat-1","sessionTitle":"Chat","status":"waitingForApproval",
-         "currentActivity":"Waiting for approval","responseExcerpt":"","startedAt":0,
-         "updatedAt":12,"isStale":false,"isFinal":false}
-        """.utf8)
+        let legacy = Data(
+            """
+            {"sessionID":"chat-1","sessionTitle":"Chat","status":"waitingForApproval",
+             "currentActivity":"Waiting for approval","responseExcerpt":"","startedAt":0,
+             "updatedAt":12,"isStale":false,"isFinal":false}
+            """.utf8)
         let decoded = try JSONDecoder().decode(AgentRunActivityAttributes.ContentState.self, from: legacy)
         XCTAssertEqual(decoded.status, .waitingForApproval)
         XCTAssertEqual(AgentRunActivityStateReducer.refreshedWaiting(state: decoded).status, .waitingForApproval)
     }
 
-#if DEBUG
-    // MARK: Routing by machine
+    #if DEBUG
+        // MARK: Routing by machine
 
-    func testTwoMachinesWithTheSameScheduleIDPostTwoNotifications() async throws {
-        let defaults = AidenDemoHosts.isolatedDefaults()
-        let center = AidenNotificationCenterFake()
-        let notifier = AidenScheduledRunNotifier(defaults: defaults, center: center)
-        let run = scheduledRun(id: "run-1")
+        func testTwoMachinesWithTheSameScheduleIDPostTwoNotifications() async throws {
+            let defaults = AidenDemoHosts.isolatedDefaults()
+            let center = AidenNotificationCenterFake()
+            let notifier = AidenScheduledRunNotifier(defaults: defaults, center: center)
+            let run = scheduledRun(id: "run-1")
 
-        for instanceId in ["studio", "laptop"] {
-            // The first poll only sets a baseline, so the run comes on the second.
-            await notifier.deliver(instanceId: instanceId, client: AidenScheduledFeedFake(notifications: []))
-            await notifier.deliver(instanceId: instanceId, client: AidenScheduledFeedFake(notifications: [run]))
-        }
+            for instanceId in ["studio", "laptop"] {
+                // The first poll only sets a baseline, so the run comes on the second.
+                await notifier.deliver(instanceId: instanceId, client: AidenScheduledFeedFake(notifications: []))
+                await notifier.deliver(instanceId: instanceId, client: AidenScheduledFeedFake(notifications: [run]))
+            }
 
-        XCTAssertEqual(
-            center.posted.map(\.identifier),
-            ["aiden.schedule.studio.run-1", "aiden.schedule.laptop.run-1"]
-        )
-    }
-
-    func testTwoMachinesWithTheSameRoutineRunIDPostTwoNotifications() throws {
-        let item = try botRoutineNotification(id: "run-1")
-
-        XCTAssertEqual(
-            ["studio", "laptop"].map { AidenBotRoutineNotifier.request(for: item, instanceId: $0).identifier },
-            ["aiden.bot-routine.studio.run-1", "aiden.bot-routine.laptop.run-1"]
-        )
-    }
-
-    func testOldIdentifiersAreCancelledOnce() async throws {
-        let defaults = AidenDemoHosts.isolatedDefaults()
-        let center = AidenNotificationCenterFake()
-        let notifier = AidenScheduledRunNotifier(defaults: defaults, center: center)
-        await notifier.deliver(instanceId: "studio", client: AidenScheduledFeedFake(notifications: []))
-        await notifier.deliver(
-            instanceId: "studio",
-            client: AidenScheduledFeedFake(notifications: [scheduledRun(id: "new-run")])
-        )
-        let oldBotContent = UNMutableNotificationContent()
-        oldBotContent.userInfo = [AidenRunAlertNotifier.deepLinkUserInfoKey: "aiden-otg://bot/bot_1/chat?instance=studio"]
-        center.posted += [
-            UNNotificationRequest(identifier: "aiden.schedule.old-run", content: UNNotificationContent(), trigger: nil),
-            // An old server's run ID can look just like a machine and a run.
-            UNNotificationRequest(identifier: "aiden.schedule.studio.old-run", content: UNNotificationContent(), trigger: nil),
-            UNNotificationRequest(identifier: "aiden.bot-routine.old-run", content: oldBotContent, trigger: nil),
-            AidenBotRoutineNotifier.request(for: try botRoutineNotification(id: "new-run"), instanceId: "studio"),
-            UNNotificationRequest(identifier: "aiden.run.completed.studio.s1", content: UNNotificationContent(), trigger: nil),
-        ]
-        let kept = ["aiden.schedule.studio.new-run", "aiden.bot-routine.studio.new-run", "aiden.run.completed.studio.s1"]
-
-        await AidenNotificationIdentifierMigration.runOnce(center: center, defaults: defaults)
-
-        XCTAssertEqual(center.posted.map(\.identifier), kept)
-        XCTAssertEqual(center.removalPasses, 1)
-
-        // A relaunch reads the same saved flag, and nothing is looked at again.
-        center.posted.append(
-            UNNotificationRequest(identifier: "aiden.schedule.unmarked", content: UNNotificationContent(), trigger: nil)
-        )
-        await AidenNotificationIdentifierMigration.runOnce(center: center, defaults: defaults)
-
-        XCTAssertEqual(center.posted.map(\.identifier), kept + ["aiden.schedule.unmarked"])
-        XCTAssertEqual(center.removalPasses, 1)
-    }
-
-    func testTheIdentifierMigrationFinishesOnlyOnceNothingOldRemains() async throws {
-        let defaults = AidenDemoHosts.isolatedDefaults()
-        let center = AidenNotificationCenterFake()
-        center.posted = [
-            UNNotificationRequest(identifier: "aiden.schedule.old-run", content: UNNotificationContent(), trigger: nil),
-        ]
-        center.ignoresRemovals = true
-
-        await AidenNotificationIdentifierMigration.runOnce(center: center, defaults: defaults)
-
-        XCTAssertEqual(center.posted.map(\.identifier), ["aiden.schedule.old-run"])
-        XCTAssertFalse(defaults.bool(forKey: AidenNotificationIdentifierMigration.completedKey))
-
-        // The next launch still finds it, and tries again.
-        center.ignoresRemovals = false
-        await AidenNotificationIdentifierMigration.runOnce(center: center, defaults: defaults)
-
-        XCTAssertEqual(center.posted, [])
-        XCTAssertTrue(defaults.bool(forKey: AidenNotificationIdentifierMigration.completedKey))
-    }
-
-    func testAnInstanceIDHoldingADotOrPercentKeepsItsNotificationsApart() async throws {
-        let defaults = AidenDemoHosts.isolatedDefaults()
-        let center = AidenNotificationCenterFake()
-        let notifier = AidenScheduledRunNotifier(defaults: defaults, center: center)
-        let pairs = [["a.b", "c"], ["a", "b.c"], ["a%2Eb", "c"], ["a%b", "c.d"], ["a.b.c", "d.e"]]
-
-        for pair in pairs {
-            await notifier.deliver(instanceId: pair[0], client: AidenScheduledFeedFake(notifications: []))
-            await notifier.deliver(
-                instanceId: pair[0],
-                client: AidenScheduledFeedFake(notifications: [scheduledRun(id: pair[1])])
+            XCTAssertEqual(
+                center.posted.map(\.identifier),
+                ["aiden.schedule.studio.run-1", "aiden.schedule.laptop.run-1"]
             )
         }
-        let schedules = center.posted.map(\.identifier)
-        let routines = try pairs.map {
-            AidenBotRoutineNotifier.request(for: try botRoutineNotification(id: $0[1]), instanceId: $0[0]).identifier
+
+        func testTwoMachinesWithTheSameRoutineRunIDPostTwoNotifications() throws {
+            let item = try botRoutineNotification(id: "run-1")
+
+            XCTAssertEqual(
+                ["studio", "laptop"].map { AidenBotRoutineNotifier.request(for: item, instanceId: $0).identifier },
+                ["aiden.bot-routine.studio.run-1", "aiden.bot-routine.laptop.run-1"]
+            )
         }
 
-        XCTAssertEqual(Set(schedules).count, pairs.count)
-        XCTAssertEqual(Set(routines).count, pairs.count)
-        XCTAssertEqual(try schedules.map { try machineAndRun(in: $0, after: "aiden.schedule.") }, pairs)
-        XCTAssertEqual(try routines.map { try machineAndRun(in: $0, after: "aiden.bot-routine.") }, pairs)
-    }
+        func testOldIdentifiersAreCancelledOnce() async throws {
+            let defaults = AidenDemoHosts.isolatedDefaults()
+            let center = AidenNotificationCenterFake()
+            let notifier = AidenScheduledRunNotifier(defaults: defaults, center: center)
+            await notifier.deliver(instanceId: "studio", client: AidenScheduledFeedFake(notifications: []))
+            await notifier.deliver(
+                instanceId: "studio",
+                client: AidenScheduledFeedFake(notifications: [scheduledRun(id: "new-run")])
+            )
+            let oldBotContent = UNMutableNotificationContent()
+            oldBotContent.userInfo = [
+                AidenRunAlertNotifier.deepLinkUserInfoKey: "aiden-otg://bot/bot_1/chat?instance=studio"
+            ]
+            center.posted += [
+                UNNotificationRequest(
+                    identifier: "aiden.schedule.old-run", content: UNNotificationContent(), trigger: nil),
+                // An old server's run ID can look just like a machine and a run.
+                UNNotificationRequest(
+                    identifier: "aiden.schedule.studio.old-run", content: UNNotificationContent(), trigger: nil),
+                UNNotificationRequest(identifier: "aiden.bot-routine.old-run", content: oldBotContent, trigger: nil),
+                AidenBotRoutineNotifier.request(for: try botRoutineNotification(id: "new-run"), instanceId: "studio"),
+                UNNotificationRequest(
+                    identifier: "aiden.run.completed.studio.s1", content: UNNotificationContent(), trigger: nil),
+            ]
+            let kept = [
+                "aiden.schedule.studio.new-run", "aiden.bot-routine.studio.new-run", "aiden.run.completed.studio.s1",
+            ]
 
-    @MainActor
-    func testReconcileReachesEveryConnectedMachineAndNoOther() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        coordinator.hosts.connection(for: "mini")?.markRevoked()
-        let manager = AidenRemoteLiveActivityManager(defaults: AidenDemoHosts.isolatedDefaults(), drivesActivityKit: false)
+            await AidenNotificationIdentifierMigration.runOnce(center: center, defaults: defaults)
 
-        // Build Box is offline, and Home Mini was revoked.
-        XCTAssertEqual(manager.reconcileTargets(of: coordinator).map(\.instanceId), ["studio", "laptop"])
-    }
+            XCTAssertEqual(center.posted.map(\.identifier), kept)
+            XCTAssertEqual(center.removalPasses, 1)
 
-    @MainActor
-    func testReconcileKeepsActivitiesForNonDefaultMachines() async throws {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            throw XCTSkip("Live Activities are disabled on this device.")
-        }
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        let stream = "reconcile-\(UUID().uuidString)"
-        responder.reply(instanceId: "laptop", path: "/streams/\(stream)", status: 200, json: Data("""
-        {"streamId":"\(stream)","chatId":"chat_laptop_1","turnId":"turn-1",
-        "state":"running","lastSequence":3,"updatedAt":"2026-08-19T19:00:00.000Z"}
-        """.utf8))
-        let manager = AidenRemoteLiveActivityManager(defaults: AidenDemoHosts.isolatedDefaults())
-        await manager.start(instanceID: "laptop", chatID: "chat_laptop_1", title: "Laptop chat", streamID: stream)
-        guard let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
-            $0.attributes.streamID == stream
-        }) else {
-            return XCTFail("ActivityKit did not start the activity.")
-        }
-        await manager.markStale(instanceID: "laptop", streamID: stream)
-        _ = await deliveredContent(of: activity, expecting: "the stale state", where: { $0.isStale })
+            // A relaunch reads the same saved flag, and nothing is looked at again.
+            center.posted.append(
+                UNNotificationRequest(
+                    identifier: "aiden.schedule.unmarked", content: UNNotificationContent(), trigger: nil)
+            )
+            await AidenNotificationIdentifierMigration.runOnce(center: center, defaults: defaults)
 
-        await manager.reconcileConnectedMachines(of: coordinator)
-
-        XCTAssertEqual(coordinator.defaultInstanceId, "studio")
-        XCTAssertTrue(responder.requests(instanceId: "laptop").contains("GET /streams/\(stream)"))
-        XCTAssertFalse(responder.requests(instanceId: "studio").contains("GET /streams/\(stream)"))
-        let reconciled = await deliveredContent(of: activity, expecting: "a live state", where: { !$0.isStale })
-        XCTAssertEqual(reconciled?.status, .responding)
-        await manager.endAll(forInstanceID: "laptop")
-        await assertDeliveredEnd(of: activity)
-    }
-
-    @MainActor
-    func testReconcileEndsAnActivityFromAnOlderPairing() async throws {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            throw XCTSkip("Live Activities are disabled on this device.")
-        }
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        let stream = "older-pairing-\(UUID().uuidString)"
-        let manager = AidenRemoteLiveActivityManager(defaults: AidenDemoHosts.isolatedDefaults())
-        await manager.start(instanceID: "laptop", deviceID: "older-device", chatID: "c", title: "Chat", streamID: stream)
-        guard let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
-            $0.attributes.streamID == stream
-        }) else {
-            return XCTFail("ActivityKit did not start the activity.")
-        }
-        XCTAssertEqual(activity.attributes.deviceID, "older-device")
-
-        await manager.reconcileConnectedMachines(of: coordinator)
-
-        XCTAssertFalse(responder.requests(instanceId: "laptop").contains("GET /streams/\(stream)"))
-        await assertDeliveredEnd(of: activity)
-    }
-
-    func testLiveActivityAttributesFromAnOlderBuildStillDecode() throws {
-        let older = Data("""
-        {"instanceID":"studio","sessionID":"chat-1","sessionTitle":"Chat","streamID":"stream-1","startedAt":0}
-        """.utf8)
-        let decoded = try JSONDecoder().decode(AgentRunActivityAttributes.self, from: older)
-        XCTAssertEqual(decoded.instanceID, "studio")
-        XCTAssertEqual(decoded.streamID, "stream-1")
-        XCTAssertNil(decoded.deviceID)
-
-        let current = AgentRunActivityAttributes(
-            instanceID: "studio",
-            deviceID: "device-1",
-            sessionID: "chat-1",
-            sessionTitle: "Chat",
-            streamID: "stream-1",
-            startedAt: Date(timeIntervalSinceReferenceDate: 0)
-        )
-        let encoded = try JSONEncoder().encode(current)
-        XCTAssertEqual(try JSONDecoder().decode(AgentRunActivityAttributes.self, from: encoded).deviceID, "device-1")
-
-        // A widget process still on the older build reads what this one writes.
-        struct OlderAttributes: Decodable {
-            let instanceID: String
-            let sessionID: String
-            let sessionTitle: String
-            let streamID: String?
-            let startedAt: Date
-        }
-        XCTAssertEqual(try JSONDecoder().decode(OlderAttributes.self, from: encoded).instanceID, "studio")
-    }
-
-    @MainActor
-    func testANotificationTapOpensItsOwnMachine() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
-        await coordinator.start()
-        XCTAssertEqual(coordinator.defaultInstanceId, "studio")
-        let device = try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).installation.deviceId
-        let intents = AidenForegroundIntentRouter()
-        let taps = try await taps(from: "laptop")
-
-        for tap in taps {
-            tap.open(coordinator: coordinator, intents: intents)
-        }
-        let navigation = AidenAppNavigation()
-        for queued in intents.takeRoutes(openableOn: coordinator) {
-            navigation.open(queued.route, startsVoice: queued.startsVoice)
+            XCTAssertEqual(center.posted.map(\.identifier), kept + ["aiden.schedule.unmarked"])
+            XCTAssertEqual(center.removalPasses, 1)
         }
 
-        // Each conversation opens on its own tab; the machine's page opens over
-        // whichever tab was showing, once.
-        XCTAssertEqual(navigation.chatsPath.first,
-            .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_laptop_1")))
-        XCTAssertEqual(navigation.botsPath.first,
-            .bot(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "bot_fixture_01")))
-        let pages = AidenAppTab.allCases.flatMap { navigation.path(of: $0) }.filter { !$0.isConversation }
-        XCTAssertEqual(pages, [.machine(instanceId: "laptop")])
-        XCTAssertEqual(coordinator.defaultInstanceId, "studio")
-        XCTAssertNil(coordinator.presentedError)
-    }
+        func testTheIdentifierMigrationFinishesOnlyOnceNothingOldRemains() async throws {
+            let defaults = AidenDemoHosts.isolatedDefaults()
+            let center = AidenNotificationCenterFake()
+            center.posted = [
+                UNNotificationRequest(
+                    identifier: "aiden.schedule.old-run", content: UNNotificationContent(), trigger: nil)
+            ]
+            center.ignoresRemovals = true
 
-    @MainActor
-    func testANotificationForAMachineNoLongerPairedOrRevokedDropsQuietly() async throws {
-        let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
-        await coordinator.start()
-        let intents = AidenForegroundIntentRouter()
-        let forgotten = try await taps(from: "laptop")
-        let revoked = try await taps(from: "mini")
-        await coordinator.removeInstallation("laptop")
-        coordinator.hosts.connection(for: "mini")?.markRevoked()
+            await AidenNotificationIdentifierMigration.runOnce(center: center, defaults: defaults)
 
-        for tap in forgotten + revoked {
-            tap.open(coordinator: coordinator, intents: intents)
+            XCTAssertEqual(center.posted.map(\.identifier), ["aiden.schedule.old-run"])
+            XCTAssertFalse(defaults.bool(forKey: AidenNotificationIdentifierMigration.completedKey))
+
+            // The next launch still finds it, and tries again.
+            center.ignoresRemovals = false
+            await AidenNotificationIdentifierMigration.runOnce(center: center, defaults: defaults)
+
+            XCTAssertEqual(center.posted, [])
+            XCTAssertTrue(defaults.bool(forKey: AidenNotificationIdentifierMigration.completedKey))
         }
 
-        XCTAssertEqual(intents.routes, [])
-        XCTAssertNil(coordinator.presentedError)
-    }
+        func testAnInstanceIDHoldingADotOrPercentKeepsItsNotificationsApart() async throws {
+            let defaults = AidenDemoHosts.isolatedDefaults()
+            let center = AidenNotificationCenterFake()
+            let notifier = AidenScheduledRunNotifier(defaults: defaults, center: center)
+            let pairs = [["a.b", "c"], ["a", "b.c"], ["a%2Eb", "c"], ["a%b", "c.d"], ["a.b.c", "d.e"]]
 
-    @MainActor
-    func testAQueuedRouteLeavesWithItsMachine() async throws {
-        let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
-        await coordinator.start()
-        let intents = AidenForegroundIntentRouter()
-        intents.submit(route: .machine(instanceId: "laptop"))
-        intents.submit(route: .machine(instanceId: "mini"))
-        intents.submit(route: .machine(instanceId: "studio"))
+            for pair in pairs {
+                await notifier.deliver(instanceId: pair[0], client: AidenScheduledFeedFake(notifications: []))
+                await notifier.deliver(
+                    instanceId: pair[0],
+                    client: AidenScheduledFeedFake(notifications: [scheduledRun(id: pair[1])])
+                )
+            }
+            let schedules = center.posted.map(\.identifier)
+            let routines = try pairs.map {
+                AidenBotRoutineNotifier.request(for: try botRoutineNotification(id: $0[1]), instanceId: $0[0])
+                    .identifier
+            }
 
-        await coordinator.removeInstallation("laptop")
-        intents.dropUnopenable(on: coordinator)
-        XCTAssertEqual(intents.routes.map(\.route), [.machine(instanceId: "mini"), .machine(instanceId: "studio")])
-
-        // Revoked after it was queued, and caught only as the shell takes it.
-        coordinator.hosts.connection(for: "mini")?.markRevoked()
-        XCTAssertEqual(intents.takeRoutes(openableOn: coordinator).map(\.route), [.machine(instanceId: "studio")])
-        XCTAssertEqual(intents.routes, [])
-    }
-
-    @MainActor
-    func testTwoIntentsArrivingTogetherBothRoute() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["studio", "laptop"])
-        let device = try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).installation.deviceId
-        let intents = AidenForegroundIntentRouter()
-
-        intents.submit(instanceID: "studio", workspaceID: nil, startsVoice: false)
-        intents.submit(instanceID: "laptop", workspaceID: "workspace_app", startsVoice: false)
-        // The view asks again on every change, so a pass can start during a pass.
-        async let first: Void = intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
-        async let second: Void = intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
-        _ = await (first, second)
-
-        XCTAssertEqual(intents.actions, [])
-        let navigation = AidenAppNavigation()
-        for queued in intents.takeRoutes(openableOn: coordinator) {
-            navigation.open(queued.route, startsVoice: queued.startsVoice)
+            XCTAssertEqual(Set(schedules).count, pairs.count)
+            XCTAssertEqual(Set(routines).count, pairs.count)
+            XCTAssertEqual(try schedules.map { try machineAndRun(in: $0, after: "aiden.schedule.") }, pairs)
+            XCTAssertEqual(try routines.map { try machineAndRun(in: $0, after: "aiden.bot-routine.") }, pairs)
         }
-        XCTAssertEqual(navigation.chatsPath, [
-            .chat(AidenHostObjectID(instanceId: "studio", deviceId: device, objectId: "chat_new_studio")),
-            .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_new_laptop")),
-        ])
-        XCTAssertEqual(coordinator.defaultInstanceId, "studio", "An intent moved the selection")
-        XCTAssertEqual(responder.requests(instanceId: "studio").filter { $0 == "POST /chats" }.count, 1)
-        XCTAssertEqual(responder.requests(instanceId: "laptop").filter { $0 == "POST /chats" }.count, 1)
-    }
 
-    @MainActor
-    func testAnIntentWaitsForItsOwnMachineWithoutHoldingUpAnother() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
-        await coordinator.start()
-        XCTAssertNotEqual(coordinator.hosts.connection(for: "laptop")?.connectionState, .connected)
-        replyToNewChats(responder, on: ["studio", "laptop"])
-        let intents = AidenForegroundIntentRouter()
-        let start = Date()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false, now: start)
-        intents.submit(instanceID: "studio", workspaceID: nil, startsVoice: false, now: start)
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: { true }, now: { start })
-
-        XCTAssertEqual(intents.routes.count, 1)
-        XCTAssertEqual(intents.actions.map(\.instanceID), ["laptop"])
-
-        await AidenHostConnectScheduler(registry: coordinator.hosts, pathChanges: AsyncStream { _ in }).foregrounded()
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: { true }, now: { start })
-
-        XCTAssertEqual(intents.routes.count, 2)
-        XCTAssertEqual(intents.actions, [])
-    }
-
-    @MainActor
-    func testAnIntentThatOutlivesItsMinuteCreatesNothing() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop"])
-        let intents = AidenForegroundIntentRouter()
-        let start = Date()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false, now: start)
-        await intents.openWaitingChats(
-            coordinator: coordinator,
-            isForeground: { true },
-            now: { start.addingTimeInterval(60) }
-        )
-
-        XCTAssertEqual(intents.actions, [])
-        XCTAssertEqual(intents.routes, [])
-        XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
-    }
-
-    @MainActor
-    func testAnIntentThatHasNotStartedSurvivesSuspendingAndCreatesOnReturn() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop"])
-        let installation = try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).installation
-        let intents = AidenForegroundIntentRouter()
-        let start = Date()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false, now: start)
-        await intents.openWaitingChats(
-            coordinator: coordinator,
-            isForeground: { false },
-            now: { start.addingTimeInterval(1) }
-        )
-
-        XCTAssertEqual(intents.actions.count, 1)
-        XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
-
-        await intents.openWaitingChats(
-            coordinator: coordinator,
-            isForeground: { true },
-            now: { start.addingTimeInterval(59) }
-        )
-
-        XCTAssertEqual(intents.actions, [])
-        XCTAssertEqual(
-            intents.routes.map(\.route),
-            [.chat(AidenHostObjectID(instanceId: "laptop", deviceId: installation.deviceId, objectId: "chat_new_laptop"))]
-        )
-    }
-
-    @MainActor
-    func testAnIntentThatStaysSuspendedPastItsMinuteCreatesNothing() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop"])
-        let intents = AidenForegroundIntentRouter()
-        let start = Date()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false, now: start)
-        XCTAssertEqual(intents.actions.count, 1)
-        await intents.openWaitingChats(
-            coordinator: coordinator,
-            isForeground: { true },
-            now: { start.addingTimeInterval(60) }
-        )
-
-        XCTAssertEqual(intents.actions, [])
-        XCTAssertEqual(intents.routes, [])
-        XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
-    }
-
-    @MainActor
-    func testRoutesSurviveDiscardingActions() {
-        let intents = AidenForegroundIntentRouter()
-        let route = AidenAppRoute.machine(instanceId: "laptop")
-        intents.submit(route: route)
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
-
-        intents.discardActions()
-
-        XCTAssertEqual(intents.actions, [])
-        XCTAssertEqual(intents.routes.map(\.route), [route])
-    }
-
-    @MainActor
-    func testAChatInAFreshHiddenWorkspaceRefreshesItsMachineThenOpens() async throws {
-        for machine in ["studio", "laptop"] {
+        @MainActor
+        func testReconcileReachesEveryConnectedMachineAndNoOther() async throws {
             let responder = AidenDemoResponder()
             let coordinator = try await connectedDemoMachines(responder)
-            let connection = try XCTUnwrap(coordinator.hosts.connection(for: machine))
-            replyToNewChats(responder, on: [machine], workspaceId: "workspace_fresh")
-            responder.reply(instanceId: machine, path: "/workspaces", status: 200, json: hiddenWorkspaces(["default", "workspace_fresh"]))
+            coordinator.hosts.connection(for: "mini")?.markRevoked()
+            let manager = AidenRemoteLiveActivityManager(
+                defaults: AidenDemoHosts.isolatedDefaults(), drivesActivityKit: false)
+
+            // Build Box is offline, and Home Mini was revoked.
+            XCTAssertEqual(manager.reconcileTargets(of: coordinator).map(\.instanceId), ["studio", "laptop"])
+        }
+
+        @MainActor
+        func testReconcileKeepsActivitiesForNonDefaultMachines() async throws {
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+                throw XCTSkip("Live Activities are disabled on this device.")
+            }
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            let stream = "reconcile-\(UUID().uuidString)"
+            responder.reply(
+                instanceId: "laptop", path: "/streams/\(stream)", status: 200,
+                json: Data(
+                    """
+                    {"streamId":"\(stream)","chatId":"chat_laptop_1","turnId":"turn-1",
+                    "state":"running","lastSequence":3,"updatedAt":"2026-08-19T19:00:00.000Z"}
+                    """.utf8))
+            let manager = AidenRemoteLiveActivityManager(defaults: AidenDemoHosts.isolatedDefaults())
+            await manager.start(instanceID: "laptop", chatID: "chat_laptop_1", title: "Laptop chat", streamID: stream)
+            guard
+                let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
+                    $0.attributes.streamID == stream
+                })
+            else {
+                return XCTFail("ActivityKit did not start the activity.")
+            }
+            await manager.markStale(instanceID: "laptop", streamID: stream)
+            _ = await deliveredContent(of: activity, expecting: "the stale state", where: { $0.isStale })
+
+            await manager.reconcileConnectedMachines(of: coordinator)
+
+            XCTAssertEqual(coordinator.defaultInstanceId, "studio")
+            XCTAssertTrue(responder.requests(instanceId: "laptop").contains("GET /streams/\(stream)"))
+            XCTAssertFalse(responder.requests(instanceId: "studio").contains("GET /streams/\(stream)"))
+            let reconciled = await deliveredContent(of: activity, expecting: "a live state", where: { !$0.isStale })
+            XCTAssertEqual(reconciled?.status, .responding)
+            await manager.endAll(forInstanceID: "laptop")
+            await assertDeliveredEnd(of: activity)
+        }
+
+        @MainActor
+        func testReconcileEndsAnActivityFromAnOlderPairing() async throws {
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+                throw XCTSkip("Live Activities are disabled on this device.")
+            }
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            let stream = "older-pairing-\(UUID().uuidString)"
+            let manager = AidenRemoteLiveActivityManager(defaults: AidenDemoHosts.isolatedDefaults())
+            await manager.start(
+                instanceID: "laptop", deviceID: "older-device", chatID: "c", title: "Chat", streamID: stream)
+            guard
+                let activity = Activity<AgentRunActivityAttributes>.activities.first(where: {
+                    $0.attributes.streamID == stream
+                })
+            else {
+                return XCTFail("ActivityKit did not start the activity.")
+            }
+            XCTAssertEqual(activity.attributes.deviceID, "older-device")
+
+            await manager.reconcileConnectedMachines(of: coordinator)
+
+            XCTAssertFalse(responder.requests(instanceId: "laptop").contains("GET /streams/\(stream)"))
+            await assertDeliveredEnd(of: activity)
+        }
+
+        func testLiveActivityAttributesFromAnOlderBuildStillDecode() throws {
+            let older = Data(
+                """
+                {"instanceID":"studio","sessionID":"chat-1","sessionTitle":"Chat","streamID":"stream-1","startedAt":0}
+                """.utf8)
+            let decoded = try JSONDecoder().decode(AgentRunActivityAttributes.self, from: older)
+            XCTAssertEqual(decoded.instanceID, "studio")
+            XCTAssertEqual(decoded.streamID, "stream-1")
+            XCTAssertNil(decoded.deviceID)
+
+            let current = AgentRunActivityAttributes(
+                instanceID: "studio",
+                deviceID: "device-1",
+                sessionID: "chat-1",
+                sessionTitle: "Chat",
+                streamID: "stream-1",
+                startedAt: Date(timeIntervalSinceReferenceDate: 0)
+            )
+            let encoded = try JSONEncoder().encode(current)
+            XCTAssertEqual(
+                try JSONDecoder().decode(AgentRunActivityAttributes.self, from: encoded).deviceID, "device-1")
+
+            // A widget process still on the older build reads what this one writes.
+            struct OlderAttributes: Decodable {
+                let instanceID: String
+                let sessionID: String
+                let sessionTitle: String
+                let streamID: String?
+                let startedAt: Date
+            }
+            XCTAssertEqual(try JSONDecoder().decode(OlderAttributes.self, from: encoded).instanceID, "studio")
+        }
+
+        @MainActor
+        func testANotificationTapOpensItsOwnMachine() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
+            await coordinator.start()
+            XCTAssertEqual(coordinator.defaultInstanceId, "studio")
+            let device = try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).installation.deviceId
+            let intents = AidenForegroundIntentRouter()
+            let taps = try await taps(from: "laptop")
+
+            for tap in taps {
+                tap.open(coordinator: coordinator, intents: intents)
+            }
+            let navigation = AidenAppNavigation()
+            for queued in intents.takeRoutes(openableOn: coordinator) {
+                navigation.open(queued.route, startsVoice: queued.startsVoice)
+            }
+
+            // Each conversation opens on its own tab; the machine's page opens over
+            // whichever tab was showing, once.
+            XCTAssertEqual(
+                navigation.chatsPath.first,
+                .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_laptop_1")))
+            XCTAssertEqual(
+                navigation.botsPath.first,
+                .bot(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "bot_fixture_01")))
+            let pages = AidenAppTab.allCases.flatMap { navigation.path(of: $0) }.filter { !$0.isConversation }
+            XCTAssertEqual(pages, [.machine(instanceId: "laptop")])
+            XCTAssertEqual(coordinator.defaultInstanceId, "studio")
+            XCTAssertNil(coordinator.presentedError)
+        }
+
+        @MainActor
+        func testANotificationForAMachineNoLongerPairedOrRevokedDropsQuietly() async throws {
+            let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
+            await coordinator.start()
+            let intents = AidenForegroundIntentRouter()
+            let forgotten = try await taps(from: "laptop")
+            let revoked = try await taps(from: "mini")
+            await coordinator.removeInstallation("laptop")
+            coordinator.hosts.connection(for: "mini")?.markRevoked()
+
+            for tap in forgotten + revoked {
+                tap.open(coordinator: coordinator, intents: intents)
+            }
+
+            XCTAssertEqual(intents.routes, [])
+            XCTAssertNil(coordinator.presentedError)
+        }
+
+        @MainActor
+        func testAQueuedRouteLeavesWithItsMachine() async throws {
+            let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
+            await coordinator.start()
+            let intents = AidenForegroundIntentRouter()
+            intents.submit(route: .machine(instanceId: "laptop"))
+            intents.submit(route: .machine(instanceId: "mini"))
+            intents.submit(route: .machine(instanceId: "studio"))
+
+            await coordinator.removeInstallation("laptop")
+            intents.dropUnopenable(on: coordinator)
+            XCTAssertEqual(intents.routes.map(\.route), [.machine(instanceId: "mini"), .machine(instanceId: "studio")])
+
+            // Revoked after it was queued, and caught only as the shell takes it.
+            coordinator.hosts.connection(for: "mini")?.markRevoked()
+            XCTAssertEqual(intents.takeRoutes(openableOn: coordinator).map(\.route), [.machine(instanceId: "studio")])
+            XCTAssertEqual(intents.routes, [])
+        }
+
+        @MainActor
+        func testTwoIntentsArrivingTogetherBothRoute() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["studio", "laptop"])
+            let device = try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).installation.deviceId
             let intents = AidenForegroundIntentRouter()
 
-            intents.submit(instanceID: machine, workspaceID: "default", startsVoice: false)
-            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+            intents.submit(instanceID: "studio", workspaceID: nil, startsVoice: false)
+            intents.submit(instanceID: "laptop", workspaceID: "workspace_app", startsVoice: false)
+            // The view asks again on every change, so a pass can start during a pass.
+            async let first: Void = intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+            async let second: Void = intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+            _ = await (first, second)
 
-            XCTAssertTrue(connection.workspaces.contains { $0.id == "workspace_fresh" }, machine)
+            XCTAssertEqual(intents.actions, [])
+            let navigation = AidenAppNavigation()
+            for queued in intents.takeRoutes(openableOn: coordinator) {
+                navigation.open(queued.route, startsVoice: queued.startsVoice)
+            }
+            XCTAssertEqual(
+                navigation.chatsPath,
+                [
+                    .chat(AidenHostObjectID(instanceId: "studio", deviceId: device, objectId: "chat_new_studio")),
+                    .chat(AidenHostObjectID(instanceId: "laptop", deviceId: device, objectId: "chat_new_laptop")),
+                ])
+            XCTAssertEqual(coordinator.defaultInstanceId, "studio", "An intent moved the selection")
+            XCTAssertEqual(responder.requests(instanceId: "studio").filter { $0 == "POST /chats" }.count, 1)
+            XCTAssertEqual(responder.requests(instanceId: "laptop").filter { $0 == "POST /chats" }.count, 1)
+        }
+
+        @MainActor
+        func testAnIntentWaitsForItsOwnMachineWithoutHoldingUpAnother() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
+            await coordinator.start()
+            XCTAssertNotEqual(coordinator.hosts.connection(for: "laptop")?.connectionState, .connected)
+            replyToNewChats(responder, on: ["studio", "laptop"])
+            let intents = AidenForegroundIntentRouter()
+            let start = Date()
+
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false, now: start)
+            intents.submit(instanceID: "studio", workspaceID: nil, startsVoice: false, now: start)
+            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true }, now: { start })
+
+            XCTAssertEqual(intents.routes.count, 1)
+            XCTAssertEqual(intents.actions.map(\.instanceID), ["laptop"])
+
+            await AidenHostConnectScheduler(registry: coordinator.hosts, pathChanges: AsyncStream { _ in })
+                .foregrounded()
+            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true }, now: { start })
+
+            XCTAssertEqual(intents.routes.count, 2)
+            XCTAssertEqual(intents.actions, [])
+        }
+
+        @MainActor
+        func testAnIntentThatOutlivesItsMinuteCreatesNothing() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop"])
+            let intents = AidenForegroundIntentRouter()
+            let start = Date()
+
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false, now: start)
+            await intents.openWaitingChats(
+                coordinator: coordinator,
+                isForeground: { true },
+                now: { start.addingTimeInterval(60) }
+            )
+
+            XCTAssertEqual(intents.actions, [])
+            XCTAssertEqual(intents.routes, [])
+            XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
+        }
+
+        @MainActor
+        func testAnIntentThatHasNotStartedSurvivesSuspendingAndCreatesOnReturn() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop"])
+            let installation = try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).installation
+            let intents = AidenForegroundIntentRouter()
+            let start = Date()
+
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false, now: start)
+            await intents.openWaitingChats(
+                coordinator: coordinator,
+                isForeground: { false },
+                now: { start.addingTimeInterval(1) }
+            )
+
+            XCTAssertEqual(intents.actions.count, 1)
+            XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
+
+            await intents.openWaitingChats(
+                coordinator: coordinator,
+                isForeground: { true },
+                now: { start.addingTimeInterval(59) }
+            )
+
+            XCTAssertEqual(intents.actions, [])
             XCTAssertEqual(
                 intents.routes.map(\.route),
-                [.chat(AidenHostObjectID(instanceId: machine, deviceId: connection.installation.deviceId, objectId: "chat_new_\(machine)"))]
+                [
+                    .chat(
+                        AidenHostObjectID(
+                            instanceId: "laptop", deviceId: installation.deviceId, objectId: "chat_new_laptop"))
+                ]
             )
-            XCTAssertNil(coordinator.presentedError, machine)
-            XCTAssertEqual(coordinator.defaultInstanceId, "studio", "The selection moved")
         }
-    }
 
-    @MainActor
-    func testAChatStillUnlistedAfterTheRefreshSaysSoAndOpensNothing() async throws {
-        for machine in ["studio", "laptop"] {
-            for readFails in [false, true] {
+        @MainActor
+        func testAnIntentThatStaysSuspendedPastItsMinuteCreatesNothing() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop"])
+            let intents = AidenForegroundIntentRouter()
+            let start = Date()
+
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false, now: start)
+            XCTAssertEqual(intents.actions.count, 1)
+            await intents.openWaitingChats(
+                coordinator: coordinator,
+                isForeground: { true },
+                now: { start.addingTimeInterval(60) }
+            )
+
+            XCTAssertEqual(intents.actions, [])
+            XCTAssertEqual(intents.routes, [])
+            XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
+        }
+
+        @MainActor
+        func testRoutesSurviveDiscardingActions() {
+            let intents = AidenForegroundIntentRouter()
+            let route = AidenAppRoute.machine(instanceId: "laptop")
+            intents.submit(route: route)
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
+
+            intents.discardActions()
+
+            XCTAssertEqual(intents.actions, [])
+            XCTAssertEqual(intents.routes.map(\.route), [route])
+        }
+
+        @MainActor
+        func testAChatInAFreshHiddenWorkspaceRefreshesItsMachineThenOpens() async throws {
+            for machine in ["studio", "laptop"] {
                 let responder = AidenDemoResponder()
                 let coordinator = try await connectedDemoMachines(responder)
+                let connection = try XCTUnwrap(coordinator.hosts.connection(for: machine))
                 replyToNewChats(responder, on: [machine], workspaceId: "workspace_fresh")
-                if readFails {
-                    responder.fail(instanceId: machine, path: "/workspaces", code: .timedOut)
-                }
-                let reads = responder.requests(instanceId: machine).filter { $0 == "GET /workspaces" }.count
+                responder.reply(
+                    instanceId: machine, path: "/workspaces", status: 200,
+                    json: hiddenWorkspaces(["default", "workspace_fresh"]))
                 let intents = AidenForegroundIntentRouter()
 
                 intents.submit(instanceID: machine, workspaceID: "default", startsVoice: false)
                 await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
 
-                XCTAssertEqual(responder.requests(instanceId: machine).filter { $0 == "GET /workspaces" }.count, reads + 1)
-                XCTAssertEqual(intents.routes, [])
-                XCTAssertEqual(coordinator.presentedError, AidenNoWorkspace.startedButUnlistedMessage)
+                XCTAssertTrue(connection.workspaces.contains { $0.id == "workspace_fresh" }, machine)
+                XCTAssertEqual(
+                    intents.routes.map(\.route),
+                    [
+                        .chat(
+                            AidenHostObjectID(
+                                instanceId: machine, deviceId: connection.installation.deviceId,
+                                objectId: "chat_new_\(machine)"))
+                    ]
+                )
+                XCTAssertNil(coordinator.presentedError, machine)
+                XCTAssertEqual(coordinator.defaultInstanceId, "studio", "The selection moved")
             }
         }
-    }
 
-    @MainActor
-    func testAMachineRevokedDuringTheWorkspaceRefreshDropsQuietly() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop"], workspaceId: "workspace_fresh")
-        responder.reply(
-            instanceId: "laptop",
-            path: "/workspaces",
-            status: 401,
-            json: Data(#"{"error":{"code":"credential_revoked","message":"Revoked.","requestId":"r","retryable":false}}"#.utf8)
-        )
-        let intents = AidenForegroundIntentRouter()
+        @MainActor
+        func testAChatStillUnlistedAfterTheRefreshSaysSoAndOpensNothing() async throws {
+            for machine in ["studio", "laptop"] {
+                for readFails in [false, true] {
+                    let responder = AidenDemoResponder()
+                    let coordinator = try await connectedDemoMachines(responder)
+                    replyToNewChats(responder, on: [machine], workspaceId: "workspace_fresh")
+                    if readFails {
+                        responder.fail(instanceId: machine, path: "/workspaces", code: .timedOut)
+                    }
+                    let reads = responder.requests(instanceId: machine).filter { $0 == "GET /workspaces" }.count
+                    let intents = AidenForegroundIntentRouter()
 
-        intents.submit(instanceID: "laptop", workspaceID: "default", startsVoice: false)
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+                    intents.submit(instanceID: machine, workspaceID: "default", startsVoice: false)
+                    await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
 
-        XCTAssertEqual(intents.routes, [])
-        XCTAssertNil(coordinator.presentedError)
-    }
-
-    @MainActor
-    func testAnIntentForAMachineNoLongerPairedOrRevokedDropsQuietly() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop", "mini"])
-        let intents = AidenForegroundIntentRouter()
-        await coordinator.removeInstallation("laptop")
-        coordinator.hosts.connection(for: "mini")?.markRevoked()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
-        intents.submit(instanceID: "mini", workspaceID: "workspace_notes", startsVoice: true)
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
-
-        XCTAssertEqual(intents.actions, [])
-        XCTAssertEqual(intents.routes, [])
-        XCTAssertNil(coordinator.presentedError)
-        XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
-        XCTAssertFalse(responder.requests(instanceId: "mini").contains("POST /chats"))
-    }
-
-    @MainActor
-    func testAnIntentWhoseMachineFindsItRevokedDropsQuietly() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        responder.reply(
-            instanceId: "laptop",
-            method: "POST",
-            path: "/chats",
-            status: 401,
-            json: try JSONSerialization.data(withJSONObject: ["error": [
-                "code": "credential_revoked",
-                "message": "This device was removed.",
-                "requestId": "request_demo_revoked",
-                "retryable": false,
-            ]])
-        )
-        let intents = AidenForegroundIntentRouter()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
-
-        XCTAssertEqual(intents.actions, [])
-        XCTAssertEqual(intents.routes, [])
-        XCTAssertNil(coordinator.presentedError)
-    }
-
-    @MainActor
-    func testAVoiceIntentOpensItsChatListeningOnce() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop"])
-        let installation = try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).installation
-        let chat = AidenHostObjectID(instanceId: "laptop", deviceId: installation.deviceId, objectId: "chat_new_laptop")
-        let intents = AidenForegroundIntentRouter()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true)
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
-        let navigation = AidenAppNavigation()
-        for queued in intents.takeRoutes(openableOn: coordinator, isForeground: { true }) {
-            navigation.open(queued.route, startsVoice: queued.startsVoice)
+                    XCTAssertEqual(
+                        responder.requests(instanceId: machine).filter { $0 == "GET /workspaces" }.count, reads + 1)
+                    XCTAssertEqual(intents.routes, [])
+                    XCTAssertEqual(coordinator.presentedError, AidenNoWorkspace.startedButUnlistedMessage)
+                }
+            }
         }
 
-        XCTAssertEqual(navigation.chatsPath, [.chat(chat)])
-        XCTAssertEqual(navigation.chatStartingVoice, chat)
-
-        // Saved navigation never carries it: a relaunch must not open the microphone.
-        let saved = try JSONDecoder().decode(
-            AidenAppNavigationSnapshot.self,
-            from: JSONEncoder().encode(navigation.snapshot)
-        )
-        XCTAssertNil(AidenAppNavigation(restoring: saved, installations: [installation]).chatStartingVoice)
-
-        navigation.finishStartingVoice(AidenHostObjectID(instanceId: "laptop", deviceId: installation.deviceId, objectId: "other"))
-        XCTAssertEqual(navigation.chatStartingVoice, chat, "Another chat closing ended the voice start")
-        navigation.finishStartingVoice(chat)
-        XCTAssertNil(navigation.chatStartingVoice)
-
-        navigation.open(.chat(chat), startsVoice: true)
-        navigation.open(.settings)
-        XCTAssertNil(navigation.chatStartingVoice, "A voice start outlived the intent that asked for it")
-    }
-
-    @MainActor
-    func testAVoiceIntentThatLosesTheForegroundStillOpensItsChatSilently() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop"])
-        let intents = AidenForegroundIntentRouter()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true)
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
-        let taken = intents.takeRoutes(openableOn: coordinator, isForeground: { false })
-
-        XCTAssertEqual(taken.count, 1)
-        XCTAssertEqual(taken.map(\.startsVoice), [false])
-        XCTAssertEqual(intents.routes, [])
-    }
-
-    @MainActor
-    func testAVoiceRouteIsJudgedWhenTakenNotWhenQueued() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop"])
-        let intents = AidenForegroundIntentRouter()
-        var foregroundChecks = 0
-
-        // Away while the chat was created, back in front of the person by the take.
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true)
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: {
-            foregroundChecks += 1
-            return foregroundChecks == 1
-        })
-
-        XCTAssertEqual(intents.takeRoutes(openableOn: coordinator, isForeground: { true }).map(\.startsVoice), [true])
-    }
-
-    @MainActor
-    func testAVoiceRouteThatWaitedPastItsMinuteOpensSilently() async throws {
-        let responder = AidenDemoResponder()
-        let coordinator = try await connectedDemoMachines(responder)
-        replyToNewChats(responder, on: ["laptop"])
-        let intents = AidenForegroundIntentRouter()
-        let start = Date()
-
-        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true, now: start)
-        await intents.openWaitingChats(coordinator: coordinator, isForeground: { true }, now: { start })
-        let taken = intents.takeRoutes(
-            openableOn: coordinator,
-            isForeground: { true },
-            now: start.addingTimeInterval(60)
-        )
-
-        XCTAssertEqual(taken.count, 1)
-        XCTAssertEqual(taken.map(\.startsVoice), [false])
-    }
-
-    @MainActor
-    func testARouteQueuedBeforeTheShellMountsOpensExactlyOnce() async throws {
-        let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
-        await coordinator.start()
-        let store = AidenAppNavigationStore(defaults: AidenDemoHosts.isolatedDefaults())
-        let intents = AidenForegroundIntentRouter()
-        let early = AidenAppRoute.machine(instanceId: "laptop")
-        let late = AidenAppRoute.machine(instanceId: "mini")
-
-        intents.submit(route: early)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(intents.routes.map(\.route), [early], "Nothing is mounted to take it yet")
-
-        let first = try showShell(coordinator, store: store, intents: intents)
-        await waitUntil { store.load().chatsPath == [early] }
-        XCTAssertEqual(store.load().chatsPath, [early], "A page opens over the tab the shell shows first")
-        XCTAssertEqual(intents.routes, [])
-
-        intents.submit(route: late)
-        await waitUntil { store.load().chatsPath == [early, late] }
-        XCTAssertEqual(store.load().chatsPath, [early, late])
-        first.isHidden = true
-        first.rootViewController = nil
-
-        // A shell mounting again starts from what was saved and opens nothing twice.
-        let second = try showShell(coordinator, store: store, intents: intents)
-        defer {
-            second.isHidden = true
-            second.rootViewController = nil
-        }
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(store.load().chatsPath, [early, late])
-    }
-
-    @MainActor
-    private func connectedDemoMachines(_ responder: AidenDemoResponder) async throws -> AidenRemoteCoordinator {
-        let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
-        await coordinator.start()
-        await AidenHostConnectScheduler(registry: coordinator.hosts, pathChanges: AsyncStream { _ in }).foregrounded()
-        XCTAssertEqual(coordinator.defaultInstanceId, "studio")
-        XCTAssertEqual(coordinator.hosts.connection(for: "laptop")?.connectionState, .connected)
-        return coordinator
-    }
-
-    private func replyToNewChats(
-        _ responder: AidenDemoResponder,
-        on machines: [String],
-        workspaceId: String = "workspace_app"
-    ) {
-        for instanceId in machines {
+        @MainActor
+        func testAMachineRevokedDuringTheWorkspaceRefreshDropsQuietly() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop"], workspaceId: "workspace_fresh")
             responder.reply(
-                instanceId: instanceId,
+                instanceId: "laptop",
+                path: "/workspaces",
+                status: 401,
+                json: Data(
+                    #"{"error":{"code":"credential_revoked","message":"Revoked.","requestId":"r","retryable":false}}"#
+                        .utf8)
+            )
+            let intents = AidenForegroundIntentRouter()
+
+            intents.submit(instanceID: "laptop", workspaceID: "default", startsVoice: false)
+            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+
+            XCTAssertEqual(intents.routes, [])
+            XCTAssertNil(coordinator.presentedError)
+        }
+
+        @MainActor
+        func testAnIntentForAMachineNoLongerPairedOrRevokedDropsQuietly() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop", "mini"])
+            let intents = AidenForegroundIntentRouter()
+            await coordinator.removeInstallation("laptop")
+            coordinator.hosts.connection(for: "mini")?.markRevoked()
+
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
+            intents.submit(instanceID: "mini", workspaceID: "workspace_notes", startsVoice: true)
+            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+
+            XCTAssertEqual(intents.actions, [])
+            XCTAssertEqual(intents.routes, [])
+            XCTAssertNil(coordinator.presentedError)
+            XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
+            XCTAssertFalse(responder.requests(instanceId: "mini").contains("POST /chats"))
+        }
+
+        @MainActor
+        func testAnIntentWhoseMachineFindsItRevokedDropsQuietly() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            responder.reply(
+                instanceId: "laptop",
                 method: "POST",
                 path: "/chats",
-                status: 201,
-                json: Data("""
-                {"id":"chat_new_\(instanceId)","workspaceId":"\(workspaceId)","title":"New chat","messages":[],
-                "createdAt":"2026-08-19T19:00:00.000Z","updatedAt":"2026-08-19T19:00:00.000Z","revision":"chat_revision_1"}
-                """.utf8)
+                status: 401,
+                json: try JSONSerialization.data(withJSONObject: [
+                    "error": [
+                        "code": "credential_revoked",
+                        "message": "This device was removed.",
+                        "requestId": "request_demo_revoked",
+                        "retryable": false,
+                    ]
+                ])
             )
+            let intents = AidenForegroundIntentRouter()
+
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
+            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+
+            XCTAssertEqual(intents.actions, [])
+            XCTAssertEqual(intents.routes, [])
+            XCTAssertNil(coordinator.presentedError)
         }
-    }
 
-    /// Hidden No workspace records, as `GET /workspaces` lists them.
-    private func hiddenWorkspaces(_ ids: [String]) -> Data {
-        let records = ids.map { id in
-            """
-            {"id":"\(id)","name":"No workspace","permission":"ask","memoryEnabled":true,"hasFolder":true,
-            "isManagedWorktree":false,"noWorkspace":true,"createdAt":"2026-08-19T19:00:00.000Z",
-            "updatedAt":"2026-08-19T19:00:00.000Z","revision":"workspace_revision_1"}
-            """
+        @MainActor
+        func testAVoiceIntentOpensItsChatListeningOnce() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop"])
+            let installation = try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).installation
+            let chat = AidenHostObjectID(
+                instanceId: "laptop", deviceId: installation.deviceId, objectId: "chat_new_laptop")
+            let intents = AidenForegroundIntentRouter()
+
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true)
+            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+            let navigation = AidenAppNavigation()
+            for queued in intents.takeRoutes(openableOn: coordinator, isForeground: { true }) {
+                navigation.open(queued.route, startsVoice: queued.startsVoice)
+            }
+
+            XCTAssertEqual(navigation.chatsPath, [.chat(chat)])
+            XCTAssertEqual(navigation.chatStartingVoice, chat)
+
+            // Saved navigation never carries it: a relaunch must not open the microphone.
+            let saved = try JSONDecoder().decode(
+                AidenAppNavigationSnapshot.self,
+                from: JSONEncoder().encode(navigation.snapshot)
+            )
+            XCTAssertNil(AidenAppNavigation(restoring: saved, installations: [installation]).chatStartingVoice)
+
+            navigation.finishStartingVoice(
+                AidenHostObjectID(instanceId: "laptop", deviceId: installation.deviceId, objectId: "other"))
+            XCTAssertEqual(navigation.chatStartingVoice, chat, "Another chat closing ended the voice start")
+            navigation.finishStartingVoice(chat)
+            XCTAssertNil(navigation.chatStartingVoice)
+
+            navigation.open(.chat(chat), startsVoice: true)
+            navigation.open(.settings)
+            XCTAssertNil(navigation.chatStartingVoice, "A voice start outlived the intent that asked for it")
         }
-        return Data(#"{"workspaces":[\#(records.joined(separator: ","))]}"#.utf8)
-    }
 
-    /// Reads `<prefix><instance>.<run>` back: the first dot ends the instance.
-    private func machineAndRun(in identifier: String, after prefix: String) throws -> [String] {
-        let rest = identifier.dropFirst(prefix.count)
-        let dot = try XCTUnwrap(rest.firstIndex(of: "."), identifier)
-        let instance = try XCTUnwrap(String(rest[..<dot]).removingPercentEncoding, identifier)
-        return [instance, String(rest[rest.index(after: dot)...])]
-    }
+        @MainActor
+        func testAVoiceIntentThatLosesTheForegroundStillOpensItsChatSilently() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop"])
+            let intents = AidenForegroundIntentRouter()
 
-    private func scheduledRun(id: String) -> AidenScheduledRunNotification {
-        AidenScheduledRunNotification(
-            id: id,
-            taskId: "task-1",
-            taskName: "Nightly report",
-            status: "succeeded",
-            startedAt: Date(timeIntervalSince1970: 100),
-            finishedAt: Date(timeIntervalSince1970: 101),
-            summary: "Done",
-            errorCode: nil,
-            notify: true
-        )
-    }
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true)
+            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true })
+            let taken = intents.takeRoutes(openableOn: coordinator, isForeground: { false })
 
-    private func botRoutineNotification(id: String) throws -> AidenBotRoutineNotification {
-        let feed = try AidenRemoteJSONDecoder.decode(
-            AidenBotRoutineNotificationFeed.self,
-            from: JSONSerialization.data(withJSONObject: [
-                "notifications": [[
-                    "id": id, "botId": "bot_fixture_01", "botName": "Scout",
-                    "routineId": "task_fixture_routine_01", "routineName": "Morning brief",
-                    "status": "succeeded", "finishedAt": "2026-08-19T15:30:00.000Z", "preview": "Ready.",
-                ]],
-                "now": "2026-08-19T16:00:00.000Z",
-            ])
-        )
-        return try XCTUnwrap(feed.notifications.first)
-    }
+            XCTAssertEqual(taken.count, 1)
+            XCTAssertEqual(taken.map(\.startsVoice), [false])
+            XCTAssertEqual(intents.routes, [])
+        }
 
-    /// What tapping each kind of notification from `instanceId` hands the app:
-    /// a run alert, a Bot routine, and a scheduled run, as the notifiers post them.
-    @MainActor
-    private func taps(from instanceId: String) async throws -> [AidenNotificationTap] {
-        let defaults = AidenDemoHosts.isolatedDefaults()
-        let center = AidenNotificationCenterFake()
-        await AidenRunAlertNotifier(defaults: defaults, center: center, appState: { .background }).notify(
-            .completed,
-            id: "stream-1",
-            instanceID: instanceId,
-            chatID: "chat_\(instanceId)_1",
-            chatTitle: "Chat",
-            isChatOnScreen: false
-        )
-        center.posted.append(AidenBotRoutineNotifier.request(for: try botRoutineNotification(id: "run-1"), instanceId: instanceId))
-        let notifier = AidenScheduledRunNotifier(defaults: defaults, center: center)
-        await notifier.deliver(instanceId: instanceId, client: AidenScheduledFeedFake(notifications: []))
-        await notifier.deliver(instanceId: instanceId, client: AidenScheduledFeedFake(notifications: [scheduledRun(id: "run-2")]))
-        XCTAssertEqual(center.posted.count, 3)
-        return center.posted.map { AidenNotificationTap(userInfo: $0.content.userInfo) }
-    }
+        @MainActor
+        func testAVoiceRouteIsJudgedWhenTakenNotWhenQueued() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop"])
+            let intents = AidenForegroundIntentRouter()
+            var foregroundChecks = 0
 
-    @MainActor
-    private func showShell(
-        _ coordinator: AidenRemoteCoordinator,
-        store: AidenAppNavigationStore,
-        intents: AidenForegroundIntentRouter
-    ) throws -> UIWindow {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
-        window.rootViewController = UIHostingController(rootView:
-            AidenAppShellView(
+            // Away while the chat was created, back in front of the person by the take.
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true)
+            await intents.openWaitingChats(
                 coordinator: coordinator,
-                inboxStore: AidenUnifiedInboxStore(coordinator: coordinator),
-                navigationStore: store,
-                intents: intents
-            )
-                .environment(AidenHapticCenter())
-                .environment(AidenAppearanceStore())
-        )
-        window.makeKeyAndVisible()
-        return window
-    }
+                isForeground: {
+                    foregroundChecks += 1
+                    return foregroundChecks == 1
+                })
 
-    @MainActor
-    private func waitUntil(_ condition: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(10)
-        while !condition(), Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+            XCTAssertEqual(
+                intents.takeRoutes(openableOn: coordinator, isForeground: { true }).map(\.startsVoice), [true])
         }
-    }
-#endif
+
+        @MainActor
+        func testAVoiceRouteThatWaitedPastItsMinuteOpensSilently() async throws {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["laptop"])
+            let intents = AidenForegroundIntentRouter()
+            let start = Date()
+
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true, now: start)
+            await intents.openWaitingChats(coordinator: coordinator, isForeground: { true }, now: { start })
+            let taken = intents.takeRoutes(
+                openableOn: coordinator,
+                isForeground: { true },
+                now: start.addingTimeInterval(60)
+            )
+
+            XCTAssertEqual(taken.count, 1)
+            XCTAssertEqual(taken.map(\.startsVoice), [false])
+        }
+
+        @MainActor
+        func testARouteQueuedBeforeTheShellMountsOpensExactlyOnce() async throws {
+            let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
+            await coordinator.start()
+            let store = AidenAppNavigationStore(defaults: AidenDemoHosts.isolatedDefaults())
+            let intents = AidenForegroundIntentRouter()
+            let early = AidenAppRoute.machine(instanceId: "laptop")
+            let late = AidenAppRoute.machine(instanceId: "mini")
+
+            intents.submit(route: early)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(intents.routes.map(\.route), [early], "Nothing is mounted to take it yet")
+
+            let first = try showShell(coordinator, store: store, intents: intents)
+            await waitUntil { store.load().chatsPath == [early] }
+            XCTAssertEqual(store.load().chatsPath, [early], "A page opens over the tab the shell shows first")
+            XCTAssertEqual(intents.routes, [])
+
+            intents.submit(route: late)
+            await waitUntil { store.load().chatsPath == [early, late] }
+            XCTAssertEqual(store.load().chatsPath, [early, late])
+            first.isHidden = true
+            first.rootViewController = nil
+
+            // A shell mounting again starts from what was saved and opens nothing twice.
+            let second = try showShell(coordinator, store: store, intents: intents)
+            defer {
+                second.isHidden = true
+                second.rootViewController = nil
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(store.load().chatsPath, [early, late])
+        }
+
+        @MainActor
+        private func connectedDemoMachines(_ responder: AidenDemoResponder) async throws -> AidenRemoteCoordinator {
+            let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
+            await coordinator.start()
+            await AidenHostConnectScheduler(registry: coordinator.hosts, pathChanges: AsyncStream { _ in })
+                .foregrounded()
+            XCTAssertEqual(coordinator.defaultInstanceId, "studio")
+            XCTAssertEqual(coordinator.hosts.connection(for: "laptop")?.connectionState, .connected)
+            return coordinator
+        }
+
+        private func replyToNewChats(
+            _ responder: AidenDemoResponder,
+            on machines: [String],
+            workspaceId: String = "workspace_app"
+        ) {
+            for instanceId in machines {
+                responder.reply(
+                    instanceId: instanceId,
+                    method: "POST",
+                    path: "/chats",
+                    status: 201,
+                    json: Data(
+                        """
+                        {"id":"chat_new_\(instanceId)","workspaceId":"\(workspaceId)","title":"New chat","messages":[],
+                        "createdAt":"2026-08-19T19:00:00.000Z","updatedAt":"2026-08-19T19:00:00.000Z","revision":"chat_revision_1"}
+                        """.utf8)
+                )
+            }
+        }
+
+        /// Hidden No workspace records, as `GET /workspaces` lists them.
+        private func hiddenWorkspaces(_ ids: [String]) -> Data {
+            let records = ids.map { id in
+                """
+                {"id":"\(id)","name":"No workspace","permission":"ask","memoryEnabled":true,"hasFolder":true,
+                "isManagedWorktree":false,"noWorkspace":true,"createdAt":"2026-08-19T19:00:00.000Z",
+                "updatedAt":"2026-08-19T19:00:00.000Z","revision":"workspace_revision_1"}
+                """
+            }
+            return Data(#"{"workspaces":[\#(records.joined(separator: ","))]}"#.utf8)
+        }
+
+        /// Reads `<prefix><instance>.<run>` back: the first dot ends the instance.
+        private func machineAndRun(in identifier: String, after prefix: String) throws -> [String] {
+            let rest = identifier.dropFirst(prefix.count)
+            let dot = try XCTUnwrap(rest.firstIndex(of: "."), identifier)
+            let instance = try XCTUnwrap(String(rest[..<dot]).removingPercentEncoding, identifier)
+            return [instance, String(rest[rest.index(after: dot)...])]
+        }
+
+        private func scheduledRun(id: String) -> AidenScheduledRunNotification {
+            AidenScheduledRunNotification(
+                id: id,
+                taskId: "task-1",
+                taskName: "Nightly report",
+                status: "succeeded",
+                startedAt: Date(timeIntervalSince1970: 100),
+                finishedAt: Date(timeIntervalSince1970: 101),
+                summary: "Done",
+                errorCode: nil,
+                notify: true
+            )
+        }
+
+        private func botRoutineNotification(id: String) throws -> AidenBotRoutineNotification {
+            let feed = try AidenRemoteJSONDecoder.decode(
+                AidenBotRoutineNotificationFeed.self,
+                from: JSONSerialization.data(withJSONObject: [
+                    "notifications": [
+                        [
+                            "id": id, "botId": "bot_fixture_01", "botName": "Scout",
+                            "routineId": "task_fixture_routine_01", "routineName": "Morning brief",
+                            "status": "succeeded", "finishedAt": "2026-08-19T15:30:00.000Z", "preview": "Ready.",
+                        ]
+                    ],
+                    "now": "2026-08-19T16:00:00.000Z",
+                ])
+            )
+            return try XCTUnwrap(feed.notifications.first)
+        }
+
+        /// What tapping each kind of notification from `instanceId` hands the app:
+        /// a run alert, a Bot routine, and a scheduled run, as the notifiers post them.
+        @MainActor
+        private func taps(from instanceId: String) async throws -> [AidenNotificationTap] {
+            let defaults = AidenDemoHosts.isolatedDefaults()
+            let center = AidenNotificationCenterFake()
+            await AidenRunAlertNotifier(defaults: defaults, center: center, appState: { .background }).notify(
+                .completed,
+                id: "stream-1",
+                instanceID: instanceId,
+                chatID: "chat_\(instanceId)_1",
+                chatTitle: "Chat",
+                isChatOnScreen: false
+            )
+            center.posted.append(
+                AidenBotRoutineNotifier.request(for: try botRoutineNotification(id: "run-1"), instanceId: instanceId))
+            let notifier = AidenScheduledRunNotifier(defaults: defaults, center: center)
+            await notifier.deliver(instanceId: instanceId, client: AidenScheduledFeedFake(notifications: []))
+            await notifier.deliver(
+                instanceId: instanceId, client: AidenScheduledFeedFake(notifications: [scheduledRun(id: "run-2")]))
+            XCTAssertEqual(center.posted.count, 3)
+            return center.posted.map { AidenNotificationTap(userInfo: $0.content.userInfo) }
+        }
+
+        @MainActor
+        private func showShell(
+            _ coordinator: AidenRemoteCoordinator,
+            store: AidenAppNavigationStore,
+            intents: AidenForegroundIntentRouter
+        ) throws -> UIWindow {
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+            window.rootViewController = UIHostingController(
+                rootView:
+                    AidenAppShellView(
+                        coordinator: coordinator,
+                        inboxStore: AidenUnifiedInboxStore(coordinator: coordinator),
+                        navigationStore: store,
+                        intents: intents
+                    )
+                    .environment(AidenHapticCenter())
+                    .environment(AidenAppearanceStore())
+            )
+            window.makeKeyAndVisible()
+            return window
+        }
+
+        @MainActor
+        private func waitUntil(_ condition: () -> Bool) async {
+            let deadline = Date().addingTimeInterval(10)
+            while !condition(), Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    #endif
 }
 
 #if DEBUG
-/// Posts as the system does: a second request with one identifier replaces the first.
-private final class AidenNotificationCenterFake: AidenRunAlertCenter, AidenNotificationInventory {
-    var posted: [UNNotificationRequest] = []
-    private(set) var removalPasses = 0
-    /// The system's removal calls report nothing back, so one can quietly fail.
-    var ignoresRemovals = false
+    /// Posts as the system does: a second request with one identifier replaces the first.
+    private final class AidenNotificationCenterFake: AidenRunAlertCenter, AidenNotificationInventory {
+        var posted: [UNNotificationRequest] = []
+        private(set) var removalPasses = 0
+        /// The system's removal calls report nothing back, so one can quietly fail.
+        var ignoresRemovals = false
 
-    func currentAuthorizationStatus() async -> UNAuthorizationStatus { .authorized }
-    func requestAlertAuthorization() async -> Bool { true }
+        func currentAuthorizationStatus() async -> UNAuthorizationStatus { .authorized }
+        func requestAlertAuthorization() async -> Bool { true }
 
-    func add(_ request: UNNotificationRequest) async throws {
-        posted.removeAll { $0.identifier == request.identifier }
-        posted.append(request)
+        func add(_ request: UNNotificationRequest) async throws {
+            posted.removeAll { $0.identifier == request.identifier }
+            posted.append(request)
+        }
+
+        func postedRequests() async -> [UNNotificationRequest] { posted }
+
+        func removeNotifications(withIdentifiers identifiers: [String]) {
+            removalPasses += 1
+            guard !ignoresRemovals else { return }
+            posted.removeAll { identifiers.contains($0.identifier) }
+        }
     }
 
-    func postedRequests() async -> [UNNotificationRequest] { posted }
+    private struct AidenScheduledFeedFake: AidenScheduledRunNotificationTransport {
+        let notifications: [AidenScheduledRunNotification]
 
-    func removeNotifications(withIdentifiers identifiers: [String]) {
-        removalPasses += 1
-        guard !ignoresRemovals else { return }
-        posted.removeAll { identifiers.contains($0.identifier) }
+        func scheduledRunNotifications(since: Date?) async throws -> AidenScheduledRunNotificationFeed {
+            AidenScheduledRunNotificationFeed(notifications: notifications, serverNow: Date(timeIntervalSince1970: 50))
+        }
     }
-}
-
-private struct AidenScheduledFeedFake: AidenScheduledRunNotificationTransport {
-    let notifications: [AidenScheduledRunNotification]
-
-    func scheduledRunNotifications(since: Date?) async throws -> AidenScheduledRunNotificationFeed {
-        AidenScheduledRunNotificationFeed(notifications: notifications, serverNow: Date(timeIntervalSince1970: 50))
-    }
-}
 #endif
 
 private final class AidenRecoveryMemoryKeychain: KeychainStoring {
@@ -3113,27 +3339,37 @@ private final class FakeAlertTransport: AidenAlertActionTransport, @unchecked Se
         if let failure { throw failure }
     }
 
-    func respondToApproval(id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID) async throws -> AidenApprovalResponse {
+    func respondToApproval(
+        id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID
+    ) async throws -> AidenApprovalResponse {
         try record(.streamApproval(id: id, decision: decision, scope: scope), key: idempotencyKey)
         return AidenApprovalResponse(approvalId: id, decision: decision, scope: scope, resolvedAt: Date())
     }
 
-    func respondToRunApproval(runId: String, approvalId: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID) async throws -> AidenRemoteRunApprovalResult {
-        try record(.runApproval(runId: runId, approvalId: approvalId, decision: decision, scope: scope), key: idempotencyKey)
-        return AidenRemoteRunApprovalResult(runId: runId, approvalId: approvalId, decision: decision, scope: scope, resolvedAt: Date())
+    func respondToRunApproval(
+        runId: String, approvalId: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?,
+        idempotencyKey: UUID
+    ) async throws -> AidenRemoteRunApprovalResult {
+        try record(
+            .runApproval(runId: runId, approvalId: approvalId, decision: decision, scope: scope), key: idempotencyKey)
+        return AidenRemoteRunApprovalResult(
+            runId: runId, approvalId: approvalId, decision: decision, scope: scope, resolvedAt: Date())
     }
 
-    func respondToQuestion(id: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID) async throws -> AidenQuestionRespondResponse {
+    func respondToQuestion(id: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID) async throws
+        -> AidenQuestionRespondResponse
+    {
         try record(.question(id: id, request: request), key: idempotencyKey)
         return AidenQuestionRespondResponse(promptId: id, resolvedAt: Date())
     }
 
-    func respondToRunQuestion(runId: String, promptId: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID) async throws -> AidenRemoteRunQuestionResult {
+    func respondToRunQuestion(
+        runId: String, promptId: String, request: AidenQuestionRespondRequest, idempotencyKey: UUID
+    ) async throws -> AidenRemoteRunQuestionResult {
         try record(.runQuestion(runId: runId, promptId: promptId, request: request), key: idempotencyKey)
         return AidenRemoteRunQuestionResult(runId: runId, promptId: promptId, outcome: "answered", resolvedAt: Date())
     }
 }
-
 
 /// ActivityKit echoes an app's own `update(_:)` back to its `Activity`
 /// instances asynchronously and throttles those echoes: an update issued right
@@ -3185,7 +3421,7 @@ private func deliveredContent(
 
     let lastSeen = race.last.map { "status \($0.status), stale \($0.isStale)" } ?? "no content"
     switch outcome {
-    case let .delivered(state):
+    case .delivered(let state):
         return state
     case .streamFinished:
         XCTFail(
@@ -3290,7 +3526,7 @@ private enum DiagnosticsTestScope {
     @TaskLocal static var current: UUID?
 }
 
-private final class AidenNativeActivityURLProtocol: URLProtocol, @unchecked Sendable {
+private final class AidenNativeActivityURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
 
     override class func canInit(with request: URLRequest) -> Bool { true }

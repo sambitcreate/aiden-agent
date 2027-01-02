@@ -30,9 +30,11 @@ struct AidenWorkspaceArtifactsView: View {
         .task(id: routeKey) { await load() }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: model.phase)
         .fullScreenCover(item: $opened) { artifact in
-            AidenVisualViewer(title: artifact.title, loadDocument: { appearance in
-                await model.document(artifact, appearance: appearance, transport: transport())
-            })
+            AidenVisualViewer(
+                title: artifact.title,
+                loadDocument: { appearance in
+                    await model.document(artifact, appearance: appearance, transport: transport())
+                })
         }
     }
 
@@ -87,7 +89,8 @@ struct AidenWorkspaceArtifactsView: View {
     private var route: AidenWorkspaceArtifactsModel.Route {
         AidenWorkspaceArtifactsModel.route(
             host: connection?.server?.host,
-            isOnline: connection?.connectionState == .connected && connection?.isRevoked == false && coordinator.isLive(owner),
+            isOnline: connection?.connectionState == .connected && connection?.isRevoked == false
+                && coordinator.isLive(owner),
             canReadWorkspaces: connection?.installation.hasNegotiatedAccess(to: .workspaceRead) == true
         )
     }

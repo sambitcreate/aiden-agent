@@ -29,7 +29,8 @@ struct AidenWorkingIndicator: View {
     /// place while it turned.
     private var ring: some View {
         let lineWidth = Self.lineWidth(for: size)
-        return TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !tabPresence.isShowing)) { context in
+        return TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !tabPresence.isShowing)) {
+            context in
             Circle()
                 .inset(by: lineWidth / 2)
                 .trim(from: 0, to: 0.75)
@@ -379,9 +380,9 @@ struct AidenInboxRowView: View {
             isPinned ? String(localized: "Pinned") : nil,
             status.spokenLabel ?? status.label, status.wait, unread ? "Unread" : nil,
         ]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-            .joined(separator: ", ")
+        .compactMap { $0 }
+        .filter { !$0.isEmpty }
+        .joined(separator: ", ")
     }
 }
 
@@ -492,7 +493,9 @@ extension View {
     /// `hasDisclosure` is for a navigation link: the system draws its chevron
     /// at the row's trailing inset, so the inset grows by the padding the other
     /// rows keep inside the card.
-    func aidenListCardRow(_ position: AidenListCardPosition?, isSelected: Bool = false, hasDisclosure: Bool = false) -> some View {
+    func aidenListCardRow(_ position: AidenListCardPosition?, isSelected: Bool = false, hasDisclosure: Bool = false)
+        -> some View
+    {
         modifier(AidenListCardRow(position: position, isSelected: isSelected, hasDisclosure: hasDisclosure))
     }
 }
@@ -506,7 +509,9 @@ private struct AidenListCardRow: ViewModifier {
     func body(content: Content) -> some View {
         let inset = AidenListRowBackground.cardInset
         content
-            .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: hasDisclosure ? inset + AidenSpacing.l : inset))
+            .listRowInsets(
+                EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: hasDisclosure ? inset + AidenSpacing.l : inset)
+            )
             .listRowSeparator(.hidden)
             .listRowBackground(AidenListRowBackground(isSelected: isSelected, palette: palette, card: position))
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
@@ -524,8 +529,10 @@ struct AidenInboxRowActions {
     var doneLabel: String { undone ? String(localized: "Mark not done") : String(localized: "Done") }
     var snoozeLabel: String { wake ? String(localized: "Unsnooze") : String(localized: "Snooze") }
 
-    init(offer: AidenInboxRowOffer, markRead: @escaping () -> Void,
-         triage: @escaping (AidenChatTriageChange) -> Void, snooze: @escaping () -> Void) {
+    init(
+        offer: AidenInboxRowOffer, markRead: @escaping () -> Void,
+        triage: @escaping (AidenChatTriageChange) -> Void, snooze: @escaping () -> Void
+    ) {
         self.markRead = offer.markRead ? markRead : nil
         self.done = offer.done || offer.undone ? { triage(.done(!offer.undone)) } : nil
         self.snooze = offer.wake ? { triage(.wake) } : offer.snooze ? snooze : nil
@@ -676,123 +683,139 @@ struct AidenListRowBackground: View {
 }
 
 #if DEBUG
-/// A paired-host-free Inbox for simulator screenshots, built from the same
-/// rows, headings and swipe actions as the sidebar. Launch the Debug build
-/// with `-AidenInboxFixture`.
-struct AidenInboxFixtureView: View {
-    @Environment(\.aidenPalette) private var palette
-    @State private var chats: [AidenChatSummary]
-    @State private var notice: AidenInboxNotice?
-    private let now = Date()
+    /// A paired-host-free Inbox for simulator screenshots, built from the same
+    /// rows, headings and swipe actions as the sidebar. Launch the Debug build
+    /// with `-AidenInboxFixture`.
+    struct AidenInboxFixtureView: View {
+        @Environment(\.aidenPalette) private var palette
+        @State private var chats: [AidenChatSummary]
+        @State private var notice: AidenInboxNotice?
+        private let now = Date()
 
-    static var isRequested: Bool {
-        ProcessInfo.processInfo.arguments.contains("-AidenInboxFixture")
-    }
-
-    init() {
-        let now = Date()
-        func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
-        func chat(
-            _ id: String, _ title: String, workspace: String, minutesAgo: Double,
-            activity: AidenChatSummaryActivity = .idle, rowState: AidenChatRowState? = nil,
-            unread: Bool = false, failed: Bool = false, inbox: AidenChatInboxSignals = AidenChatInboxSignals()
-        ) -> AidenChatSummary {
-            AidenChatSummary(
-                id: id, workspaceId: workspace, title: title, titlePending: false,
-                createdAt: ago(minutesAgo + 30), updatedAt: ago(minutesAgo), revision: "r-\(id)",
-                activity: activity, rowState: rowState, unread: unread, lastRunFailed: failed, inbox: inbox
-            )
+        static var isRequested: Bool {
+            ProcessInfo.processInfo.arguments.contains("-AidenInboxFixture")
         }
-        _chats = State(initialValue: [
-            chat("a", "Deploy the pricing page", workspace: "web", minutesAgo: 4, activity: .active,
-                 rowState: .needsApproval, inbox: AidenChatInboxSignals(attentionSince: ago(4))),
-            chat("b", "Which region for the bucket?", workspace: "infra", minutesAgo: 12, activity: .active,
-                 rowState: .needsInput, unread: true, inbox: AidenChatInboxSignals(attentionSince: ago(12))),
-            chat("c", "Nightly import", workspace: "data", minutesAgo: 40, unread: true, failed: true,
-                 inbox: AidenChatInboxSignals(lastAssistantAt: ago(40))),
-            chat("d", "Refactor the settings store", workspace: "web", minutesAgo: 1, activity: .active,
-                 inbox: AidenChatInboxSignals(runStartedAt: ago(6))),
-            chat("e", "Release checklist", workspace: "web", minutesAgo: 300,
-                 inbox: AidenChatInboxSignals(pinnedAt: ago(2000))),
-            chat("f", "Summarize the support queue", workspace: "data", minutesAgo: 22, unread: true,
-                 inbox: AidenChatInboxSignals(lastAssistantAt: ago(22))),
-            chat("g", "Draft the launch email", workspace: "web", minutesAgo: 95, unread: true,
-                 inbox: AidenChatInboxSignals(lastAssistantAt: ago(95))),
-            chat("h", "Rotate staging keys", workspace: "infra", minutesAgo: 1500,
-                 inbox: AidenChatInboxSignals(doneAt: ago(1400))),
-            chat("i", "Benchmark the parser", workspace: "data", minutesAgo: 2900),
-        ])
-    }
 
-    private let workspaces = ["web": "Website", "infra": "Infrastructure", "data": "Data"]
-
-    var body: some View {
-        let projection = AidenInboxProjection.make(chats: chats, workspaceNames: workspaces, openChatID: nil, now: now)
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("Inbox")
-                    .font(.title3.bold())
-                    .foregroundStyle(palette.foreground)
-                AidenBetaBadge()
-                Spacer()
+        init() {
+            let now = Date()
+            func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
+            func chat(
+                _ id: String, _ title: String, workspace: String, minutesAgo: Double,
+                activity: AidenChatSummaryActivity = .idle, rowState: AidenChatRowState? = nil,
+                unread: Bool = false, failed: Bool = false, inbox: AidenChatInboxSignals = AidenChatInboxSignals()
+            ) -> AidenChatSummary {
+                AidenChatSummary(
+                    id: id, workspaceId: workspace, title: title, titlePending: false,
+                    createdAt: ago(minutesAgo + 30), updatedAt: ago(minutesAgo), revision: "r-\(id)",
+                    activity: activity, rowState: rowState, unread: unread, lastRunFailed: failed, inbox: inbox
+                )
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 26)
-            .padding(.bottom, 4)
+            _chats = State(initialValue: [
+                chat(
+                    "a", "Deploy the pricing page", workspace: "web", minutesAgo: 4, activity: .active,
+                    rowState: .needsApproval, inbox: AidenChatInboxSignals(attentionSince: ago(4))),
+                chat(
+                    "b", "Which region for the bucket?", workspace: "infra", minutesAgo: 12, activity: .active,
+                    rowState: .needsInput, unread: true, inbox: AidenChatInboxSignals(attentionSince: ago(12))),
+                chat(
+                    "c", "Nightly import", workspace: "data", minutesAgo: 40, unread: true, failed: true,
+                    inbox: AidenChatInboxSignals(lastAssistantAt: ago(40))),
+                chat(
+                    "d", "Refactor the settings store", workspace: "web", minutesAgo: 1, activity: .active,
+                    inbox: AidenChatInboxSignals(runStartedAt: ago(6))),
+                chat(
+                    "e", "Release checklist", workspace: "web", minutesAgo: 300,
+                    inbox: AidenChatInboxSignals(pinnedAt: ago(2000))),
+                chat(
+                    "f", "Summarize the support queue", workspace: "data", minutesAgo: 22, unread: true,
+                    inbox: AidenChatInboxSignals(lastAssistantAt: ago(22))),
+                chat(
+                    "g", "Draft the launch email", workspace: "web", minutesAgo: 95, unread: true,
+                    inbox: AidenChatInboxSignals(lastAssistantAt: ago(95))),
+                chat(
+                    "h", "Rotate staging keys", workspace: "infra", minutesAgo: 1500,
+                    inbox: AidenChatInboxSignals(doneAt: ago(1400))),
+                chat("i", "Benchmark the parser", workspace: "data", minutesAgo: 2900),
+            ])
+        }
 
-            List {
-                ForEach(AidenInboxSection.allCases, id: \.self) { section in
-                    let rows = projection.rows(in: section)
-                    if !rows.isEmpty {
-                        AidenInboxSectionHeader(section: section, count: rows.count, palette: palette)
-                        ForEach(rows) { row in
-                            AidenInboxListRow(
-                                row: row,
-                                section: section,
-                                workspaceName: workspaces[row.summary.workspaceId],
-                                palette: palette,
-                                actions: actions(for: row.summary),
-                                open: {}
-                            )
+        private let workspaces = ["web": "Website", "infra": "Infrastructure", "data": "Data"]
+
+        var body: some View {
+            let projection = AidenInboxProjection.make(
+                chats: chats, workspaceNames: workspaces, openChatID: nil, now: now)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text("Inbox")
+                        .font(.title3.bold())
+                        .foregroundStyle(palette.foreground)
+                    AidenBetaBadge()
+                    Spacer()
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 26)
+                .padding(.bottom, 4)
+
+                List {
+                    ForEach(AidenInboxSection.allCases, id: \.self) { section in
+                        let rows = projection.rows(in: section)
+                        if !rows.isEmpty {
+                            AidenInboxSectionHeader(section: section, count: rows.count, palette: palette)
+                            ForEach(rows) { row in
+                                AidenInboxListRow(
+                                    row: row,
+                                    section: section,
+                                    workspaceName: workspaces[row.summary.workspaceId],
+                                    palette: palette,
+                                    actions: actions(for: row.summary),
+                                    open: {}
+                                )
+                            }
                         }
                     }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-        }
-        .background(palette.canvas)
-        .overlay(alignment: .top) {
-            if let notice {
-                AidenInboxNoticeBanner(notice: notice, palette: palette, onUndo: {}, onDismiss: { self.notice = nil })
+            .background(palette.canvas)
+            .overlay(alignment: .top) {
+                if let notice {
+                    AidenInboxNoticeBanner(
+                        notice: notice, palette: palette, onUndo: {}, onDismiss: { self.notice = nil }
+                    )
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
+                }
             }
         }
-    }
 
-    private func actions(for chat: AidenChatSummary) -> AidenInboxRowActions {
-        let offer = AidenInbox.rowOffer(for: chat, isOpen: false, now: now, supportsReadState: true, supportsTriage: true)
-        return AidenInboxRowActions(
-            offer: offer,
-            markRead: { update(chat.id) { $0.unread = false } },
-            triage: { apply($0, to: chat, alsoMarkRead: offer.alsoMarkRead) },
-            snooze: { apply(.snooze(until: now.addingTimeInterval(3600)), to: chat, alsoMarkRead: offer.alsoMarkRead) }
-        )
-    }
+        private func actions(for chat: AidenChatSummary) -> AidenInboxRowActions {
+            let offer = AidenInbox.rowOffer(
+                for: chat, isOpen: false, now: now, supportsReadState: true, supportsTriage: true)
+            return AidenInboxRowActions(
+                offer: offer,
+                markRead: { update(chat.id) { $0.unread = false } },
+                triage: { apply($0, to: chat, alsoMarkRead: offer.alsoMarkRead) },
+                snooze: {
+                    apply(.snooze(until: now.addingTimeInterval(3600)), to: chat, alsoMarkRead: offer.alsoMarkRead)
+                }
+            )
+        }
 
-    private func apply(_ change: AidenChatTriageChange, to chat: AidenChatSummary, alsoMarkRead: Bool) {
-        update(chat.id) { $0 = AidenInbox.applyingOptimisticTriage(change, to: $0, now: now, alsoMarkRead: alsoMarkRead) }
-        notice = AidenInboxNotice(
-            message: change.confirmation,
-            undo: AidenInbox.undo(of: change, before: chat, now: now),
-            chatID: chat.id
-        )
-    }
+        private func apply(_ change: AidenChatTriageChange, to chat: AidenChatSummary, alsoMarkRead: Bool) {
+            update(chat.id) {
+                $0 = AidenInbox.applyingOptimisticTriage(change, to: $0, now: now, alsoMarkRead: alsoMarkRead)
+            }
+            notice = AidenInboxNotice(
+                message: change.confirmation,
+                undo: AidenInbox.undo(of: change, before: chat, now: now),
+                chatID: chat.id
+            )
+        }
 
-    private func update(_ id: String, _ body: (inout AidenChatSummary) -> Void) {
-        guard let index = chats.firstIndex(where: { $0.id == id }) else { return }
-        body(&chats[index])
+        private func update(_ id: String, _ body: (inout AidenChatSummary) -> Void) {
+            guard let index = chats.firstIndex(where: { $0.id == id }) else { return }
+            body(&chats[index])
+        }
     }
-}
 #endif

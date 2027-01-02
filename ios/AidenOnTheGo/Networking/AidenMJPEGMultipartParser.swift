@@ -40,7 +40,8 @@ struct AidenMJPEGMultipartParser {
         for parameter in contentType.split(separator: ";").dropFirst() {
             let pair = parameter.split(separator: "=", maxSplits: 1)
             guard pair.count == 2,
-                  pair[0].trimmingCharacters(in: .whitespaces).lowercased() == "boundary" else { continue }
+                pair[0].trimmingCharacters(in: .whitespaces).lowercased() == "boundary"
+            else { continue }
             var value = pair[1].trimmingCharacters(in: .whitespaces)
             if value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2 {
                 value = String(value.dropFirst().dropLast())
@@ -127,7 +128,8 @@ struct AidenMJPEGMultipartParser {
 
     private static func contentLength(in line: ArraySlice<UInt8>) throws -> Int? {
         guard let text = String(bytes: line, encoding: .utf8),
-              let colon = text.firstIndex(of: ":") else {
+            let colon = text.firstIndex(of: ":")
+        else {
             throw Failure.malformedHeaders
         }
         guard text[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == "content-length" else {
@@ -135,7 +137,8 @@ struct AidenMJPEGMultipartParser {
         }
         let value = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty, value.count <= 10, value.allSatisfy(\.isASCIIDigit),
-              let length = Int(value) else {
+            let length = Int(value)
+        else {
             throw Failure.malformedHeaders
         }
         return length
@@ -163,6 +166,6 @@ struct AidenMJPEGMultipartParser {
     }
 }
 
-private extension Character {
-    var isASCIIDigit: Bool { isASCII && isNumber }
+extension Character {
+    fileprivate var isASCIIDigit: Bool { isASCII && isNumber }
 }

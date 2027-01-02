@@ -408,7 +408,9 @@ struct AidenForkSummarySheet: View {
                 } header: {
                     Text("Focus the summary on (optional)")
                 } footer: {
-                    Text("The new chat keeps the conversation up to this point. Aiden summarizes what happened after it in the original chat and gives that summary to the model.")
+                    Text(
+                        "The new chat keeps the conversation up to this point. Aiden summarizes what happened after it in the original chat and gives that summary to the model."
+                    )
                 }
             }
             .scrollContentBackground(.hidden)

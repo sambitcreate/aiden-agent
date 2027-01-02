@@ -372,24 +372,24 @@ struct AidenChatDetailView: View {
         self.allowsMutations = allowsMutations
     }
 
-#if DEBUG
-    init(readOnlyFixture chat: AidenChat) {
-        _coordinator = State(initialValue: nil)
-        let parts = AidenChatScreenParts(model: AidenChatViewModel(readOnlyFixture: chat), botToolsModel: nil)
-        _parts = State(initialValue: parts)
-        _model = State(initialValue: parts.model)
-        _composerSession = State(initialValue: parts.composerSession)
-        _follow = State(initialValue: parts.follow)
-        _attachmentPicker = State(initialValue: parts.attachmentPicker)
-        _botToolsModel = State(initialValue: nil)
-        autoStartVoice = false
-        autoStartCamera = false
-        allowsMutations = false
-        onOpenChat = nil
-        pinnedOwner = nil
-        screen = nil
-    }
-#endif
+    #if DEBUG
+        init(readOnlyFixture chat: AidenChat) {
+            _coordinator = State(initialValue: nil)
+            let parts = AidenChatScreenParts(model: AidenChatViewModel(readOnlyFixture: chat), botToolsModel: nil)
+            _parts = State(initialValue: parts)
+            _model = State(initialValue: parts.model)
+            _composerSession = State(initialValue: parts.composerSession)
+            _follow = State(initialValue: parts.follow)
+            _attachmentPicker = State(initialValue: parts.attachmentPicker)
+            _botToolsModel = State(initialValue: nil)
+            autoStartVoice = false
+            autoStartCamera = false
+            allowsMutations = false
+            onOpenChat = nil
+            pinnedOwner = nil
+            screen = nil
+        }
+    #endif
 
     private var workspace: AidenWorkspace? {
         model.ownerWorkspace
@@ -401,8 +401,9 @@ struct AidenChatDetailView: View {
     /// the Mac) the card has nothing left to offer and goes.
     private var runChangesActions: AidenRunChangesActions? {
         guard coordinator != nil, model.chat.botId == nil, workspace?.hasFolder == true,
-              !model.isStreaming, workspace?.git?.uncommitted != 0,
-              let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead) else { return nil }
+            !model.isStreaming, workspace?.git?.uncommitted != 0,
+            let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead)
+        else { return nil }
         let canCommit = allowsMutations && !model.isReadOnlyPresentation && capabilities.contains(.gitWrite)
         return AidenRunChangesActions(
             onReview: { runGitSheet = .review },
@@ -424,8 +425,9 @@ struct AidenChatDetailView: View {
 
     private var botPrimarySupportsImages: Bool? {
         guard let bot = botToolsModel?.bot,
-              let selection = bot.modelSelection,
-              let catalog = botToolsModel?.catalog else { return nil }
+            let selection = bot.modelSelection,
+            let catalog = botToolsModel?.catalog
+        else { return nil }
         return catalog.model(
             providerId: selection.providerId,
             modelId: selection.modelId
@@ -447,288 +449,323 @@ struct AidenChatDetailView: View {
 
     private var chatConfiguredStack: some View {
         chatStack
-        .background(palette.canvas.ignoresSafeArea())
-        .onChange(of: effectiveAllowsMutations, initial: true) { _, allowed in
-            model.setAllowsMutations(allowed)
-        }
-        .onChange(of: reduceMotion, initial: true) { _, reduce in
-            model.setPacesStreamingReveal(!reduce)
-        }
-        .onChange(of: botToolsModel?.bot?.visionModelSelection, initial: true) { _, selection in
-            model.setBotVisionModelSelection(selection)
-        }
-        .onChange(of: botPrimarySupportsImages, initial: true) { _, supportsImages in
-            model.setBotPrimarySupportsImages(supportsImages)
-        }
-        .onChange(of: model.pendingQuestion?.id) { _, id in
-            guard id != nil else { return }
-            composerSession.putAwayKeyboard()
-            attachmentPicker.dismiss()
-        }
-        .onChange(of: model.isStreaming) { _, isStreaming in
-            guard isStreaming else {
-                Task { await model.refreshOwnerWorkspacesAfterRun() }
-                return
+            .background(palette.canvas.ignoresSafeArea())
+            .onChange(of: effectiveAllowsMutations, initial: true) { _, allowed in
+                model.setAllowsMutations(allowed)
             }
-            attachmentPicker.dismiss()
-        }
-        .onChange(of: dockContent.keepsComposer) { _, keepsComposer in
-            guard !keepsComposer else { return }
-            composerSession.putAwayKeyboard()
-            attachmentPicker.dismiss()
-        }
-        .navigationTitle(screenTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { chatToolbar }
-        .aidenPrefersToolbarItems()
-        .task(id: backgroundJobsRefreshKey) {
-            // Not pushed: read after each reply settles, and every few seconds
-            // while something runs or the list is open. Only while the app
-            // is in front: a backgrounded app never polls the Mac.
-            guard scenePhase == .active else { return }
-            await backgroundJobs.refresh(chatId: model.chat.id, transport: backgroundJobsTransport)
-            while !Task.isCancelled, backgroundJobsTransport != nil,
-                  backgroundJobs.runningCount > 0 || showsBackgroundJobs {
-                try? await Task.sleep(for: .seconds(showsBackgroundJobs ? 3 : 10))
-                guard !Task.isCancelled else { return }
+            .onChange(of: reduceMotion, initial: true) { _, reduce in
+                model.setPacesStreamingReveal(!reduce)
+            }
+            .onChange(of: botToolsModel?.bot?.visionModelSelection, initial: true) { _, selection in
+                model.setBotVisionModelSelection(selection)
+            }
+            .onChange(of: botPrimarySupportsImages, initial: true) { _, supportsImages in
+                model.setBotPrimarySupportsImages(supportsImages)
+            }
+            .onChange(of: model.pendingQuestion?.id) { _, id in
+                guard id != nil else { return }
+                composerSession.putAwayKeyboard()
+                attachmentPicker.dismiss()
+            }
+            .onChange(of: model.isStreaming) { _, isStreaming in
+                guard isStreaming else {
+                    Task { await model.refreshOwnerWorkspacesAfterRun() }
+                    return
+                }
+                attachmentPicker.dismiss()
+            }
+            .onChange(of: dockContent.keepsComposer) { _, keepsComposer in
+                guard !keepsComposer else { return }
+                composerSession.putAwayKeyboard()
+                attachmentPicker.dismiss()
+            }
+            .navigationTitle(screenTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { chatToolbar }
+            .aidenPrefersToolbarItems()
+            .task(id: backgroundJobsRefreshKey) {
+                // Not pushed: read after each reply settles, and every few seconds
+                // while something runs or the list is open. Only while the app
+                // is in front: a backgrounded app never polls the Mac.
+                guard scenePhase == .active else { return }
                 await backgroundJobs.refresh(chatId: model.chat.id, transport: backgroundJobsTransport)
+                while !Task.isCancelled, backgroundJobsTransport != nil,
+                    backgroundJobs.runningCount > 0 || showsBackgroundJobs
+                {
+                    try? await Task.sleep(for: .seconds(showsBackgroundJobs ? 3 : 10))
+                    guard !Task.isCancelled else { return }
+                    await backgroundJobs.refresh(chatId: model.chat.id, transport: backgroundJobsTransport)
+                }
             }
-        }
-        .task(id: newWorktreeRefreshKey) {
-            await model.refreshNewWorktreeRepository()
-        }
-        .task(id: spendingRefreshKey) {
-            await spending.refresh(owner: spendingOwner, transport: spendingTransport)
-        }
-        .task(id: model.draft) {
-            // Prefilled draft chats (such as Scheduled Tasks' "Ask Aiden") load
-            // their saved draft from disk long before network refresh settles;
-            // focus the composer as soon as that draft arrives.
-            guard !model.draft.isEmpty, screen?.wantsComposerFocus == true else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            consumePendingComposerFocusIfReady()
-        }
-        .task(id: chatLoadEpoch) {
-            // Loads on appear and after each return from the background. A
-            // newer epoch cancels an older load still in flight.
-            guard scenePhase != .background else { return }
-            await model.reload(observeProgress: true)
-            guard !Task.isCancelled else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            consumePendingComposerFocusIfReady()
-        }
-        .onChange(of: model.ownerConnectionState) { old, new in
-            // A chat opened from its saved copy while connecting reloads once
-            // the Mac answers, so the transcript and read state reconcile.
-            if new == .connected, old != .connected { chatLoadEpoch &+= 1 }
-        }
-        .task(id: model.ownerServer?.serverTime) {
-            guard scenePhase == .active else { return }
-            model.startProgressObservation()
-        }
-        .task(id: botToolsSessionIdentity) {
-            model.readAloud.stop()
-            guard let coordinator, let botToolsModel else { return }
-            botToolsModel.resetForSessionChange()
-            await botToolsModel.load(coordinator: coordinator)
-        }
-        .environment(\.aidenOpensWorkspaceFileLinks, opensWorkspaceFileLinks)
-        .environment(\.openURL, OpenURLAction { url in
-            let raw = url.relativeString
-            if AidenWorkspaceFileLink.path(raw) != nil, opensWorkspaceFileLinks {
-                workspaceFileReference = raw
-                showsWorkspaceFile = true
-                return .handled
+            .task(id: newWorktreeRefreshKey) {
+                await model.refreshNewWorktreeRepository()
             }
-            if url.isFileURL || raw.hasPrefix("/") || raw.hasPrefix("./") || raw.hasPrefix("../") || raw.hasPrefix("~/") { return .discarded }
-            return .systemAction
-        })
+            .task(id: spendingRefreshKey) {
+                await spending.refresh(owner: spendingOwner, transport: spendingTransport)
+            }
+            .task(id: model.draft) {
+                // Prefilled draft chats (such as Scheduled Tasks' "Ask Aiden") load
+                // their saved draft from disk long before network refresh settles;
+                // focus the composer as soon as that draft arrives.
+                guard !model.draft.isEmpty, screen?.wantsComposerFocus == true else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                consumePendingComposerFocusIfReady()
+            }
+            .task(id: chatLoadEpoch) {
+                // Loads on appear and after each return from the background. A
+                // newer epoch cancels an older load still in flight.
+                guard scenePhase != .background else { return }
+                await model.reload(observeProgress: true)
+                guard !Task.isCancelled else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                consumePendingComposerFocusIfReady()
+            }
+            .onChange(of: model.ownerConnectionState) { old, new in
+                // A chat opened from its saved copy while connecting reloads once
+                // the Mac answers, so the transcript and read state reconcile.
+                if new == .connected, old != .connected { chatLoadEpoch &+= 1 }
+            }
+            .task(id: model.ownerServer?.serverTime) {
+                guard scenePhase == .active else { return }
+                model.startProgressObservation()
+            }
+            .task(id: botToolsSessionIdentity) {
+                model.readAloud.stop()
+                guard let coordinator, let botToolsModel else { return }
+                botToolsModel.resetForSessionChange()
+                await botToolsModel.load(coordinator: coordinator)
+            }
+            .environment(\.aidenOpensWorkspaceFileLinks, opensWorkspaceFileLinks)
+            .environment(
+                \.openURL,
+                OpenURLAction { url in
+                    let raw = url.relativeString
+                    if AidenWorkspaceFileLink.path(raw) != nil, opensWorkspaceFileLinks {
+                        workspaceFileReference = raw
+                        showsWorkspaceFile = true
+                        return .handled
+                    }
+                    if url.isFileURL || raw.hasPrefix("/") || raw.hasPrefix("./") || raw.hasPrefix("../")
+                        || raw.hasPrefix("~/")
+                    {
+                        return .discarded
+                    }
+                    return .systemAction
+                })
     }
 
     private var chatPresentedStack: some View {
         chatConfiguredStack
-        .sheet(isPresented: $showsWorkspaceFile) {
-            if let coordinator, let workspace {
-                NavigationStack { AidenWorkspaceFilesView(coordinator: coordinator, workspace: workspace, owner: model.owner, initialReference: workspaceFileReference) }
-            }
-        }
-        .sheet(item: $runGitSheet) { sheet in
-            if let coordinator, let workspace {
-                NavigationStack {
-                    AidenWorkspaceGitView(
-                        coordinator: coordinator,
-                        workspace: workspace,
-                        context: model.owner,
-                        opensCommitWhenReady: sheet == .commit
-                    )
+            .sheet(isPresented: $showsWorkspaceFile) {
+                if let coordinator, let workspace {
+                    NavigationStack {
+                        AidenWorkspaceFilesView(
+                            coordinator: coordinator, workspace: workspace, owner: model.owner,
+                            initialReference: workspaceFileReference)
+                    }
                 }
             }
-        }
-        .sheet(item: $botSheet) { botSheetContent($0) }
-        .sheet(item: $progressSheet) { progressSheet in
-            AidenChatProgressSheet(kind: progressSheet, model: model)
-        }
-        .sheet(isPresented: $showsBackgroundJobs) {
-            AidenBackgroundJobsSheet(
-                model: backgroundJobs,
-                canStop: allowsMutations && model.ownerServer?.capabilities.contains(.chatWrite) == true,
-                onStop: { jobId in Task { await backgroundJobs.stop(jobId, transport: backgroundJobsTransport) } }
-            )
-        }
-        .sheet(item: $forkSummaryRequest) { request in
-            AidenForkSummarySheet { focus in
-                performFork(messageID: request.id, action: .forkWithSummary, focus: focus)
+            .sheet(item: $runGitSheet) { sheet in
+                if let coordinator, let workspace {
+                    NavigationStack {
+                        AidenWorkspaceGitView(
+                            coordinator: coordinator,
+                            workspace: workspace,
+                            context: model.owner,
+                            opensCommitWhenReady: sheet == .commit
+                        )
+                    }
+                }
             }
-        }
-        .sheet(isPresented: $showsSessionSheet, onDismiss: runPendingSessionAction) {
-            AidenSessionSheet(
-                config: sessionSheetConfig,
-                actions: AidenSessionActions { pendingSessionAction = $0 }
-            )
-        }
-        .alert("Rename chat", isPresented: $isRenaming) {
-            TextField("Chat title", text: $renameTitle)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { Task { await model.rename(to: renameTitle) } }
-        }
+            .sheet(item: $botSheet) { botSheetContent($0) }
+            .sheet(item: $progressSheet) { progressSheet in
+                AidenChatProgressSheet(kind: progressSheet, model: model)
+            }
+            .sheet(isPresented: $showsBackgroundJobs) {
+                AidenBackgroundJobsSheet(
+                    model: backgroundJobs,
+                    canStop: allowsMutations && model.ownerServer?.capabilities.contains(.chatWrite) == true,
+                    onStop: { jobId in Task { await backgroundJobs.stop(jobId, transport: backgroundJobsTransport) } }
+                )
+            }
+            .sheet(item: $forkSummaryRequest) { request in
+                AidenForkSummarySheet { focus in
+                    performFork(messageID: request.id, action: .forkWithSummary, focus: focus)
+                }
+            }
+            .sheet(isPresented: $showsSessionSheet, onDismiss: runPendingSessionAction) {
+                AidenSessionSheet(
+                    config: sessionSheetConfig,
+                    actions: AidenSessionActions { pendingSessionAction = $0 }
+                )
+            }
+            .alert("Rename chat", isPresented: $isRenaming) {
+                TextField("Chat title", text: $renameTitle)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") { Task { await model.rename(to: renameTitle) } }
+            }
     }
 
     private var chatTasksAndAlertsStack: some View {
         chatPresentedStack
-        .task(id: simulatorRefreshKey) {
-            // Once when the chat opens, again after each return to the
-            // foreground (chatLoadEpoch) and when the viewer closes. No polling.
-            guard scenePhase != .background else { return }
-            await simulators.refresh(client: model.simulatorsClient, chatId: model.chat.id)
-        }
-        .fullScreenCover(item: $simulatorViewer, onDismiss: {
-            simulatorRefreshEpoch &+= 1
-        }) { viewer in
-            AidenSimulatorViewer(model: viewer)
-        }
-        .task(id: model.chat.forkedFrom?.chatId) {
-            await model.resolveForkSource()
-        }
-        .task(id: model.chat.forkedFrom?.summary?.state) {
-            await model.observePendingForkSummary()
-        }
-        .alert("Aiden On The Go", isPresented: Binding(
-            get: { model.presentedError != nil || model.readAloud.errorMessage != nil },
-            set: { if !$0 { model.presentedError = nil; model.readAloud.errorMessage = nil } }
-        )) {
-            if onOpenChat != nil, model.offersContinueInNewChat {
-                Button("Continue in a New Chat") {
-                    model.presentedError = nil
-                    model.continueInNewChatError = nil
-                    isChoosingContinueWorkspace = true
-                }
+            .task(id: simulatorRefreshKey) {
+                // Once when the chat opens, again after each return to the
+                // foreground (chatLoadEpoch) and when the viewer closes. No polling.
+                guard scenePhase != .background else { return }
+                await simulators.refresh(client: model.simulatorsClient, chatId: model.chat.id)
             }
-            Button("OK", role: .cancel) { model.presentedError = nil; model.readAloud.errorMessage = nil }
-        } message: {
-            Text(model.presentedError ?? model.readAloud.errorMessage ?? "The operation could not be completed.")
-        }
-        .sheet(isPresented: $isChoosingContinueWorkspace, onDismiss: {
-            model.continueInNewChatError = nil
-        }) {
-            AidenContinueInNewChatSheet(
-                workspaces: model.continueInNewChatWorkspaces,
-                isContinuing: model.isContinuingInNewChat,
-                errorMessage: model.continueInNewChatError,
-                onCancel: { isChoosingContinueWorkspace = false },
-                onChoose: performContinueInNewChat(workspaceID:)
+            .fullScreenCover(
+                item: $simulatorViewer,
+                onDismiss: {
+                    simulatorRefreshEpoch &+= 1
+                },
+                content: { viewer in
+                    AidenSimulatorViewer(model: viewer)
+                }
             )
-        }
+            .task(id: model.chat.forkedFrom?.chatId) {
+                await model.resolveForkSource()
+            }
+            .task(id: model.chat.forkedFrom?.summary?.state) {
+                await model.observePendingForkSummary()
+            }
+            .alert(
+                "Aiden On The Go",
+                isPresented: Binding(
+                    get: { model.presentedError != nil || model.readAloud.errorMessage != nil },
+                    set: {
+                        if !$0 {
+                            model.presentedError = nil
+                            model.readAloud.errorMessage = nil
+                        }
+                    }
+                ),
+                actions: {
+                    if onOpenChat != nil, model.offersContinueInNewChat {
+                        Button("Continue in a New Chat") {
+                            model.presentedError = nil
+                            model.continueInNewChatError = nil
+                            isChoosingContinueWorkspace = true
+                        }
+                    }
+                    Button("OK", role: .cancel) {
+                        model.presentedError = nil
+                        model.readAloud.errorMessage = nil
+                    }
+                },
+                message: {
+                    Text(
+                        model.presentedError ?? model.readAloud.errorMessage ?? "The operation could not be completed.")
+                }
+            )
+            .sheet(
+                isPresented: $isChoosingContinueWorkspace,
+                onDismiss: {
+                    model.continueInNewChatError = nil
+                },
+                content: {
+                    AidenContinueInNewChatSheet(
+                        workspaces: model.continueInNewChatWorkspaces,
+                        isContinuing: model.isContinuingInNewChat,
+                        errorMessage: model.continueInNewChatError,
+                        onCancel: { isChoosingContinueWorkspace = false },
+                        onChoose: performContinueInNewChat(workspaceID:)
+                    )
+                }
+            )
     }
 
     private var chatLifecycleStack: some View {
         chatTasksAndAlertsStack
-        .environment(\.aidenChatScreen, screen)
-        // `/server` can grant the slider after the catalog loaded.
-        .onChange(of: model.agentSlider != nil) { model.reconcileAgentSliderAvailability() }
-        .aidenBotDeleteConfirmation(
-            isPresented: $isConfirmingBotDelete,
-            botName: botToolsModel?.bot?.name ?? model.chat.title
-        ) {
-            deleteBotFromChat()
-        }
-        .onAppear {
-            screen?.appeared()
-            parts.screenAppeared(rowFrameScreen)
-            model.setViewPresent(true)
-            model.setHapticsActive(true)
-            model.setChatForegrounded(true)
-            model.setSceneActive(scenePhase == .active)
-            if scenePhase == .background { _ = sceneRefreshGate.transition(to: .background) }
-        }
-        .task {
-            // Consumed even when it can't open now, so a later remount never
-            // surprises the person with the camera.
-            model.startCameraForLaunch(if: autoStartCamera) {
-                guard scenePhase == .active else { return }
-                openCameraForLaunch()
+            .environment(\.aidenChatScreen, screen)
+            // `/server` can grant the slider after the catalog loaded.
+            .onChange(of: model.agentSlider != nil) { model.reconcileAgentSliderAvailability() }
+            .aidenBotDeleteConfirmation(
+                isPresented: $isConfirmingBotDelete,
+                botName: botToolsModel?.bot?.name ?? model.chat.title
+            ) {
+                deleteBotFromChat()
             }
-        }
-        .onChange(of: model.readAloudCandidateID) { _, candidate in
-            if let active = model.readAloud.activeMessageID, active != candidate { model.readAloud.stop() }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            model.setSceneActive(phase == .active)
-            if phase != .active {
-                model.readAloud.stop()
+            .onAppear {
+                screen?.appeared()
+                parts.screenAppeared(rowFrameScreen)
+                model.setViewPresent(true)
+                model.setHapticsActive(true)
+                model.setChatForegrounded(true)
+                model.setSceneActive(scenePhase == .active)
+                if scenePhase == .background { _ = sceneRefreshGate.transition(to: .background) }
             }
-            if AidenVoiceCaptureLifecyclePolicy.shouldDiscardRecording(for: phase) {
+            .task {
+                // Consumed even when it can't open now, so a later remount never
+                // surprises the person with the camera.
+                model.startCameraForLaunch(if: autoStartCamera) {
+                    guard scenePhase == .active else { return }
+                    openCameraForLaunch()
+                }
+            }
+            .onChange(of: model.readAloudCandidateID) { _, candidate in
+                if let active = model.readAloud.activeMessageID, active != candidate { model.readAloud.stop() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                model.setSceneActive(phase == .active)
+                if phase != .active {
+                    model.readAloud.stop()
+                }
+                if AidenVoiceCaptureLifecyclePolicy.shouldDiscardRecording(for: phase) {
+                    composerSession.stopVoice()
+                }
+                switch sceneRefreshGate.transition(to: phase) {
+                case .refresh:
+                    chatLoadEpoch &+= 1
+                case .resume:
+                    model.startProgressObservation()
+                case .suspend:
+                    model.stopProgressObservation()
+                    // The return to the foreground reloads and re-arms it.
+                    model.stopVisualSnapshotRefresh()
+                case .none:
+                    // `.inactive` is transient; progress keeps streaming.
+                    break
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .aidenStopDictationForReadAloud)) { _ in
                 composerSession.stopVoice()
             }
-            switch sceneRefreshGate.transition(to: phase) {
-            case .refresh:
-                chatLoadEpoch &+= 1
-            case .resume:
-                model.startProgressObservation()
-            case .suspend:
-                model.stopProgressObservation()
-                // The return to the foreground reloads and re-arms it.
-                model.stopVisualSnapshotRefresh()
-            case .none:
-                // `.inactive` is transient; progress keeps streaming.
-                break
+            #if DEBUG
+                .onAppear {
+                    if AidenDemoStagedAttachment.isRequested {
+                        model.pendingAttachments = [AidenDemoStagedAttachment.reference]
+                    }
+                }
+            #endif
+            .preference(key: AidenChatHoldsAttachmentsKey.self, value: composerSession.holdsAttachments)
+            .onDisappear {
+                let hidden = { [model, composerSession] in
+                    Task { await model.saveDraftNow() }
+                    model.setViewPresent(false)
+                    // A real leave closes the slider; a Duo fold keeps it open.
+                    model.isAgentSliderPresented = false
+                    model.readAloud.stop()
+                    model.setHapticsActive(false)
+                    model.setChatForegrounded(false)
+                    model.stopProgressObservation()
+                    composerSession.stopVoice()
+                }
+                let left = { [attachmentPicker, composerSession] in
+                    attachmentPicker.reset()
+                    composerSession.discardAttachments()
+                }
+                // A screen the shell keeps knows whether this is its containers
+                // being swapped or the reader leaving (`AidenChatScreen`).
+                if let screen {
+                    screen.disappeared(hidden: hidden, left: left)
+                } else {
+                    hidden()
+                    left()
+                }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .aidenStopDictationForReadAloud)) { _ in
-            composerSession.stopVoice()
-        }
-#if DEBUG
-        .onAppear {
-            if AidenDemoStagedAttachment.isRequested { model.pendingAttachments = [AidenDemoStagedAttachment.reference] }
-        }
-#endif
-        .preference(key: AidenChatHoldsAttachmentsKey.self, value: composerSession.holdsAttachments)
-        .onDisappear {
-            let hidden = { [model, composerSession] in
-                Task { await model.saveDraftNow() }
-                model.setViewPresent(false)
-                // A real leave closes the slider; a Duo fold keeps it open.
-                model.isAgentSliderPresented = false
-                model.readAloud.stop()
-                model.setHapticsActive(false)
-                model.setChatForegrounded(false)
-                model.stopProgressObservation()
-                composerSession.stopVoice()
-            }
-            let left = { [attachmentPicker, composerSession] in
-                attachmentPicker.reset()
-                composerSession.discardAttachments()
-            }
-            // A screen the shell keeps knows whether this is its containers
-            // being swapped or the reader leaving (`AidenChatScreen`).
-            if let screen {
-                screen.disappeared(hidden: hidden, left: left)
-            } else {
-                hidden()
-                left()
-            }
-        }
     }
 
     private var chatStack: some View {
@@ -811,10 +848,14 @@ struct AidenChatDetailView: View {
             // scroll or ask for the latest (`AidenTranscriptFollowController.holdsPlace`).
             // Whatever size the rows settle at, they settle at the place.
             .onAppear { startReturningToReadingPlace(proxy) }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.width
+            } action: { _ in
                 startReturningToReadingPlace(proxy)
             }
-            .onScrollGeometryChange(for: CGSize.self) { $0.contentSize } action: { _, _ in
+            .onScrollGeometryChange(for: CGSize.self) {
+                $0.contentSize
+            } action: { _, _ in
                 guard follow.holdsPlace else { return }
                 returnToReadingPlace(proxy)
             }
@@ -833,14 +874,16 @@ struct AidenChatDetailView: View {
             .aidenReportsTranscriptFit(to: follow)
             .aidenKeepsPlaceOnPrepend(anchorID: $keptPlaceID, proxy: proxy)
             .aidenOnComposerInsetChange { followLatest(proxy, animated: false) }
-            .gesture(AidenTranscriptTap {
-                composerSession.putAwayKeyboard()
-                // A beat later, so a message or footer that took the same tap
-                // has had its say, in whichever order UIKit asked them.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    revealFooter { $0.tapTranscript() }
+            .gesture(
+                AidenTranscriptTap {
+                    composerSession.putAwayKeyboard()
+                    // A beat later, so a message or footer that took the same tap
+                    // has had its say, in whichever order UIKit asked them.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        revealFooter { $0.tapTranscript() }
+                    }
                 }
-            })
+            )
             .background {
                 // A leaf reads the per-tick trigger, so a reveal tick re-snaps
                 // a following reader without re-running this screen.
@@ -909,23 +952,29 @@ struct AidenChatDetailView: View {
                 imageArrivalRevealIDs: model.imageArrivalRevealGenerationIDs,
                 appControlsAvailable: model.canReadAppControls,
                 appControlsCanRespond: model.canRespondAppControls,
-                onAskAbout: model.isReadOnlyPresentation ? nil : { selection in
-                    if model.askAbout(selection) { composerSession.raiseKeyboard() }
-                },
+                onAskAbout: model.isReadOnlyPresentation
+                    ? nil
+                    : { selection in
+                        if model.askAbout(selection) { composerSession.raiseKeyboard() }
+                    },
                 forkAvailability: onOpenChat == nil ? nil : model.forkAvailability,
-                onFork: onOpenChat == nil ? nil : { messageID, action in
-                    if action == .forkWithSummary {
-                        forkSummaryRequest = AidenForkSummaryRequest(id: messageID)
-                    } else {
-                        performFork(messageID: messageID, action: action)
-                    }
-                },
+                onFork: onOpenChat == nil
+                    ? nil
+                    : { messageID, action in
+                        if action == .forkWithSummary {
+                            forkSummaryRequest = AidenForkSummaryRequest(id: messageID)
+                        } else {
+                            performFork(messageID: messageID, action: action)
+                        }
+                    },
                 canSettleForkSummary: model.canSettleForkSummary,
                 isSettlingForkSummary: model.isSettlingForkSummary,
                 visualViewerAvailable: model.supportsVisualViewer,
-                onVisualPrompt: model.isReadOnlyPresentation ? nil : { (prompt: String) -> Void in
-                    _ = model.appendVisualPrompt(prompt)
-                },
+                onVisualPrompt: model.isReadOnlyPresentation
+                    ? nil
+                    : { (prompt: String) -> Void in
+                        _ = model.appendVisualPrompt(prompt)
+                    },
                 browserRecordingsAvailable: model.supportsBrowserRecordings,
                 runChangesActions: runChangesActions,
                 onRowFrame: { [parts, rowFrameScreen] id, frame in
@@ -960,11 +1009,13 @@ struct AidenChatDetailView: View {
     private func performFork(messageID: String, action: AidenChatForkMenuAction, focus: String = "") {
         guard let onOpenChat else { return }
         Task { @MainActor in
-            guard let forked = await model.fork(
-                messageId: messageID,
-                action: action,
-                summaryFocus: focus
-            ) else { return }
+            guard
+                let forked = await model.fork(
+                    messageId: messageID,
+                    action: action,
+                    summaryFocus: focus
+                )
+            else { return }
             // The fork lives on this chat's machine, and goes on opening there.
             onOpenChat(forked)
         }
@@ -1037,10 +1088,11 @@ struct AidenChatDetailView: View {
 
     private func consumePendingComposerFocusIfReady() {
         guard scenePhase == .active,
-              dockContent.keepsComposer,
-              effectiveAllowsMutations,
-              !model.isReadOnlyPresentation,
-              model.pendingQuestion == nil else { return }
+            dockContent.keepsComposer,
+            effectiveAllowsMutations,
+            !model.isReadOnlyPresentation,
+            model.pendingQuestion == nil
+        else { return }
         if screen?.takeComposerFocus() == true {
             composerSession.raiseKeyboard()
         }
@@ -1080,7 +1132,10 @@ struct AidenChatDetailView: View {
                                 }
                             }
                         )
-                        .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToQuestion || model.isStopping)
+                        .disabled(
+                            !model.isConnected || model.isReadOnlyPresentation || model.isRespondingToQuestion
+                                || model.isStopping
+                        )
                         .id(question.id)
                     }
                 },
@@ -1109,7 +1164,8 @@ struct AidenChatDetailView: View {
                 spending: current,
                 botName: nil,
                 isAllowing: spending.isAllowing,
-                canAllow: model.ownerServer?.capabilities.contains(model.chat.isBotChat ? .botWrite : .chatWrite) == true,
+                canAllow: model.ownerServer?.capabilities.contains(model.chat.isBotChat ? .botWrite : .chatWrite)
+                    == true,
                 errorMessage: spending.errorMessage,
                 onAllowMore: { Task { await spending.allowMore(transport: spendingTransport) } }
             )
@@ -1223,7 +1279,8 @@ struct AidenChatDetailView: View {
     private func commitQuickPhoto(_ selection: AidenQuickPhotoSelection) {
         attachmentPicker.dismiss()
         guard !attachmentControlsAreBusy, attachmentCapacity > 0,
-              model.acceptsImageAttachments else { return }
+            model.acceptsImageAttachments
+        else { return }
         model.stageAndUploadAttachments([.quickPhoto(selection)])
     }
 
@@ -1246,7 +1303,8 @@ struct AidenChatDetailView: View {
 
     private func commitCapturedPhoto(_ data: Data) {
         guard !attachmentControlsAreBusy, attachmentCapacity > 0,
-              model.acceptsImageAttachments else { return }
+            model.acceptsImageAttachments
+        else { return }
         attachmentPicker.dismiss()
         model.stageAndUploadAttachments([.cameraCapture(data)])
     }
@@ -1258,7 +1316,8 @@ struct AidenChatDetailView: View {
             model.stageAndUploadAttachments(urls.map(AidenAttachmentStageItem.fileURL))
         case .failure(let error):
             guard !aidenIsCancellation(error), (error as? CocoaError)?.code != .userCancelled else { return }
-            model.presentedError = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
+            model.presentedError = String(
+                localized: "One selected attachment could not be added. Other attachments are still ready to send.")
         }
     }
 
@@ -1348,7 +1407,8 @@ struct AidenChatDetailView: View {
         if let coordinator, let botToolsModel {
             return .botChat(
                 title: botToolsModel.bot?.name ?? model.chat.title,
-                hasFiles: botToolsModel.fileGrant(coordinator: coordinator, hostAllowsMutations: effectiveAllowsMutations) != nil,
+                hasFiles: botToolsModel.fileGrant(
+                    coordinator: coordinator, hostAllowsMutations: effectiveAllowsMutations) != nil,
                 canDelete: AidenBotDeletion.isAvailable(coordinator: coordinator, machine: pinnedOwner)
                     && botToolsModel.bot != nil,
                 canReadAloud: canReadAloud,
@@ -1426,13 +1486,14 @@ struct AidenChatDetailView: View {
     /// says what it is doing, and otherwise the line says what the Bot is for.
     private func legacyBotTitleStatus(_ bot: AidenBotDetail?) -> AidenChatTitleStatus {
         if model.isStreaming || model.streamState == .waitingForApproval,
-           let live = AidenChatTitleStatus.workspace(
-               isStreaming: model.isStreaming,
-               streamState: model.streamState,
-               runningToolName: model.tools.last(where: { $0.status == nil })?.name,
-               hasLiveText: !model.liveText.isEmpty,
-               workspaceName: nil
-           ) {
+            let live = AidenChatTitleStatus.workspace(
+                isStreaming: model.isStreaming,
+                streamState: model.streamState,
+                runningToolName: model.tools.last(where: { $0.status == nil })?.name,
+                hasLiveText: !model.liveText.isEmpty,
+                workspaceName: nil
+            )
+        {
             return live
         }
         return .bot(
@@ -1516,7 +1577,8 @@ struct AidenChatDetailView: View {
         }
         Task {
             guard await model.refresh(coordinator: coordinator),
-                  let bot = model.bot else { return }
+                let bot = model.bot
+            else { return }
             botSheet = .profile(AidenBotSummary(detail: bot))
         }
     }
@@ -1534,7 +1596,8 @@ struct AidenChatDetailView: View {
             name: bot.name,
             machine: machine,
             operation: { [coordinator] in
-                try await AidenBotDeletion.delete(botID: botID, revision: revision, coordinator: coordinator, machine: machine)
+                try await AidenBotDeletion.delete(
+                    botID: botID, revision: revision, coordinator: coordinator, machine: machine)
             }
         )
         dismissChat()
@@ -1546,10 +1609,11 @@ struct AidenChatDetailView: View {
     ) {
         Task {
             guard await model.refresh(coordinator: coordinator),
-                  let grant = model.fileGrant(
-                      coordinator: coordinator,
-                      hostAllowsMutations: effectiveAllowsMutations
-                  ) else { return }
+                let grant = model.fileGrant(
+                    coordinator: coordinator,
+                    hostAllowsMutations: effectiveAllowsMutations
+                )
+            else { return }
             botSheet = .files(grant)
         }
     }
@@ -1566,9 +1630,10 @@ struct AidenChatDetailView: View {
         Task {
             await model.loadEarlierMessages()
             guard let anchorID, model.chat.messages.first?.id != anchorID,
-                  model.chat.messages.contains(where: { $0.id == anchorID }),
-                  // The reader may have jumped to latest, sent, or scrolled while the page loaded.
-                  follow.keepsPlace(ticket) else { return }
+                model.chat.messages.contains(where: { $0.id == anchorID }),
+                // The reader may have jumped to latest, sent, or scrolled while the page loaded.
+                follow.keepsPlace(ticket)
+            else { return }
             keptPlaceID = model.renderID(forMessageID: anchorID)
         }
     }
@@ -1599,8 +1664,10 @@ struct AidenChatDetailView: View {
             guard parts.readingPlace == place, !follow.isFollowing else { return }
             // The place's message was deleted or isn't loaded: nothing to go
             // back to, so follow may turn on at the bottom again.
-            guard AidenTranscriptRowIdentity.rows(for: model.chat.messages, renderIDs: model.messageRenderIDs)
-                .contains(where: { $0.id == place.rowID }) else {
+            guard
+                AidenTranscriptRowIdentity.rows(for: model.chat.messages, renderIDs: model.messageRenderIDs)
+                    .contains(where: { $0.id == place.rowID })
+            else {
                 parts.readingPlace = nil
                 follow.handle(.releasePlace)
                 return
@@ -1759,7 +1826,9 @@ struct AidenContinueInNewChatSheet: View {
                 } header: {
                     Text("Workspaces")
                 } footer: {
-                    Text("Aiden copies this whole chat into a new chat in the workspace you choose. This chat stays as it is.")
+                    Text(
+                        "Aiden copies this whole chat into a new chat in the workspace you choose. This chat stays as it is."
+                    )
                 }
                 if let errorMessage {
                     Section {

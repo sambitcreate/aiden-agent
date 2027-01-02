@@ -16,7 +16,9 @@ private actor FakeArtifactsComputer: AidenWorkspaceArtifactsTransport {
         self.listJSON = listJSON
     }
 
-    func configure(listJSON: String? = nil, listFailure: Error? = nil, documentFailure: Error? = nil, holdsLists: Bool = false) {
+    func configure(
+        listJSON: String? = nil, listFailure: Error? = nil, documentFailure: Error? = nil, holdsLists: Bool = false
+    ) {
         if let listJSON { self.listJSON = listJSON }
         self.listFailure = listFailure
         self.documentFailure = documentFailure
@@ -43,7 +45,9 @@ private actor FakeArtifactsComputer: AidenWorkspaceArtifactsTransport {
         return try AidenRemoteJSONDecoder.decode(AidenWorkspaceArtifactList.self, from: Data(json.utf8))
     }
 
-    func workspaceArtifactDocument(workspaceId: String, artifactId: String, scheme: String, theme: String) async throws -> String {
+    func workspaceArtifactDocument(workspaceId: String, artifactId: String, scheme: String, theme: String) async throws
+        -> String
+    {
         documentRequests.append((artifactId, scheme, theme))
         if let documentFailure { throw documentFailure }
         return documents[artifactId] ?? "<p>\(artifactId)</p>"
@@ -52,8 +56,12 @@ private actor FakeArtifactsComputer: AidenWorkspaceArtifactsTransport {
 
 @MainActor
 final class AidenWorkspaceArtifactsModelTests: XCTestCase {
-    private static func list(_ pages: [(id: String, title: String, updatedAt: String)], truncated: Bool? = nil) -> String {
-        let rows = pages.map { #"{"id":"\#($0.id)","title":"\#($0.title)","kind":"page","updatedAt":"\#($0.updatedAt)"}"# }
+    private static func list(_ pages: [(id: String, title: String, updatedAt: String)], truncated: Bool? = nil)
+        -> String
+    {
+        let rows = pages.map {
+            #"{"id":"\#($0.id)","title":"\#($0.title)","kind":"page","updatedAt":"\#($0.updatedAt)"}"#
+        }
         let tail = truncated.map { #","truncated":\#($0)"# } ?? ""
         return #"{"artifacts":[\#(rows.joined(separator: ","))]\#(tail)}"#
     }
@@ -80,10 +88,14 @@ final class AidenWorkspaceArtifactsModelTests: XCTestCase {
         typealias Model = AidenWorkspaceArtifactsModel
 
         XCTAssertEqual(Model.route(host: mac, isOnline: true, canReadWorkspaces: true), .ask)
-        XCTAssertEqual(Model.route(host: AidenServerHost(platform: .linux, kind: .desktop), isOnline: true, canReadWorkspaces: true), .ask)
+        XCTAssertEqual(
+            Model.route(
+                host: AidenServerHost(platform: .linux, kind: .desktop), isOnline: true, canReadWorkspaces: true), .ask)
         XCTAssertEqual(Model.route(host: mac, isOnline: false, canReadWorkspaces: true), .offline)
-        XCTAssertEqual(Model.route(host: nil, isOnline: true, canReadWorkspaces: true), .unavailable(Model.needsNewerAiden))
-        XCTAssertEqual(Model.route(host: server, isOnline: true, canReadWorkspaces: true), .unavailable(Model.notOnThisComputer))
+        XCTAssertEqual(
+            Model.route(host: nil, isOnline: true, canReadWorkspaces: true), .unavailable(Model.needsNewerAiden))
+        XCTAssertEqual(
+            Model.route(host: server, isOnline: true, canReadWorkspaces: true), .unavailable(Model.notOnThisComputer))
         XCTAssertEqual(Model.route(host: mac, isOnline: true, canReadWorkspaces: false), .unavailable(Model.noAccess))
     }
 
@@ -100,7 +112,8 @@ final class AidenWorkspaceArtifactsModelTests: XCTestCase {
     }
 
     func testALongListSaysOnlyTheNewestShow() async {
-        let computer = FakeArtifactsComputer(listJSON: Self.list([("artifact_a", "A", "2026-11-28T09:00:00.000Z")], truncated: true))
+        let computer = FakeArtifactsComputer(
+            listJSON: Self.list([("artifact_a", "A", "2026-11-28T09:00:00.000Z")], truncated: true))
         let model = AidenWorkspaceArtifactsModel(workspaceId: "workspace_app")
         await model.load(route: .ask, transport: computer)
 
@@ -178,7 +191,8 @@ final class AidenWorkspaceArtifactsModelTests: XCTestCase {
         let older = Task { await model.load(route: .ask, transport: computer) }
         for _ in 0..<200 where await computer.heldCount == 0 { await Task.yield() }
 
-        let fresh = FakeArtifactsComputer(listJSON: Self.list([("artifact_fresh", "Fresh page", "2026-11-29T09:00:00.000Z")]))
+        let fresh = FakeArtifactsComputer(
+            listJSON: Self.list([("artifact_fresh", "Fresh page", "2026-11-29T09:00:00.000Z")]))
         await model.load(route: .ask, transport: fresh)
         await computer.release()
         await older.value

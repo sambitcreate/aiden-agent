@@ -82,7 +82,8 @@ struct AidenScheduledTasksView: View {
                 ContentUnavailableView(
                     "Schedule access required",
                     systemImage: "lock.shield",
-                    description: Text("Turn on schedule access for this phone in Aiden Agent on your computer to see its tasks.")
+                    description: Text(
+                        "Turn on schedule access for this phone in Aiden Agent on your computer to see its tasks.")
                 )
             case .loading:
                 AidenGroupedCard {
@@ -120,7 +121,9 @@ struct AidenScheduledTasksView: View {
                 }
                 if model.canManageSchedules {
                     AidenGroupedCard {
-                        AidenSettingsRow(title: "Schedule settings", accessory: .chevron, action: { isShowingSettings = true })
+                        AidenSettingsRow(
+                            title: "Schedule settings", accessory: .chevron, action: { isShowingSettings = true }
+                        )
                         .disabled(!model.isConnected || model.isMutating)
                     }
                 }
@@ -151,7 +154,9 @@ struct AidenScheduledTasksView: View {
                     .disabled((!canAskAiden && (!canChange || model.isMutating)) || isStartingAssistantChat)
                     .accessibilityIdentifier("scheduled.create.menu")
                 } else {
-                    Button { isCreating = true } label: {
+                    Button {
+                        isCreating = true
+                    } label: {
                         Label("New scheduled task", systemImage: "plus")
                     }
                     .disabled(!canChange || model.isMutating)
@@ -168,10 +173,15 @@ struct AidenScheduledTasksView: View {
         .sheet(isPresented: $isShowingSettings) {
             AidenScheduledSettingsView(model: model)
         }
-        .alert("Scheduled tasks", isPresented: Binding(
-            get: { model.presentedError != nil && !isCreating && !isShowingSettings && openTaskID == nil },
-            set: { if !$0 { model.presentedError = nil } }
-        )) { Button("OK") { model.presentedError = nil } } message: {
+        .alert(
+            "Scheduled tasks",
+            isPresented: Binding(
+                get: { model.presentedError != nil && !isCreating && !isShowingSettings && openTaskID == nil },
+                set: { if !$0 { model.presentedError = nil } }
+            )
+        ) {
+            Button("OK") { model.presentedError = nil }
+        } message: {
             Text(model.presentedError ?? "")
         }
         .task(id: picker.target) {
@@ -213,10 +223,12 @@ struct AidenScheduledTasksView: View {
                     Text("Describe it in your own words")
                         .font(.headline)
                         .foregroundStyle(palette.foreground)
-                    Text("Ask Aiden in a chat to create, change, pause, or remove scheduled work. Aiden proposes the timing and access for you to review before anything is saved.")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "Ask Aiden in a chat to create, change, pause, or remove scheduled work. Aiden proposes the timing and access for you to review before anything is saved."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
 
                 ViewThatFits(in: .horizontal) {

@@ -32,10 +32,12 @@ final class AidenSpendingTests: XCTestCase {
         )
         let reached = AidenSpendingCopy.notice(spending(.reached, period: .month, spent: 5.37), botName: "Ada")
         XCTAssertEqual(reached?.title, "Ada reached its $5.00 spending limit this month.")
-        XCTAssertEqual(reached?.body, "It has spent $5.37. Allow $5.00 more to keep going, or change the limit on your computer.")
+        XCTAssertEqual(
+            reached?.body, "It has spent $5.37. Allow $5.00 more to keep going, or change the limit on your computer.")
         XCTAssertEqual(reached?.allowMore, "Allow $5.00 more")
-        XCTAssertEqual(AidenSpendingCopy.notice(spending(.reached, period: .month), botName: "  ")?.title,
-                       "This Bot reached its $5.00 spending limit this month.")
+        XCTAssertEqual(
+            AidenSpendingCopy.notice(spending(.reached, period: .month), botName: "  ")?.title,
+            "This Bot reached its $5.00 spending limit this month.")
         XCTAssertEqual(AidenSpendingCopy.usd(1_250), "$1,250.00")
         XCTAssertEqual(AidenSpendingCopy.usd(0.004), "less than $0.01")
     }
@@ -85,7 +87,9 @@ private actor FakeSpendingMac: AidenSpendingTransport {
                 statusCode: 409,
                 body: try AidenRemoteJSONDecoder.decode(
                     AidenRemoteErrorEnvelope.self,
-                    from: Data(#"{"error":{"code":"revision_conflict","message":"The spending limit changed. Refresh it before trying again.","requestId":"request_1","retryable":false,"details":{"currentRevision":"\#(current.revision)"}}}"#.utf8)
+                    from: Data(
+                        #"{"error":{"code":"revision_conflict","message":"The spending limit changed. Refresh it before trying again.","requestId":"request_1","retryable":false,"details":{"currentRevision":"\#(current.revision)"}}}"#
+                            .utf8)
                 ).error
             )
         }

@@ -46,9 +46,11 @@ final class AidenKeepAwakeModel {
     }
 
     static let couldNotSave = String(localized: "Couldn't change keep-awake. Try again.")
-    static let changedElsewhere = String(localized: "Keep-awake changed on the computer. It shows the computer's setting now.")
+    static let changedElsewhere = String(
+        localized: "Keep-awake changed on the computer. It shows the computer's setting now.")
     /// A conflict whose follow-up read failed: the switch may not match the computer.
-    static let changedElsewhereUnread = String(localized: "Keep-awake changed on the computer. Open this page again to see it.")
+    static let changedElsewhereUnread = String(
+        localized: "Keep-awake changed on the computer. Open this page again to see it.")
     static let notConnected = String(localized: "Connect to this computer to change keep-awake.")
 
     /// What the switch shows: the value being saved, else the computer's, else nil while loading.
@@ -79,13 +81,14 @@ final class AidenKeepAwakeModel {
         let computer = computerGeneration
         let writes = writeGeneration
         if status == nil, let snapshotCache, let computerId, let deviceId,
-           let cached = await snapshotCache.load(
-               AidenKeepAwakeStatus.self,
-               key: AidenReadSnapshotKey.keepAwake,
-               instanceId: computerId,
-               deviceId: deviceId
-           ),
-           computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil {
+            let cached = await snapshotCache.load(
+                AidenKeepAwakeStatus.self,
+                key: AidenReadSnapshotKey.keepAwake,
+                instanceId: computerId,
+                deviceId: deviceId
+            ),
+            computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil
+        {
             status = cached.payload
             isUnavailable = !cached.payload.supported
         }
@@ -125,7 +128,9 @@ final class AidenKeepAwakeModel {
     /// nothing was sent (no value yet, a save already running, no change).
     @discardableResult
     func setEnabled(_ enabled: Bool, transport: (any AidenKeepAwakeTransport)?) -> Task<Void, Never>? {
-        guard let current = status, current.supported, pendingEnabled == nil, current.enabled != enabled else { return nil }
+        guard let current = status, current.supported, pendingEnabled == nil, current.enabled != enabled else {
+            return nil
+        }
         guard let transport else {
             errorMessage = Self.notConnected
             return nil
@@ -162,15 +167,19 @@ final class AidenKeepAwakeModel {
             // computer holds now and say so, rather than overwrite it.
             let fresh = await reread(computer: computer, transport: transport)
             guard computer == computerGeneration else { return }
-            settle(fresh: fresh, over: current, message: fresh == nil ? Self.changedElsewhereUnread : Self.changedElsewhere)
-            if let fresh { persistSnapshot(fresh, computerId: computerId, deviceId: deviceId, expectedFence: requestFence) }
-        } catch where Self.isMissingRoute(error) {
+            settle(
+                fresh: fresh, over: current, message: fresh == nil ? Self.changedElsewhereUnread : Self.changedElsewhere
+            )
+            if let fresh {
+                persistSnapshot(fresh, computerId: computerId, deviceId: deviceId, expectedFence: requestFence)
+            }
+        } catch  where Self.isMissingRoute(error) {
             guard computer == computerGeneration else { return }
             pendingEnabled = nil
             status = nil
             isUnavailable = true
             removeSnapshot(computerId: computerId, deviceId: deviceId)
-        } catch where Self.isRefusal(error) {
+        } catch  where Self.isRefusal(error) {
             // The computer answered no: it kept what it had.
             guard computer == computerGeneration else { return }
             pendingEnabled = nil
@@ -183,7 +192,9 @@ final class AidenKeepAwakeModel {
             let fresh = await reread(computer: computer, transport: transport)
             guard computer == computerGeneration else { return }
             settle(fresh: fresh, over: current, message: fresh?.enabled == enabled ? nil : Self.couldNotSave)
-            if let fresh { persistSnapshot(fresh, computerId: computerId, deviceId: deviceId, expectedFence: requestFence) }
+            if let fresh {
+                persistSnapshot(fresh, computerId: computerId, deviceId: deviceId, expectedFence: requestFence)
+            }
         }
     }
 

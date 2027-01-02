@@ -29,9 +29,10 @@ enum AidenBotSessionWire {
     static func validatePluginID(_ value: String, field: String) throws {
         let scalars = Array(value.unicodeScalars)
         guard (1...80).contains(scalars.count),
-              let first = scalars.first,
-              isLowerAlphanumeric(first),
-              scalars.allSatisfy({ isLowerAlphanumeric($0) || $0 == "." || $0 == "_" || $0 == "-" }) else {
+            let first = scalars.first,
+            isLowerAlphanumeric(first),
+            scalars.allSatisfy({ isLowerAlphanumeric($0) || $0 == "." || $0 == "_" || $0 == "-" })
+        else {
             throw AidenBotContractError.invalidField(field)
         }
     }
@@ -44,12 +45,13 @@ enum AidenBotSessionWire {
     static func validateEpoch(_ value: String) throws {
         let scalars = Array(value.unicodeScalars)
         guard (1...maxEpochLength).contains(scalars.count),
-              scalars.allSatisfy({ scalar in
-                  switch scalar.value {
-                  case 48...57, 65...90, 97...122, 45, 95: true
-                  default: false
-                  }
-              }) else {
+            scalars.allSatisfy({ scalar in
+                switch scalar.value {
+                case 48...57, 65...90, 97...122, 45, 95: true
+                default: false
+                }
+            })
+        else {
             throw AidenBotContractError.invalidField("epoch")
         }
     }
@@ -242,8 +244,14 @@ struct AidenBotSharedImage: Equatable, Sendable {
 
 struct AidenBotPeerEntry: Equatable, Sendable {
     enum MessageKind: String, Codable, Sendable { case request, question, status, fyi, result }
-    let id: String; let exchangeId: String; let direction: AidenPeerDirection
-    let peerBotId: String; let peerName: String; let messageKind: MessageKind; let createdAt: AidenRemoteTimestamp?; let isFinal: Bool
+    let id: String
+    let exchangeId: String
+    let direction: AidenPeerDirection
+    let peerBotId: String
+    let peerName: String
+    let messageKind: MessageKind
+    let createdAt: AidenRemoteTimestamp?
+    let isFinal: Bool
     var caption: String { direction == .sent ? "Messaged \(peerName)" : "Message from \(peerName)" }
 }
 
@@ -279,18 +287,18 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
 
     var id: String {
         switch self {
-        case let .message(message): message.id
-        case let .connectCard(card): card.id
-        case let .notice(id, _): id
-        case let .failedTurn(turn): turn.id
-        case let .memoryUpdate(id, _, _): id
-        case let .routineProposal(card): card.id
-        case let .sharedImage(image): image.id
-        case let .peer(peer): peer.id
-        case let .settingsChange(change): change.id
-        case let .skillProposal(skill): skill.id
-        case let .lesson(lesson): lesson.id
-        case let .memoryTidy(tidy): tidy.id
+        case .message(let message): message.id
+        case .connectCard(let card): card.id
+        case .notice(let id, _): id
+        case .failedTurn(let turn): turn.id
+        case .memoryUpdate(let id, _, _): id
+        case .routineProposal(let card): card.id
+        case .sharedImage(let image): image.id
+        case .peer(let peer): peer.id
+        case .settingsChange(let change): change.id
+        case .skillProposal(let skill): skill.id
+        case .lesson(let lesson): lesson.id
+        case .memoryTidy(let tidy): tidy.id
         }
     }
 
@@ -306,10 +314,18 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
             throw AidenBotContractError.invalidField("entry.type")
         }
         switch type {
-        case "settings_change": self = .settingsChange(try AidenBotSettingsChangeEntry(from: decoder)); return
-        case "skill_proposal": self = .skillProposal(try AidenBotSkillProposalEntry(from: decoder)); return
-        case "lesson": self = .lesson(try AidenBotLessonEntry(from: decoder)); return
-        case "memory_tidy": self = .memoryTidy(try AidenBotMemoryTidyEntry(from: decoder)); return
+        case "settings_change":
+            self = .settingsChange(try AidenBotSettingsChangeEntry(from: decoder))
+            return
+        case "skill_proposal":
+            self = .skillProposal(try AidenBotSkillProposalEntry(from: decoder))
+            return
+        case "lesson":
+            self = .lesson(try AidenBotLessonEntry(from: decoder))
+            return
+        case "memory_tidy":
+            self = .memoryTidy(try AidenBotMemoryTidyEntry(from: decoder))
+            return
         default: break
         }
         let id = try values.decode(String.self, forKey: .id)
@@ -333,20 +349,22 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
                 }
                 try AidenBotSessionWire.validateSubmissionID(submissionId, field: "message.submissionId")
             }
-            self = .message(AidenBotSessionMessage(
-                id: id,
-                role: role,
-                text: try AidenBotWire.requiredString(
-                    values,
-                    forKey: .text,
-                    maxLength: AidenBotSessionWire.maxTextLength,
-                    allowEmpty: true
-                ),
-                createdAt: try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .createdAt),
-                label: try AidenBotWire.optionalString(values, forKey: .label, maxLength: AidenBotSessionWire.maxLabelLength),
-                interrupted: interrupted == true,
-                submissionId: submissionId
-            ))
+            self = .message(
+                AidenBotSessionMessage(
+                    id: id,
+                    role: role,
+                    text: try AidenBotWire.requiredString(
+                        values,
+                        forKey: .text,
+                        maxLength: AidenBotSessionWire.maxTextLength,
+                        allowEmpty: true
+                    ),
+                    createdAt: try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .createdAt),
+                    label: try AidenBotWire.optionalString(
+                        values, forKey: .label, maxLength: AidenBotSessionWire.maxLabelLength),
+                    interrupted: interrupted == true,
+                    submissionId: submissionId
+                ))
         case "connect_card":
             try AidenBotWire.requireOnlyKeys(
                 decoder,
@@ -356,32 +374,34 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
             try AidenBotSessionWire.validatePluginID(pluginId, field: "pluginId")
             let iconId = try values.decode(String.self, forKey: .iconId)
             try AidenBotSessionWire.validatePluginID(iconId, field: "iconId")
-            self = .connectCard(AidenBotConnectCard(
-                id: id,
-                pluginId: pluginId,
-                name: try AidenBotWire.requiredString(values, forKey: .name, maxLength: 120),
-                iconId: iconId,
-                reason: try AidenBotWire.requiredString(
-                    values,
-                    forKey: .reason,
-                    maxLength: AidenBotSessionWire.maxReasonLength
-                ),
-                status: try values.decode(AidenBotConnectCardStatus.self, forKey: .status)
-            ))
+            self = .connectCard(
+                AidenBotConnectCard(
+                    id: id,
+                    pluginId: pluginId,
+                    name: try AidenBotWire.requiredString(values, forKey: .name, maxLength: 120),
+                    iconId: iconId,
+                    reason: try AidenBotWire.requiredString(
+                        values,
+                        forKey: .reason,
+                        maxLength: AidenBotSessionWire.maxReasonLength
+                    ),
+                    status: try values.decode(AidenBotConnectCardStatus.self, forKey: .status)
+                ))
         case "notice":
             try AidenBotWire.requireOnlyKeys(decoder, allowed: ["type", "id", "notice"])
             self = .notice(id: id, notice: try values.decode(AidenBotSessionNotice.self, forKey: .notice))
         case "failed_turn":
             try AidenBotWire.requireOnlyKeys(decoder, allowed: ["type", "id", "createdAt", "retryText"])
-            self = .failedTurn(AidenBotFailedTurn(
-                id: id,
-                createdAt: try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .createdAt),
-                retryText: try AidenBotWire.optionalString(
-                    values,
-                    forKey: .retryText,
-                    maxLength: AidenBotSessionWire.maxTextLength
-                )
-            ))
+            self = .failedTurn(
+                AidenBotFailedTurn(
+                    id: id,
+                    createdAt: try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .createdAt),
+                    retryText: try AidenBotWire.optionalString(
+                        values,
+                        forKey: .retryText,
+                        maxLength: AidenBotSessionWire.maxTextLength
+                    )
+                ))
         case "memory_update":
             try AidenBotWire.requireOnlyKeys(decoder, allowed: ["type", "id", "createdAt", "text"])
             self = .memoryUpdate(
@@ -412,30 +432,47 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
             guard routineId == nil || status == .accepted else {
                 throw AidenBotContractError.invalidCombination("routine proposal routineId")
             }
-            self = .routineProposal(AidenBotRoutineProposalCard(
-                id: id,
-                proposalId: proposalId,
-                name: try AidenBotWire.requiredString(values, forKey: .name, maxLength: AidenBotRoutineWire.maxNameLength),
-                prompt: try AidenBotWire.requiredString(
-                    values,
-                    forKey: .prompt,
-                    maxLength: AidenBotSessionWire.maxTextLength
-                ),
-                label: try AidenBotWire.requiredString(values, forKey: .label, maxLength: AidenBotSessionWire.maxLabelLength),
-                status: status,
-                routineId: routineId,
-                createdAt: try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .createdAt)
-            ))
+            self = .routineProposal(
+                AidenBotRoutineProposalCard(
+                    id: id,
+                    proposalId: proposalId,
+                    name: try AidenBotWire.requiredString(
+                        values, forKey: .name, maxLength: AidenBotRoutineWire.maxNameLength),
+                    prompt: try AidenBotWire.requiredString(
+                        values,
+                        forKey: .prompt,
+                        maxLength: AidenBotSessionWire.maxTextLength
+                    ),
+                    label: try AidenBotWire.requiredString(
+                        values, forKey: .label, maxLength: AidenBotSessionWire.maxLabelLength),
+                    status: status,
+                    routineId: routineId,
+                    createdAt: try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .createdAt)
+                ))
         case "peer":
-            try AidenBotWire.requireOnlyKeys(decoder, allowed: ["id", "type", "exchangeId", "direction", "peerBotId", "peerName", "messageKind", "createdAt", "final"])
-            let exchangeId = try values.decode(String.self, forKey: .exchangeId); try AidenPeerWire.id(exchangeId)
-            let peerBotId = try values.decode(String.self, forKey: .peerBotId); try AidenPeerWire.id(peerBotId)
-            let peerName = try values.decode(String.self, forKey: .peerName); try AidenPeerWire.text(peerName)
+            try AidenBotWire.requireOnlyKeys(
+                decoder,
+                allowed: [
+                    "id", "type", "exchangeId", "direction", "peerBotId", "peerName", "messageKind", "createdAt",
+                    "final",
+                ])
+            let exchangeId = try values.decode(String.self, forKey: .exchangeId)
+            try AidenPeerWire.id(exchangeId)
+            let peerBotId = try values.decode(String.self, forKey: .peerBotId)
+            try AidenPeerWire.id(peerBotId)
+            let peerName = try values.decode(String.self, forKey: .peerName)
+            try AidenPeerWire.text(peerName)
             let createdAt = try AidenPeerWire.optional(AidenRemoteTimestamp.self, values, .createdAt)
             let kind = try values.decode(AidenBotPeerEntry.MessageKind.self, forKey: .messageKind)
             let final = try AidenPeerWire.optional(Bool.self, values, .finalFlag)
-            guard final == nil || (final == true && kind == .result) else { throw AidenRemoteClientError.invalidResponse }
-            self = .peer(.init(id: id, exchangeId: exchangeId, direction: try values.decode(AidenPeerDirection.self, forKey: .direction), peerBotId: peerBotId, peerName: peerName, messageKind: kind, createdAt: createdAt, isFinal: final == true))
+            guard final == nil || (final == true && kind == .result) else {
+                throw AidenRemoteClientError.invalidResponse
+            }
+            self = .peer(
+                .init(
+                    id: id, exchangeId: exchangeId,
+                    direction: try values.decode(AidenPeerDirection.self, forKey: .direction), peerBotId: peerBotId,
+                    peerName: peerName, messageKind: kind, createdAt: createdAt, isFinal: final == true))
         case "shared_image":
             try AidenBotWire.requireOnlyKeys(decoder, allowed: ["type", "id", "name", "mimeType", "size"])
             let mimeType = try values.decode(String.self, forKey: .mimeType)
@@ -446,16 +483,17 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
             guard (1...AidenBotSessionWire.maxSharedImageBytes).contains(size) else {
                 throw AidenBotContractError.invalidField("size")
             }
-            self = .sharedImage(AidenBotSharedImage(
-                id: id,
-                name: try AidenBotWire.requiredString(
-                    values,
-                    forKey: .name,
-                    maxLength: AidenBotSessionWire.maxSharedImageNameLength
-                ),
-                mimeType: mimeType,
-                size: size
-            ))
+            self = .sharedImage(
+                AidenBotSharedImage(
+                    id: id,
+                    name: try AidenBotWire.requiredString(
+                        values,
+                        forKey: .name,
+                        maxLength: AidenBotSessionWire.maxSharedImageNameLength
+                    ),
+                    mimeType: mimeType,
+                    size: size
+                ))
         default:
             throw AidenBotContractError.invalidField("entry.type")
         }
@@ -463,15 +501,15 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
 
     func encode(to encoder: Encoder) throws {
         switch self {
-        case let .settingsChange(change): return try change.encode(to: encoder)
-        case let .skillProposal(skill): return try skill.encode(to: encoder)
-        case let .lesson(lesson): return try lesson.encode(to: encoder)
-        case let .memoryTidy(tidy): return try tidy.encode(to: encoder)
+        case .settingsChange(let change): return try change.encode(to: encoder)
+        case .skillProposal(let skill): return try skill.encode(to: encoder)
+        case .lesson(let lesson): return try lesson.encode(to: encoder)
+        case .memoryTidy(let tidy): return try tidy.encode(to: encoder)
         default: break
         }
         var values = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .message(message):
+        case .message(let message):
             try values.encode("message", forKey: .type)
             try values.encode(message.id, forKey: .id)
             try values.encode(message.role, forKey: .role)
@@ -480,7 +518,7 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
             try values.encodeIfPresent(message.label, forKey: .label)
             if message.interrupted { try values.encode(true, forKey: .interrupted) }
             try values.encodeIfPresent(message.submissionId, forKey: .submissionId)
-        case let .connectCard(card):
+        case .connectCard(let card):
             try values.encode("connect_card", forKey: .type)
             try values.encode(card.id, forKey: .id)
             try values.encode(card.pluginId, forKey: .pluginId)
@@ -488,21 +526,21 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
             try values.encode(card.iconId, forKey: .iconId)
             try values.encode(card.reason, forKey: .reason)
             try values.encode(card.status, forKey: .status)
-        case let .notice(id, notice):
+        case .notice(let id, let notice):
             try values.encode("notice", forKey: .type)
             try values.encode(id, forKey: .id)
             try values.encode(notice, forKey: .notice)
-        case let .failedTurn(turn):
+        case .failedTurn(let turn):
             try values.encode("failed_turn", forKey: .type)
             try values.encode(turn.id, forKey: .id)
             try values.encodeIfPresent(turn.createdAt, forKey: .createdAt)
             try values.encodeIfPresent(turn.retryText, forKey: .retryText)
-        case let .memoryUpdate(id, createdAt, text):
+        case .memoryUpdate(let id, let createdAt, let text):
             try values.encode("memory_update", forKey: .type)
             try values.encode(id, forKey: .id)
             try values.encodeIfPresent(createdAt, forKey: .createdAt)
             try values.encodeIfPresent(text, forKey: .text)
-        case let .routineProposal(card):
+        case .routineProposal(let card):
             try values.encode("routine_proposal", forKey: .type)
             try values.encode(card.id, forKey: .id)
             try values.encode(card.proposalId, forKey: .proposalId)
@@ -512,13 +550,17 @@ enum AidenBotSessionEntry: Codable, Equatable, Identifiable, Sendable {
             try values.encode(card.status, forKey: .status)
             try values.encodeIfPresent(card.routineId, forKey: .routineId)
             try values.encodeIfPresent(card.createdAt, forKey: .createdAt)
-        case let .peer(peer):
-            try values.encode("peer", forKey: .type); try values.encode(peer.id, forKey: .id)
-            try values.encode(peer.exchangeId, forKey: .exchangeId); try values.encode(peer.direction, forKey: .direction)
-            try values.encode(peer.peerBotId, forKey: .peerBotId); try values.encode(peer.peerName, forKey: .peerName)
-            try values.encode(peer.messageKind, forKey: .messageKind); try values.encodeIfPresent(peer.createdAt, forKey: .createdAt)
+        case .peer(let peer):
+            try values.encode("peer", forKey: .type)
+            try values.encode(peer.id, forKey: .id)
+            try values.encode(peer.exchangeId, forKey: .exchangeId)
+            try values.encode(peer.direction, forKey: .direction)
+            try values.encode(peer.peerBotId, forKey: .peerBotId)
+            try values.encode(peer.peerName, forKey: .peerName)
+            try values.encode(peer.messageKind, forKey: .messageKind)
+            try values.encodeIfPresent(peer.createdAt, forKey: .createdAt)
             if peer.isFinal { try values.encode(true, forKey: .finalFlag) }
-        case let .sharedImage(image):
+        case .sharedImage(let image):
             try values.encode("shared_image", forKey: .type)
             try values.encode(image.id, forKey: .id)
             try values.encode(image.name, forKey: .name)
@@ -547,7 +589,8 @@ private struct AidenBotSessionEntrySlot: Decodable {
 
     init(from decoder: Decoder) throws {
         let type = try AidenBotSessionEntry.wireType(from: decoder)
-        entry = AidenBotSessionEntry.knownTypes.contains(type)
+        entry =
+            AidenBotSessionEntry.knownTypes.contains(type)
             ? try AidenBotSessionEntry(from: decoder)
             : nil
     }
@@ -600,17 +643,24 @@ struct AidenRemoteBotApproval: Codable, Equatable, Sendable {
     /// offers exactly its buttons; it never allows what `canAllow` refuses.
     let card: AidenApprovalCardModel?
 
-    init(waitId: String, toolCallId: String, toolName: String, summary: String, canAllow: Bool, alwaysCount: Int? = nil, card: AidenApprovalCardModel? = nil) throws {
+    init(
+        waitId: String, toolCallId: String, toolName: String, summary: String, canAllow: Bool, alwaysCount: Int? = nil,
+        card: AidenApprovalCardModel? = nil
+    ) throws {
         try Self.validateWaitID(waitId)
-        try AidenBotWire.validateString(toolCallId, field: "toolCallId", maxLength: Self.maxToolCallIDLength, allowEmpty: false)
-        try AidenBotWire.validateString(toolName, field: "toolName", maxLength: Self.maxToolNameLength, allowEmpty: false)
+        try AidenBotWire.validateString(
+            toolCallId, field: "toolCallId", maxLength: Self.maxToolCallIDLength, allowEmpty: false)
+        try AidenBotWire.validateString(
+            toolName, field: "toolName", maxLength: Self.maxToolNameLength, allowEmpty: false)
         try AidenBotWire.validateString(summary, field: "summary", maxLength: Self.maxSummaryLength, allowEmpty: false)
         self.waitId = waitId
         self.toolCallId = toolCallId
         self.toolName = toolName
         self.summary = summary
         self.canAllow = canAllow
-        guard alwaysCount == nil || (canAllow && (3...20).contains(alwaysCount!)) else { throw AidenBotContractError.invalidField("alwaysCount") }
+        guard alwaysCount == nil || (canAllow && (3...20).contains(alwaysCount!)) else {
+            throw AidenBotContractError.invalidField("alwaysCount")
+        }
         self.alwaysCount = alwaysCount
         guard canAllow || card?.canAllow != true else {
             throw AidenBotContractError.invalidCombination("a deny-only approval's card offers no allow")
@@ -622,7 +672,8 @@ struct AidenRemoteBotApproval: Codable, Equatable, Sendable {
     var offersAllow: Bool { card?.canAllow ?? canAllow }
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: ["waitId", "toolCallId", "toolName", "summary", "canAllow", "alwaysCount", "card"])
+        try AidenBotWire.requireOnlyKeys(
+            decoder, allowed: ["waitId", "toolCallId", "toolName", "summary", "canAllow", "alwaysCount", "card"])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             waitId: try values.decode(String.self, forKey: .waitId),
@@ -639,12 +690,13 @@ struct AidenRemoteBotApproval: Codable, Equatable, Sendable {
     private static func validateWaitID(_ value: String) throws {
         let scalars = Array(value.unicodeScalars)
         guard (1...64).contains(scalars.count),
-              scalars.allSatisfy({ scalar in
-                  switch scalar.value {
-                  case 48...57, 65...90, 97...122, 45: true
-                  default: false
-                  }
-              }) else {
+            scalars.allSatisfy({ scalar in
+                switch scalar.value {
+                case 48...57, 65...90, 97...122, 45: true
+                default: false
+                }
+            })
+        else {
             throw AidenBotContractError.invalidField("waitId")
         }
     }
@@ -681,12 +733,13 @@ enum AidenBotHandoffWire {
     static func validateWaitID(_ value: String) throws {
         let scalars = Array(value.unicodeScalars)
         guard (1...64).contains(scalars.count),
-              scalars.allSatisfy({ scalar in
-                  switch scalar.value {
-                  case 48...57, 65...90, 97...122, 45: true
-                  default: false
-                  }
-              }) else {
+            scalars.allSatisfy({ scalar in
+                switch scalar.value {
+                case 48...57, 65...90, 97...122, 45: true
+                default: false
+                }
+            })
+        else {
             throw AidenBotContractError.invalidField("waitId")
         }
     }
@@ -698,12 +751,13 @@ enum AidenBotHandoffWire {
     /// parse encodes them instead of refusing the card.
     static func isOpenURL(_ value: String) -> Bool {
         guard !value.isEmpty,
-              value.unicodeScalars.count <= maxURLLength,
-              value.trimmingCharacters(in: .whitespacesAndNewlines) == value,
-              let components = URLComponents(string: value, encodingInvalidCharacters: true),
-              components.scheme?.lowercased() == "https",
-              let host = components.host, !host.isEmpty,
-              components.user == nil, components.password == nil else {
+            value.unicodeScalars.count <= maxURLLength,
+            value.trimmingCharacters(in: .whitespacesAndNewlines) == value,
+            let components = URLComponents(string: value, encodingInvalidCharacters: true),
+            components.scheme?.lowercased() == "https",
+            let host = components.host, !host.isEmpty,
+            components.user == nil, components.password == nil
+        else {
             return false
         }
         return true
@@ -769,10 +823,12 @@ struct AidenRemoteBotHandoff: Codable, Equatable, Sendable {
         onMac: Bool = false
     ) throws {
         try AidenBotHandoffWire.validateWaitID(waitId)
-        try AidenBotWire.validateString(action, field: "action", maxLength: AidenBotHandoffWire.maxActionLength, allowEmpty: false)
+        try AidenBotWire.validateString(
+            action, field: "action", maxLength: AidenBotHandoffWire.maxActionLength, allowEmpty: false)
         guard !AidenBotHandoffWire.isBlank(action) else { throw AidenBotContractError.invalidField("action") }
         if let why {
-            try AidenBotWire.validateString(why, field: "why", maxLength: AidenBotHandoffWire.maxWhyLength, allowEmpty: false)
+            try AidenBotWire.validateString(
+                why, field: "why", maxLength: AidenBotHandoffWire.maxWhyLength, allowEmpty: false)
         }
         self.waitId = waitId
         self.kind = kind
@@ -784,7 +840,8 @@ struct AidenRemoteBotHandoff: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: ["waitId", "kind", "action", "why", "open", "takesNote", "onMac"])
+        try AidenBotWire.requireOnlyKeys(
+            decoder, allowed: ["waitId", "kind", "action", "why", "open", "takesNote", "onMac"])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         // Only ever `false` when present (revision 40).
         let takesNote = try AidenBotWire.optional(Bool.self, from: values, forKey: .takesNote)
@@ -835,7 +892,8 @@ struct AidenBotHandoffAnswerRequest: Codable, Equatable, Sendable {
     init(outcome: AidenBotHandoffOutcome, note: String? = nil) throws {
         if let note {
             guard !AidenBotHandoffWire.isBlank(note),
-                  note.unicodeScalars.count <= AidenBotHandoffWire.maxNoteLength else {
+                note.unicodeScalars.count <= AidenBotHandoffWire.maxNoteLength
+            else {
                 throw AidenBotContractError.invalidField("note")
             }
         }
@@ -897,19 +955,24 @@ struct AidenBotHandoffOpenOnMacReceipt: Codable, Equatable, Sendable {
 // Revision 56: display-only, bounded public plan. No enforcement or proposal identities cross.
 enum AidenBotPlanStatus: String, Codable, Sendable { case pending, active, finished, stopped, expired }
 enum AidenBotPlanStepStatus: String, Codable, Sendable { case pending, done, skipped }
-enum AidenBotPlanDecision: String, Codable, Sendable { case approve, notNow = "not_now", stop }
+enum AidenBotPlanDecision: String, Codable, Sendable {
+    case approve
+    case notNow = "not_now"
+    case stop
+}
 
 enum AidenBotPlanWire {
     static func text(_ value: String, maximum: Int) throws {
         guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              value.unicodeScalars.count <= maximum,
-              !value.unicodeScalars.contains(where: { scalar in
-                  let n = scalar.value
-                  return (0...8).contains(n) || (14...31).contains(n) || (127...159).contains(n)
-                      || [0xAD, 0x61C, 0x180E, 0x200B, 0x200E, 0x200F, 0x2028, 0x2029, 0xFEFF].contains(n)
-                      || (0x202A...0x202E).contains(n) || (0x2060...0x2064).contains(n)
-                      || (0x2066...0x206F).contains(n) || (0xFFF9...0xFFFB).contains(n)
-              }) else { throw AidenBotContractError.invalidField("plan.text") }
+            value.unicodeScalars.count <= maximum,
+            !value.unicodeScalars.contains(where: { scalar in
+                let n = scalar.value
+                return (0...8).contains(n) || (14...31).contains(n) || (127...159).contains(n)
+                    || [0xAD, 0x61C, 0x180E, 0x200B, 0x200E, 0x200F, 0x2028, 0x2029, 0xFEFF].contains(n)
+                    || (0x202A...0x202E).contains(n) || (0x2060...0x2064).contains(n)
+                    || (0x2066...0x206F).contains(n) || (0xFFF9...0xFFFB).contains(n)
+            })
+        else { throw AidenBotContractError.invalidField("plan.text") }
     }
 }
 struct AidenRemoteBotPlan: Codable, Equatable, Sendable {
@@ -964,7 +1027,8 @@ struct AidenRemoteBotPlan: Codable, Equatable, Sendable {
         status == .pending ? decision != .stop : status == .active && decision == .stop
     }
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: ["planId", "status", "title", "why", "steps", "items", "expiresAt", "from"])
+        try AidenBotWire.requireOnlyKeys(
+            decoder, allowed: ["planId", "status", "title", "why", "steps", "items", "expiresAt", "from"])
         let v = try decoder.container(keyedBy: CodingKeys.self)
         planId = try v.decode(String.self, forKey: .planId)
         try AidenBotHandoffWire.validateWaitID(planId)
@@ -1011,11 +1075,19 @@ struct AidenBotPlanRespondReceipt: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case planId, status }
 }
 
-enum AidenBotAccessTarget: String, Codable, Sendable { case folder, wholeMac = "whole_mac" }
+enum AidenBotAccessTarget: String, Codable, Sendable {
+    case folder
+    case wholeMac = "whole_mac"
+}
 enum AidenBotAccessChoice: String, Codable, Sendable, CaseIterable {
-    case once, always, notNow = "not_now"
+    case once, always
+    case notNow = "not_now"
     var title: String {
-        switch self { case .once: "Allow once"; case .always: "Always for this folder"; case .notNow: "Not now" }
+        switch self {
+        case .once: "Allow once"
+        case .always: "Always for this folder"
+        case .notNow: "Not now"
+        }
     }
 }
 
@@ -1029,7 +1101,8 @@ struct AidenRemoteBotAccessRequest: Codable, Equatable, Sendable {
     let approvalCount: Int?
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: ["waitId", "target", "label", "place", "why", "choices", "approvalCount"])
+        try AidenBotWire.requireOnlyKeys(
+            decoder, allowed: ["waitId", "target", "label", "place", "why", "choices", "approvalCount"])
         let v = try decoder.container(keyedBy: CodingKeys.self)
         waitId = try v.decode(String.self, forKey: .waitId)
         try AidenBotHandoffWire.validateWaitID(waitId)
@@ -1039,7 +1112,10 @@ struct AidenRemoteBotAccessRequest: Codable, Equatable, Sendable {
         why = try v.decode(String.self, forKey: .why)
         choices = try v.decode([AidenBotAccessChoice].self, forKey: .choices)
         approvalCount = try AidenBotWire.optional(Int.self, from: v, forKey: .approvalCount)
-        guard approvalCount == nil || (target == .folder && choices.contains(.always) && (3...20).contains(approvalCount!)) else { throw AidenBotContractError.invalidField("approvalCount") }
+        guard
+            approvalCount == nil
+                || (target == .folder && choices.contains(.always) && (3...20).contains(approvalCount!))
+        else { throw AidenBotContractError.invalidField("approvalCount") }
         for (text, limit) in [(label, 120), (why, 400)] {
             try Self.validateText(text, limit: limit)
         }
@@ -1050,15 +1126,19 @@ struct AidenRemoteBotAccessRequest: Codable, Equatable, Sendable {
             }
         }
         guard target != .wholeMac || ((label == "your whole Mac" || label == "your whole computer") && place == nil),
-              choices == [.notNow, .once] || (target == .folder && choices == [.notNow, .always, .once]) else {
+            choices == [.notNow, .once] || (target == .folder && choices == [.notNow, .always, .once])
+        else {
             throw AidenBotContractError.invalidField("accessRequest")
         }
     }
 
     private static func validateText(_ value: String, limit: Int) throws {
         guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              value.unicodeScalars.count <= limit,
-              !value.unicodeScalars.contains(where: { (0...8).contains($0.value) || (14...31).contains($0.value) || (127...159).contains($0.value) }) else {
+            value.unicodeScalars.count <= limit,
+            !value.unicodeScalars.contains(where: {
+                (0...8).contains($0.value) || (14...31).contains($0.value) || (127...159).contains($0.value)
+            })
+        else {
             throw AidenBotContractError.invalidField("accessRequest.text")
         }
     }
@@ -1211,13 +1291,15 @@ struct AidenRemoteBotIssue: Codable, Equatable, Identifiable, Sendable {
 
     /// Revision 55 vocabulary is shown only after this device holds the access opt-in.
     func isAvailable(accessRequests: Bool = false) -> Bool {
-        accessRequests || (kind != .accessNeeded && !actions.contains { $0.kind == .allowFolder || $0.kind == .dismissAccess })
+        accessRequests
+            || (kind != .accessNeeded && !actions.contains { $0.kind == .allowFolder || $0.kind == .dismissAccess })
     }
 
     /// At most `maxCards` cards, each with its own id.
     static func validateList(_ issues: [AidenRemoteBotIssue]) throws {
         guard issues.count <= AidenRemoteIssueWire.maxCards,
-              Set(issues.map(\.id)).count == issues.count else {
+            Set(issues.map(\.id)).count == issues.count
+        else {
             throw AidenBotContractError.invalidField("issues")
         }
     }
@@ -1336,7 +1418,9 @@ struct AidenBotQueuedMessage: Codable, Equatable, Sendable {
     ///
     /// - Warning: Decode a list only through here. A bare `[AidenBotQueuedMessage]`
     ///   decode checks each message but skips the list limits.
-    static func decodeList<Key: CodingKey>(from container: KeyedDecodingContainer<Key>, forKey key: Key) throws -> [Self] {
+    static func decodeList<Key: CodingKey>(from container: KeyedDecodingContainer<Key>, forKey key: Key) throws
+        -> [Self]
+    {
         let list = try container.decode([Self].self, forKey: key)
         guard list.count <= maxCount, Set(list.map(\.submissionId)).count == list.count else {
             throw AidenBotContractError.invalidField("queued")
@@ -1418,7 +1502,8 @@ struct AidenBotSession: Codable, Equatable, Sendable {
             ]
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        botId = try AidenBotWire.identifier(values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
+        botId = try AidenBotWire.identifier(
+            values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
         epoch = try values.decode(String.self, forKey: .epoch)
         try AidenBotSessionWire.validateEpoch(epoch)
         seq = try values.decode(Int.self, forKey: .seq)
@@ -1456,7 +1541,8 @@ struct AidenBotSession: Codable, Equatable, Sendable {
             issues = []
         }
         guard entries.count <= AidenBotSessionWire.maxEntries,
-              Set(entries.map(\.id)).count == entries.count else {
+            Set(entries.map(\.id)).count == entries.count
+        else {
             throw AidenBotContractError.invalidField("entries")
         }
     }
@@ -1481,7 +1567,8 @@ struct AidenBotSession: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case botId, epoch, seq, partial, entries, hasOlder, question, approval, activity, queued, handoff, accessRequest, plan, issues
+        case botId, epoch, seq, partial, entries, hasOlder, question, approval, activity, queued, handoff,
+            accessRequest, plan, issues
     }
 }
 
@@ -1555,7 +1642,8 @@ struct AidenBotSessionEvent: Codable, Equatable, Sendable {
         guard try values.decode(Int.self, forKey: .protocolVersion) == AidenRemoteProtocol.version else {
             throw AidenRemoteContractError.invalidProtocolVersion
         }
-        botId = try AidenBotWire.identifier(values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
+        botId = try AidenBotWire.identifier(
+            values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
         epoch = try values.decode(String.self, forKey: .epoch)
         try AidenBotSessionWire.validateEpoch(epoch)
         seq = try values.decode(Int.self, forKey: .seq)
@@ -1572,17 +1660,19 @@ struct AidenBotSessionEvent: Codable, Equatable, Sendable {
             kind = .snapshot(session)
         case "partial":
             try AidenBotWire.requireOnlyKeys(payload, allowed: ["text"])
-            kind = .partial(try AidenBotWire.requiredString(
-                fields,
-                forKey: .text,
-                maxLength: AidenBotSessionWire.maxTextLength,
-                allowEmpty: true
-            ))
+            kind = .partial(
+                try AidenBotWire.requiredString(
+                    fields,
+                    forKey: .text,
+                    maxLength: AidenBotSessionWire.maxTextLength,
+                    allowEmpty: true
+                ))
         case "entry":
             try AidenBotWire.requireOnlyKeys(payload, allowed: ["entry"])
             let entryDecoder = try fields.superDecoder(forKey: .entry)
             let type = try AidenBotSessionEntry.wireType(from: entryDecoder)
-            kind = AidenBotSessionEntry.knownTypes.contains(type)
+            kind =
+                AidenBotSessionEntry.knownTypes.contains(type)
                 ? .entry(try AidenBotSessionEntry(from: entryDecoder))
                 : .unknownEntry(type: type)
         case "state":
@@ -1635,21 +1725,21 @@ struct AidenBotSessionEvent: Codable, Equatable, Sendable {
         let payload = values.superEncoder(forKey: .payload)
         var fields = payload.container(keyedBy: PayloadKeys.self)
         switch kind {
-        case let .snapshot(session): try fields.encode(session, forKey: .session)
-        case let .partial(text): try fields.encode(text, forKey: .text)
-        case let .entry(entry): try fields.encode(entry, forKey: .entry)
-        case let .unknownEntry(type):
+        case .snapshot(let session): try fields.encode(session, forKey: .session)
+        case .partial(let text): try fields.encode(text, forKey: .text)
+        case .entry(let entry): try fields.encode(entry, forKey: .entry)
+        case .unknownEntry(let type):
             var entry = fields.nestedContainer(keyedBy: AidenDynamicCodingKey.self, forKey: .entry)
             if let key = AidenDynamicCodingKey(stringValue: "type") { try entry.encode(type, forKey: key) }
-        case let .state(view): try view.encode(to: payload)
-        case let .question(question): try fields.encode(question, forKey: .question)
-        case let .approval(approval): try fields.encode(approval, forKey: .approval)
-        case let .activity(activity): try fields.encode(activity, forKey: .activity)
-        case let .queued(list): try fields.encode(list, forKey: .queued)
-        case let .handoff(handoff): try fields.encode(handoff, forKey: .handoff)
-        case let .accessRequest(request): try fields.encode(request, forKey: .accessRequest)
-        case let .plan(plan): try fields.encode(plan, forKey: .plan)
-        case let .issues(issues): try fields.encode(issues, forKey: .issues)
+        case .state(let view): try view.encode(to: payload)
+        case .question(let question): try fields.encode(question, forKey: .question)
+        case .approval(let approval): try fields.encode(approval, forKey: .approval)
+        case .activity(let activity): try fields.encode(activity, forKey: .activity)
+        case .queued(let list): try fields.encode(list, forKey: .queued)
+        case .handoff(let handoff): try fields.encode(handoff, forKey: .handoff)
+        case .accessRequest(let request): try fields.encode(request, forKey: .accessRequest)
+        case .plan(let plan): try fields.encode(plan, forKey: .plan)
+        case .issues(let issues): try fields.encode(issues, forKey: .issues)
         case .closed: break
         }
     }
@@ -1674,12 +1764,14 @@ struct AidenBotMessageRequest: Codable, Equatable, Sendable {
 
     init(text: String, whenBusy: AidenStreamInputMode? = nil, attachmentIds: [String] = []) throws {
         guard attachmentIds.count <= AidenBotSessionWire.maxMessageAttachments,
-              Set(attachmentIds).count == attachmentIds.count,
-              attachmentIds.allSatisfy({ $0.range(of: #"^att_[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil }) else {
+            Set(attachmentIds).count == attachmentIds.count,
+            attachmentIds.allSatisfy({ $0.range(of: #"^att_[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil })
+        else {
             throw AidenBotContractError.invalidField("attachmentIds")
         }
         guard !attachmentIds.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              text.unicodeScalars.count <= AidenBotSessionWire.maxMessageLength else {
+            text.unicodeScalars.count <= AidenBotSessionWire.maxMessageLength
+        else {
             throw AidenBotContractError.invalidField("text")
         }
         self.text = text

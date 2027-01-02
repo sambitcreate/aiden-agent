@@ -154,7 +154,8 @@ private struct AidenWidgetBrandMark: View {
 
     private static let downsampledLogo: UIImage? = {
         guard let url = Bundle.main.url(forResource: "aiden-icon-june15", withExtension: "png"),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        else {
             return nil
         }
         let options: [CFString: Any] = [
@@ -199,9 +200,9 @@ private struct AidenQuickActionsWidgetTheme {
             return .clear
         }
         if colorScheme == .dark {
-            return Color(red: 0.125, green: 0.141, blue: 0.173) // #20242C
+            return Color(red: 0.125, green: 0.141, blue: 0.173)  // #20242C
         }
-        return Color(red: 0.933, green: 0.941, blue: 0.953) // #EEF0F3
+        return Color(red: 0.933, green: 0.941, blue: 0.953)  // #EEF0F3
     }
 
     var controlFill: Color {
@@ -209,7 +210,7 @@ private struct AidenQuickActionsWidgetTheme {
             return Color.white.opacity(0.14)
         }
         if colorScheme == .dark {
-            return Color(red: 0.078, green: 0.090, blue: 0.114) // #14171D
+            return Color(red: 0.078, green: 0.090, blue: 0.114)  // #14171D
         }
         return Color.white
     }
@@ -229,8 +230,8 @@ private struct AidenQuickActionsWidgetTheme {
             return .white
         }
         if colorScheme == .dark {
-            return Color(red: 0.949, green: 0.957, blue: 0.973) // #F2F4F8
+            return Color(red: 0.949, green: 0.957, blue: 0.973)  // #F2F4F8
         }
-        return Color(red: 0.122, green: 0.137, blue: 0.157) // #1F2328
+        return Color(red: 0.122, green: 0.137, blue: 0.157)  // #1F2328
     }
 }

@@ -35,7 +35,8 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
 
     /// Someone changed it on the computer itself.
     func changeOnComputer(enabled: Bool) {
-        stored = AidenKeepAwakeStatus(revision: "\(stored.revision)-local", supported: true, enabled: enabled, active: enabled)
+        stored = AidenKeepAwakeStatus(
+            revision: "\(stored.revision)-local", supported: true, enabled: enabled, active: enabled)
     }
 
     var heldCount: Int { held.count }
@@ -64,7 +65,8 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
         }
         try Task.checkCancellation()
         if let writeFailure { throw writeFailure }
-        stored = AidenKeepAwakeStatus(revision: "r\(writes.count + 1)", supported: true, enabled: enabled, active: enabled)
+        stored = AidenKeepAwakeStatus(
+            revision: "r\(writes.count + 1)", supported: true, enabled: enabled, active: enabled)
         if dropsAnswers { throw URLError(.networkConnectionLost) }
         return stored
     }

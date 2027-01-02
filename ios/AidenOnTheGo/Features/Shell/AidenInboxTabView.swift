@@ -3,7 +3,9 @@ import SwiftUI
 /// What a row can be asked to do. Mirrors `AidenInboxRowOffer`, plus Delete,
 /// which every row offers.
 enum AidenInboxRowAction: Equatable {
-    case markRead, done, snooze(AidenSnoozeOption), wake, undone, delete
+    case markRead, done
+    case snooze(AidenSnoozeOption)
+    case wake, undone, delete
 }
 
 extension AidenInboxRowActions {
@@ -68,7 +70,9 @@ struct AidenInboxTabView: View {
 
     private var catchUpCount: Int {
         let handled = answered
-        return AidenCatchUpQueue(rows: handled.isEmpty ? inbox.needsYou : inbox.needsYou.filter { !handled.contains($0.id) }).count
+        return AidenCatchUpQueue(
+            rows: handled.isEmpty ? inbox.needsYou : inbox.needsYou.filter { !handled.contains($0.id) }
+        ).count
     }
 
     /// Done is offered only while a listed machine takes it.
@@ -203,13 +207,17 @@ struct AidenInboxTabView: View {
             "\(option.title(needsYouCount: count))"
         }
         .accessibilityIdentifier("aiden.inbox-segments")
-        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.s, trailing: AidenSpacing.l))
+        .listRowInsets(
+            EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.s, trailing: AidenSpacing.l)
+        )
         .listRowSeparator(.hidden)
         .listRowBackground(palette.canvas)
     }
 
     @ViewBuilder
-    private func listRow(_ row: AidenUnifiedInboxRow, in section: AidenInboxSection, card: AidenListCardPosition) -> some View {
+    private func listRow(_ row: AidenUnifiedInboxRow, in section: AidenInboxSection, card: AidenListCardPosition)
+        -> some View
+    {
         switch row.content {
         case .chat(let summary, let placement):
             let actions = AidenInboxRowActions(
@@ -239,7 +247,9 @@ struct AidenInboxTabView: View {
             }
         case .bot(let bot):
             // No Bot triage exists, so a Bot row has no swipes and no menu.
-            Button { onOpen(row.route) } label: {
+            Button {
+                onOpen(row.route)
+            } label: {
                 AidenInboxBotRowView(
                     bot: bot,
                     palette: palette,
@@ -285,7 +295,10 @@ struct AidenInboxTabView: View {
                 in: RoundedRectangle(cornerRadius: AidenRadius.control)
             )
             .accessibilityAddTraits(holdsSelection ? .isSelected : [])
-            .listRowInsets(EdgeInsets(top: AidenSpacing.s, leading: AidenSpacing.m, bottom: AidenSpacing.xs, trailing: AidenSpacing.m))
+            .listRowInsets(
+                EdgeInsets(
+                    top: AidenSpacing.s, leading: AidenSpacing.m, bottom: AidenSpacing.xs, trailing: AidenSpacing.m)
+            )
             .listRowSeparator(.hidden)
             .listRowBackground(palette.canvas)
     }
@@ -319,7 +332,9 @@ struct AidenInboxTabView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("aiden.catch-up")
-        .listRowInsets(EdgeInsets(top: AidenSpacing.s, leading: AidenSpacing.m, bottom: AidenSpacing.xs, trailing: AidenSpacing.m))
+        .listRowInsets(
+            EdgeInsets(top: AidenSpacing.s, leading: AidenSpacing.m, bottom: AidenSpacing.xs, trailing: AidenSpacing.m)
+        )
         .listRowSeparator(.hidden)
         .listRowBackground(palette.canvas)
     }
@@ -348,7 +363,10 @@ struct AidenInboxTabView: View {
                     }
                 }
             )
-            .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.xs, trailing: AidenSpacing.l))
+            .listRowInsets(
+                EdgeInsets(
+                    top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.xs, trailing: AidenSpacing.l)
+            )
             .listRowSeparator(.hidden)
             .listRowBackground(palette.canvas)
         }
@@ -596,9 +614,11 @@ struct AidenInboxTabRootView: View {
             AidenInboxNoticeBanner(
                 notice: notice,
                 palette: palette,
-                onUndo: notice.undo == nil || notice.revision == nil ? nil : {
-                    Task { await store.undo(machineNotice) }
-                },
+                onUndo: notice.undo == nil || notice.revision == nil
+                    ? nil
+                    : {
+                        Task { await store.undo(machineNotice) }
+                    },
                 onDismiss: { store.dismissNotice() }
             )
             .padding(.horizontal, 16)
@@ -674,14 +694,16 @@ struct AidenInboxBotRowView: View {
             isDimmed ? String(localized: "Offline") : nil,
             reason,
         ]
-            .compactMap { $0 }
-            .joined(separator: ", ")
+        .compactMap { $0 }
+        .joined(separator: ", ")
     }
 
     var body: some View {
         let needsYou = AidenBotAttention.needsYou(bot)
         let tint = isDimmed ? palette.secondary : needsYou ? palette.warning : palette.secondary
-        AidenListRowLayout(isStacked: dynamicTypeSize.isAccessibilitySize, hasSummary: machine != nil, markStyle: .avatar(avatarSize)) {
+        AidenListRowLayout(
+            isStacked: dynamicTypeSize.isAccessibilitySize, hasSummary: machine != nil, markStyle: .avatar(avatarSize)
+        ) {
             AidenBotAvatarSymbol(name: bot.name, size: avatarSize, palette: palette)
                 .opacity(isDimmed ? 0.6 : 1)
         } title: {

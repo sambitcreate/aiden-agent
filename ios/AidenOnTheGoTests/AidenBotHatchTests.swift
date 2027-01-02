@@ -45,16 +45,24 @@ final class AidenBotHatchTests: XCTestCase {
 
     func testContinueNeedsANameAndAComputerThatCanTakeTheBot() {
         var flow = AidenBotHatchFlow()
-        XCTAssertTrue(flow.canContinue(showsComputer: true, nameIsValid: false, machineCanStart: false), "the look always moves on")
+        XCTAssertTrue(
+            flow.canContinue(showsComputer: true, nameIsValid: false, machineCanStart: false),
+            "the look always moves on")
         flow.advance(showsComputer: true)
         XCTAssertFalse(flow.canContinue(showsComputer: true, nameIsValid: false, machineCanStart: true))
-        XCTAssertTrue(flow.canContinue(showsComputer: true, nameIsValid: true, machineCanStart: false), "the computer is the next card's question")
+        XCTAssertTrue(
+            flow.canContinue(showsComputer: true, nameIsValid: true, machineCanStart: false),
+            "the computer is the next card's question")
         flow.advance(showsComputer: true)
         XCTAssertFalse(flow.canContinue(showsComputer: true, nameIsValid: true, machineCanStart: false))
         XCTAssertTrue(flow.canContinue(showsComputer: true, nameIsValid: true, machineCanStart: true))
         flow.advance(showsComputer: true)
-        XCTAssertFalse(flow.canContinue(showsComputer: true, nameIsValid: false, machineCanStart: true), "Create still needs a name")
-        XCTAssertFalse(flow.canContinue(showsComputer: true, nameIsValid: true, machineCanStart: false), "and a computer that takes it")
+        XCTAssertFalse(
+            flow.canContinue(showsComputer: true, nameIsValid: false, machineCanStart: true),
+            "Create still needs a name")
+        XCTAssertFalse(
+            flow.canContinue(showsComputer: true, nameIsValid: true, machineCanStart: false),
+            "and a computer that takes it")
         XCTAssertTrue(flow.canContinue(showsComputer: true, nameIsValid: true, machineCanStart: true))
     }
 
@@ -105,25 +113,25 @@ final class AidenBotHatchTests: XCTestCase {
     }
 
     private let full = """
-    {"revision":"cat_1","skillsEnabled":true,
-     "providers":[{"id":"p","label":"P","available":true,"models":[{"id":"m","label":"M","available":true,"supportsImages":false}]}],
-     "fileScopes":[{"id":"scope.full_mac","label":"Full Mac","available":true,"kind":"full_mac"}],
-     "shellAvailable":true,
-     "connections":[{"id":"connection.calendar","label":"Calendar","available":true},
-                    {"id":"connection.drive","label":"Drive","available":false}],
-     "skills":[{"id":"skill.research","label":"Research brief","available":true}],
-     "otherCapabilities":[{"id":"capability.web","label":"Web","available":true}]}
-    """
+        {"revision":"cat_1","skillsEnabled":true,
+         "providers":[{"id":"p","label":"P","available":true,"models":[{"id":"m","label":"M","available":true,"supportsImages":false}]}],
+         "fileScopes":[{"id":"scope.full_mac","label":"Full Mac","available":true,"kind":"full_mac"}],
+         "shellAvailable":true,
+         "connections":[{"id":"connection.calendar","label":"Calendar","available":true},
+                        {"id":"connection.drive","label":"Drive","available":false}],
+         "skills":[{"id":"skill.research","label":"Research brief","available":true}],
+         "otherCapabilities":[{"id":"capability.web","label":"Web","available":true}]}
+        """
 
     private let sparse = """
-    {"revision":"cat_2","skillsEnabled":false,
-     "providers":[{"id":"p","label":"P","available":true,"models":[{"id":"m","label":"M","available":true,"supportsImages":false}]}],
-     "fileScopes":[{"id":"scope.documents","label":"Documents","available":false,"kind":"approved_location"}],
-     "shellAvailable":false,
-     "connections":[{"id":"connection.gmail","label":"Mail","available":true}],
-     "skills":[{"id":"skill.research","label":"Research brief","available":true}],
-     "otherCapabilities":[{"id":"capability.web","label":"Web","available":false}]}
-    """
+        {"revision":"cat_2","skillsEnabled":false,
+         "providers":[{"id":"p","label":"P","available":true,"models":[{"id":"m","label":"M","available":true,"supportsImages":false}]}],
+         "fileScopes":[{"id":"scope.documents","label":"Documents","available":false,"kind":"approved_location"}],
+         "shellAvailable":false,
+         "connections":[{"id":"connection.gmail","label":"Mail","available":true}],
+         "skills":[{"id":"skill.research","label":"Research brief","available":true}],
+         "otherCapabilities":[{"id":"capability.web","label":"Web","available":false}]}
+        """
 }
 
 /// Delete Bot (screen 26): the Bot leaves the list the moment the person
@@ -172,7 +180,8 @@ final class AidenBotDeleteQueueTests: XCTestCase {
         let queue = AidenBotDeleteQueue()
         let outcome = await queue.delete(key, name: " Travel Desk ") { throw Refused() }
         XCTAssertEqual(outcome, .refused(message: refusal))
-        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_travel", "bot_scout"], "nothing is lost: the Bot shows again")
+        XCTAssertEqual(
+            try visibleIDs(queue, on: "mac_a"), ["bot_travel", "bot_scout"], "nothing is lost: the Bot shows again")
     }
 
     func testACancelledDeleteBringsTheBotBackQuietly() async throws {
@@ -228,49 +237,49 @@ final class AidenBotDeleteQueueTests: XCTestCase {
 
     #if DEBUG
 
-    private func coordinator() -> AidenRemoteCoordinator {
-        AidenDemoHosts.coordinator(installations: [], responder: AidenDemoResponder())
-    }
-
-    private func backgroundDelete(
-        on coordinator: AidenRemoteCoordinator,
-        queue: AidenBotDeleteQueue,
-        operation: @escaping @MainActor () async throws -> Void
-    ) async -> AidenBotDeleteQueue.Outcome {
-        await withCheckedContinuation { done in
-            coordinator.deleteBotInBackground(
-                botID: "bot_travel",
-                name: "Travel Desk",
-                machine: "mac_a",
-                queue: queue,
-                operation: operation
-            ) { done.resume(returning: $0) }
+        private func coordinator() -> AidenRemoteCoordinator {
+            AidenDemoHosts.coordinator(installations: [], responder: AidenDemoResponder())
         }
-    }
 
-    func testARefusalAfterTheChatClosedShowsInTheAppWideAlert() async throws {
-        let coordinator = coordinator()
-        let queue = AidenBotDeleteQueue()
-        let outcome = await backgroundDelete(on: coordinator, queue: queue) { throw Refused() }
-        XCTAssertEqual(outcome, .refused(message: refusal))
-        XCTAssertEqual(coordinator.presentedError, refusal)
-        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_travel", "bot_scout"])
-    }
+        private func backgroundDelete(
+            on coordinator: AidenRemoteCoordinator,
+            queue: AidenBotDeleteQueue,
+            operation: @escaping @MainActor () async throws -> Void
+        ) async -> AidenBotDeleteQueue.Outcome {
+            await withCheckedContinuation { done in
+                coordinator.deleteBotInBackground(
+                    botID: "bot_travel",
+                    name: "Travel Desk",
+                    machine: "mac_a",
+                    queue: queue,
+                    operation: operation
+                ) { done.resume(returning: $0) }
+            }
+        }
 
-    func testAnAgreedDeleteFromAClosingPageSaysNothing() async throws {
-        let coordinator = coordinator()
-        let queue = AidenBotDeleteQueue()
-        let outcome = await backgroundDelete(on: coordinator, queue: queue) {}
-        XCTAssertEqual(outcome, .deleted)
-        XCTAssertNil(coordinator.presentedError)
-        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_scout"])
-    }
+        func testARefusalAfterTheChatClosedShowsInTheAppWideAlert() async throws {
+            let coordinator = coordinator()
+            let queue = AidenBotDeleteQueue()
+            let outcome = await backgroundDelete(on: coordinator, queue: queue) { throw Refused() }
+            XCTAssertEqual(outcome, .refused(message: refusal))
+            XCTAssertEqual(coordinator.presentedError, refusal)
+            XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_travel", "bot_scout"])
+        }
 
-    func testARefusalLeavesAMessageAlreadyShowing() async {
-        let coordinator = coordinator()
-        coordinator.presentedError = "This iPhone is no longer paired."
-        _ = await backgroundDelete(on: coordinator, queue: AidenBotDeleteQueue()) { throw Refused() }
-        XCTAssertEqual(coordinator.presentedError, "This iPhone is no longer paired.")
-    }
+        func testAnAgreedDeleteFromAClosingPageSaysNothing() async throws {
+            let coordinator = coordinator()
+            let queue = AidenBotDeleteQueue()
+            let outcome = await backgroundDelete(on: coordinator, queue: queue) {}
+            XCTAssertEqual(outcome, .deleted)
+            XCTAssertNil(coordinator.presentedError)
+            XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_scout"])
+        }
+
+        func testARefusalLeavesAMessageAlreadyShowing() async {
+            let coordinator = coordinator()
+            coordinator.presentedError = "This iPhone is no longer paired."
+            _ = await backgroundDelete(on: coordinator, queue: AidenBotDeleteQueue()) { throw Refused() }
+            XCTAssertEqual(coordinator.presentedError, "This iPhone is no longer paired.")
+        }
     #endif
 }

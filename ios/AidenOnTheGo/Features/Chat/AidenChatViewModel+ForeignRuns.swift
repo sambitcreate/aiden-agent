@@ -33,13 +33,14 @@ extension AidenChatViewModel {
         reason: ForeignRunAttachReason = .load
     ) {
         guard !isReadOnlyFixture, !isRemoved, !foreignRunObserver.isLookingForRun,
-              activeStreamID == nil, !isStarting, coordinator.isLive(context),
-              ownerServer?.canObserveForeignRuns == true,
-              let installation = ownerInstallation,
-              installation.instanceId == instanceId,
-              installation.hasNegotiatedAccess(to: .runsObserve),
-              installation.deviceCapabilities.contains(.chatRead),
-              chat.botId == nil || installation.hasNegotiatedAccess(to: .botRead) else { return }
+            activeStreamID == nil, !isStarting, coordinator.isLive(context),
+            ownerServer?.canObserveForeignRuns == true,
+            let installation = ownerInstallation,
+            installation.instanceId == instanceId,
+            installation.hasNegotiatedAccess(to: .runsObserve),
+            installation.deviceCapabilities.contains(.chatRead),
+            chat.botId == nil || installation.hasNegotiatedAccess(to: .botRead)
+        else { return }
         foreignRunObserver.startObservation(
             context: context,
             reason: reason,
@@ -56,7 +57,8 @@ extension AidenChatViewModel {
     /// stream, which may be the announced turn's run.
     func attachToAnnouncedTurn(reason: ForeignRunAttachReason) {
         guard !isReadOnlyFixture, !isRemoved, activeStreamID == nil, !isStarting,
-              let context = liveOwner else { return }
+            let context = liveOwner
+        else { return }
         if foreignRunObserver.isLookingForRun || isRestoringStream {
             foreignRunObserver.queueAnnouncedTurn(reason: reason)
             return
@@ -73,15 +75,18 @@ extension AidenChatViewModel {
     /// that cannot read the agent roster. It stops with progress observation,
     /// which the chat ends when it leaves the screen or the app the foreground.
     func startForeignRunProbeIfNeeded() {
-        let canStart = !isReadOnlyFixture && !isRemoved && !canReadAgentRoster
+        let canStart =
+            !isReadOnlyFixture && !isRemoved && !canReadAgentRoster
             && ownerServer?.canObserveForeignRuns == true
         foreignRunObserver.startProbeIfNeeded(
             canStart: canStart,
             nextStep: { [weak self] in
                 guard let self, !self.isRemoved, !self.canReadAgentRoster,
-                      let context = self.liveOwner else { return .stop }
+                    let context = self.liveOwner
+                else { return .stop }
                 if self.activeStreamID != nil || self.isStarting || self.isRestoringStream
-                    || self.foreignRunObserver.isLookingForRun {
+                    || self.foreignRunObserver.isLookingForRun
+                {
                     return .deferWhileBusy
                 }
                 return .attach(context)
@@ -191,7 +196,8 @@ extension AidenChatViewModel {
     ) async {
         // The retained replay lands at once: text it holds before a tool,
         // approval or other structural state shows before that state.
-        let carriesStructure = !projection.tools.isEmpty || !projection.reasoning.isEmpty
+        let carriesStructure =
+            !projection.tools.isEmpty || !projection.reasoning.isEmpty
             || projection.pendingApproval != nil || projection.pendingQuestion != nil || projection.timeline != nil
         publishForeignRun(projection, context: context, flushingText: carriesStructure)
         await liveActivities.start(
@@ -206,7 +212,8 @@ extension AidenChatViewModel {
             await liveActivities.approvalRequired(
                 instanceID: instanceId,
                 streamID: projection.runId,
-                target: foreignApprovalTarget(approvalID: approval.approvalId, runID: projection.runId, context: context)
+                target: foreignApprovalTarget(
+                    approvalID: approval.approvalId, runID: projection.runId, context: context)
             )
         } else if let state = streamState {
             await publishLiveActivityStatus(streamID: projection.runId, state: state)
@@ -274,10 +281,11 @@ extension AidenChatViewModel {
 
     private func hasForeignRunControl(context: AidenRemoteRequestContext) -> Bool {
         guard coordinator.isLive(context),
-              ownerServer?.canControlForeignRuns == true,
-              let installation = ownerInstallation,
-              installation.instanceId == context.instanceId,
-              installation.deviceId == context.deviceId else { return false }
+            ownerServer?.canControlForeignRuns == true,
+            let installation = ownerInstallation,
+            installation.instanceId == context.instanceId,
+            installation.deviceId == context.deviceId
+        else { return false }
         return installation.hasNegotiatedAccess(to: .runsControl)
     }
 
@@ -306,12 +314,14 @@ extension AidenChatViewModel {
 
     var canControlForeignRun: Bool {
         guard isObservingForeignRun, !isReadOnlyPresentation, isConnected, isStreaming,
-              let context = liveOwner,
-              hasForeignRunControl(context: context),
-              let installation = ownerInstallation,
-              installation.deviceCapabilities.contains(.chatWrite) else { return false }
-        return chat.botId == nil || (installation.hasNegotiatedAccess(to: .botRead)
-            && installation.hasNegotiatedAccess(to: .botWrite))
+            let context = liveOwner,
+            hasForeignRunControl(context: context),
+            let installation = ownerInstallation,
+            installation.deviceCapabilities.contains(.chatWrite)
+        else { return false }
+        return chat.botId == nil
+            || (installation.hasNegotiatedAccess(to: .botRead)
+                && installation.hasNegotiatedAccess(to: .botWrite))
     }
 
     /// Returns true when observation should stop (the observer then ends quietly).
@@ -322,30 +332,30 @@ extension AidenChatViewModel {
     ) async -> Bool {
         let ambient = AidenQuietOpenChat.publishesAmbientProgress(isChatForegrounded: isAmbientSurfaceQuiet)
         switch effect {
-        case let .textAppended(text):
+        case .textAppended(let text):
             if ambient { await liveActivities.appendResponse(text, instanceID: instanceId, streamID: runId) }
         case .reasoning:
             if ambient { await liveActivities.reasoning(instanceID: instanceId, streamID: runId) }
-        case let .toolStarted(name):
+        case .toolStarted(let name):
             if ambient { await liveActivities.toolStarted(name: name, instanceID: instanceId, streamID: runId) }
         case .toolFinished:
             if ambient { await liveActivities.toolFinished(instanceID: instanceId, streamID: runId) }
-        case let .approvalRequired(id):
+        case .approvalRequired(let id):
             coordinator.haptics.play(.warning, scope: hapticScope, dedupeKey: "approval-required:\(id)")
             await liveActivities.approvalRequired(
                 instanceID: instanceId,
                 streamID: runId,
                 target: foreignApprovalTarget(approvalID: id, runID: runId, context: context)
             )
-        case let .questionRequired(id):
+        case .questionRequired(let id):
             coordinator.haptics.play(.warning, scope: hapticScope, dedupeKey: "question-required:\(id)")
             await publishLiveActivityStatus(streamID: runId, state: .waitingForApproval)
-        case let .answeredElsewhere(resolution):
+        case .answeredElsewhere(let resolution):
             showForeignRunNotice(resolution.notice)
             if let state = streamState { await publishLiveActivityStatus(streamID: runId, state: state) }
         case .reconcile:
             await reconcileChat(context: context)
-        case let .ended(state):
+        case .ended(let state):
             switch state {
             case .done:
                 await liveActivities.finish(
@@ -384,7 +394,8 @@ extension AidenChatViewModel {
 
     func stopForeignRun() async -> Bool {
         guard canControlForeignRun, !isStopping, let runId = foreignRun?.runId,
-              let context = liveOwner else { return false }
+            let context = liveOwner
+        else { return false }
         isStopping = true
         defer { isStopping = false }
         do {
@@ -414,26 +425,34 @@ extension AidenChatViewModel {
         onSend: (() -> Void)? = nil
     ) async {
         guard let runId = foreignRun?.runId,
-              let context = liveOwner else { return }
+            let context = liveOwner
+        else { return }
         let authorization = AidenApprovalResponseAuthorization.resolve(
             approval: approval, decision: decision,
             capabilities: foreignApprovalCapabilities(context: context)
         )
         guard authorization == .allowed else {
-            presentedError = switch authorization {
-            case .allowed:
-                nil
-            case .approvalResponseRequired:
-                String(localized: "This paired device can't answer requests from runs it didn't start. Answer it on your computer.")
-            case .scheduleWriteRequired:
-                String(localized: "Schedule write access was removed from this paired device. The task was not approved.")
-            case .hostApprovalRequired:
-                String(localized: "This request can only be approved on your paired computer.")
-            }
+            presentedError =
+                switch authorization {
+                case .allowed:
+                    nil
+                case .approvalResponseRequired:
+                    String(
+                        localized:
+                            "This paired device can't answer requests from runs it didn't start. Answer it on your computer."
+                    )
+                case .scheduleWriteRequired:
+                    String(
+                        localized:
+                            "Schedule write access was removed from this paired device. The task was not approved.")
+                case .hostApprovalRequired:
+                    String(localized: "This request can only be approved on your paired computer.")
+                }
             return
         }
-        let requestedScope: AidenApprovalScope? = decision == .allow && scope != .once
-            && approval.scopes.contains(scope) ? scope : nil
+        let requestedScope: AidenApprovalScope? =
+            decision == .allow && scope != .once
+                && approval.scopes.contains(scope) ? scope : nil
         isRespondingToApproval = true
         defer { isRespondingToApproval = false }
         foreignRunObserver.markAnsweredLocally(approval.id)
@@ -448,7 +467,8 @@ extension AidenChatViewModel {
             )
             guard coordinator.isLive(context) else { return }
             if result.decision == decision {
-                coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
+                coordinator.haptics.play(
+                    .selection, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
             } else {
                 retractApprovalAnsweredLine()
             }
@@ -464,7 +484,8 @@ extension AidenChatViewModel {
                 showForeignRunNotice(loser.notice)
                 return
             }
-            presentedError = String(localized: "The approval response was not confirmed. Check the request on your computer.")
+            presentedError = String(
+                localized: "The approval response was not confirmed. Check the request on your computer.")
             coordinator.haptics.play(.error, scope: hapticScope)
         }
     }
@@ -475,8 +496,9 @@ extension AidenChatViewModel {
         idempotencyKey: UUID
     ) async {
         guard let runId = foreignRun?.runId,
-              let context = liveOwner,
-              canRespondToForeignQuestions(context: context) else { return }
+            let context = liveOwner,
+            canRespondToForeignQuestions(context: context)
+        else { return }
         isRespondingToQuestion = true
         defer { isRespondingToQuestion = false }
         foreignRunObserver.markAnsweredLocally(question.id)
@@ -500,7 +522,8 @@ extension AidenChatViewModel {
                 showForeignRunNotice(loser.notice)
                 return
             }
-            presentedError = String(localized: "The question response was not confirmed. Check the prompt on your computer.")
+            presentedError = String(
+                localized: "The question response was not confirmed. Check the prompt on your computer.")
             coordinator.haptics.play(.error, scope: hapticScope)
         }
     }

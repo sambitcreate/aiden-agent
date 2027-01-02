@@ -24,7 +24,8 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
 
         let state = Mutex(State())
         let session = AidenLiveVoiceSession(
-            sessionId: "live_test_session_0000001", chunkMs: 40, maxBytesPerPost: 12_800, camera: false, maxDurationSeconds: 900
+            sessionId: "live_test_session_0000001", chunkMs: 40, maxBytesPerPost: 12_800, camera: false,
+            maxDurationSeconds: 900
         )
         let events: AsyncThrowingStream<AidenLiveVoiceEvent, Error>
         let feed: AsyncThrowingStream<AidenLiveVoiceEvent, Error>.Continuation
@@ -46,7 +47,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
 
         func releaseStart() { opensStart?.yield() }
 
-        func liveVoiceStatus() async throws -> AidenLiveVoiceStatus { .available(camera: false, maxDurationSeconds: 900) }
+        func liveVoiceStatus() async throws -> AidenLiveVoiceStatus {
+            .available(camera: false, maxDurationSeconds: 900)
+        }
 
         func startLiveVoice() async throws -> AidenLiveVoiceSession {
             let error = state.withLock { state in
@@ -116,7 +119,8 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
 
         /// One 40 ms chunk, every byte `marker`, so the order on the wire can be checked.
         func hear(_ marker: UInt8, level: Float = 0.4) {
-            continuation?.yield(.input(Data(repeating: marker, count: AidenLiveVoiceCallModelTests.chunk), level: level))
+            continuation?.yield(
+                .input(Data(repeating: marker, count: AidenLiveVoiceCallModelTests.chunk), level: level))
         }
 
         func signal(_ signal: AidenLiveVoiceAudioSignal) { continuation?.yield(signal) }
@@ -232,7 +236,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         await eventually("the resume") { !model.isPausedBySystem }
         model.toggleMute()
         let beforeMute = computer.state.withLock { $0.posts.count }
-        await eventually("a muted call to keep reaching the computer") { computer.state.withLock { $0.posts.count } > beforeMute }
+        await eventually("a muted call to keep reaching the computer") {
+            computer.state.withLock { $0.posts.count } > beforeMute
+        }
         model.end()
     }
 
@@ -285,7 +291,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         XCTAssertEqual(model.captions.map(\.text), ["What's on today?"])
 
         for line in 2...6 {
-            computer.feed.yield(.caption(line: line, role: line.isMultiple(of: 2) ? .model : .user, text: "Line \(line)", isFinal: false))
+            computer.feed.yield(
+                .caption(
+                    line: line, role: line.isMultiple(of: 2) ? .model : .user, text: "Line \(line)", isFinal: false))
         }
         computer.feed.yield(.caption(line: 5, role: .user, text: "Line five, said in full", isFinal: true))
         await eventually("the later lines") { model.captions.contains { $0.isFinal && $0.id == 5 } }
@@ -363,7 +371,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         model.end()
         XCTAssertEqual(model.phase, .ended(message: nil))
         computer.releaseStart()
-        await eventually("the late session to be hung up") { computer.state.withLock { $0.hungUp } == [computer.session.sessionId] }
+        await eventually("the late session to be hung up") {
+            computer.state.withLock { $0.hungUp } == [computer.session.sessionId]
+        }
         XCTAssertEqual(model.phase, .ended(message: nil), "the late session never shows")
     }
 
@@ -393,7 +403,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         let computer = Computer()
         let body = try AidenRemoteJSONDecoder.decode(
             AidenRemoteErrorEnvelope.Body.self,
-            from: Data(#"{"code":"capability_denied","message":"Add a Google API key on your computer to make Live calls.","requestId":"req-403","retryable":false}"#.utf8)
+            from: Data(
+                #"{"code":"capability_denied","message":"Add a Google API key on your computer to make Live calls.","requestId":"req-403","retryable":false}"#
+                    .utf8)
         )
         computer.state.withLock { $0.startError = AidenRemoteClientError.server(statusCode: 403, body: body) }
         let microphone = Microphone()
@@ -424,7 +436,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         await eventually("the resume") { !model.isPausedBySystem }
         for marker in UInt8(5)...8 { microphone.hear(marker) }
         await eventually("the audio after the pause") { computer.posted.count == 8 * Self.chunk }
-        XCTAssertEqual(computer.posted.prefix(4 * Self.chunk), Data(count: 4 * Self.chunk), "what's heard during the pause goes as silence")
+        XCTAssertEqual(
+            computer.posted.prefix(4 * Self.chunk), Data(count: 4 * Self.chunk),
+            "what's heard during the pause goes as silence")
         XCTAssertEqual(
             computer.posted.suffix(4 * Self.chunk),
             (UInt8(5)...8).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) }

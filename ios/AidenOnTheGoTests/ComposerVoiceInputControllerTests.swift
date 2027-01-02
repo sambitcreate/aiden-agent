@@ -178,12 +178,13 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
     }
 
     private func makeNonEmptyPCMBuffer() throws -> AVAudioPCMBuffer {
-        let format = try XCTUnwrap(AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: 16_000,
-            channels: 1,
-            interleaved: false
-        ))
+        let format = try XCTUnwrap(
+            AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: 16_000,
+                channels: 1,
+                interleaved: false
+            ))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4))
         buffer.frameLength = 4
         let channel = try XCTUnwrap(buffer.floatChannelData?[0])
@@ -215,11 +216,12 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         XCTAssertEqual(reducer.state, .listening)
 
         // Failure mid-listening must tear down tap, audio session, recognition, and capturing.
-        let failEffects = try XCTUnwrap(reducer.fail(
-            session: begun.session,
-            message: "Boom",
-            logCategory: .audioStartup
-        ))
+        let failEffects = try XCTUnwrap(
+            reducer.fail(
+                session: begun.session,
+                message: "Boom",
+                logCategory: .audioStartup
+            ))
         XCTAssertEqual(reducer.state, .idle)
         XCTAssertEqual(reducer.backend, .none)
         XCTAssertTrue(reducer.resources.isClean)
@@ -240,7 +242,7 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         reducer.didStartRecognitionTask()
         _ = reducer.didStartListening(session: begun.session)
 
-        guard case let .finalizeNative(session, stopEffects) = reducer.stopKeepingTranscript() else {
+        guard case .finalizeNative(let session, let stopEffects) = reducer.stopKeepingTranscript() else {
             return XCTFail("Expected finalizeNative")
         }
         XCTAssertEqual(session, begun.session)
@@ -251,19 +253,21 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         XCTAssertTrue(stopEffects.contains(.scheduleNativeFinalizationTimeout(session: begun.session)))
 
         // Recognition error after stopKeepingTranscript is suppressed, and finalization task is cancelled.
-        let termEffects = try XCTUnwrap(reducer.nativeRecognitionTerminated(
-            session: begun.session,
-            errorDescription: "Cancelled by endAudio"
-        ))
+        let termEffects = try XCTUnwrap(
+            reducer.nativeRecognitionTerminated(
+                session: begun.session,
+                errorDescription: "Cancelled by endAudio"
+            ))
         XCTAssertEqual(reducer.state, .idle)
         XCTAssertTrue(reducer.resources.isClean)
         XCTAssertFalse(reducer.suppressNextRecognitionError)
         XCTAssertTrue(termEffects.contains(.cancelNativeFinalizationTask))
         XCTAssertTrue(termEffects.contains(.releaseRecognition(cancelTask: false)))
-        XCTAssertFalse(termEffects.contains {
-            if case .setErrorMessage = $0 { return true }
-            return false
-        })
+        XCTAssertFalse(
+            termEffects.contains {
+                if case .setErrorMessage = $0 { return true }
+                return false
+            })
     }
 
     // MARK: - Native On-Device Controller Flows
@@ -275,7 +279,10 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         await harness.controller.toggle(
             currentDraft: "Hello",
             updateDraft: { drafts.append($0) },
-            macTranscriber: { _ in XCTFail("On-device mode must not call macTranscriber"); return "" }
+            macTranscriber: { _ in
+                XCTFail("On-device mode must not call macTranscriber")
+                return ""
+            }
         )
 
         XCTAssertEqual(harness.controller.state, .listening)
@@ -419,7 +426,9 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
 
         XCTAssertEqual(harness.controller.state, .idle)
         XCTAssertGreaterThan(receivedPCMBytes, 0)
-        XCTAssertTrue(sessionWasInactiveDuringTranscription, "Audio session and tap must be torn down before remote transcription")
+        XCTAssertTrue(
+            sessionWasInactiveDuringTranscription, "Audio session and tap must be torn down before remote transcription"
+        )
         XCTAssertEqual(drafts, ["Note: ship it"])
         XCTAssertEqual(harness.controller.liveTranscript, "ship it")
         XCTAssertNil(harness.controller.errorMessage)
@@ -470,7 +479,10 @@ final class ComposerVoiceInputControllerTests: XCTestCase {
         await harness.controller.toggle(
             currentDraft: "",
             updateDraft: { _ in XCTFail("Empty recording must not update draft") },
-            macTranscriber: { _ in XCTFail("Empty recording must not call macTranscriber"); return "" }
+            macTranscriber: { _ in
+                XCTFail("Empty recording must not call macTranscriber")
+                return ""
+            }
         )
         XCTAssertEqual(harness.controller.state, .listening)
 

@@ -32,16 +32,20 @@ struct AidenUsageHostReading: Identifiable, Equatable {
     /// that hasn't answered since it ended) is left out: its figures are no part
     /// of this month. The newest summary's start says which month is current.
     /// Over 30 days nothing is dropped; the heatmap's window does that.
-    static func currentMonthOnly(_ readings: [AidenUsageHostReading], window: AidenUsageWindow) -> [AidenUsageHostReading] {
+    static func currentMonthOnly(_ readings: [AidenUsageHostReading], window: AidenUsageWindow)
+        -> [AidenUsageHostReading]
+    {
         guard window == .month,
-              let month = readings.compactMap({ $0.summary.map { String($0.startDate.prefix(7)) } }).max() else {
+            let month = readings.compactMap({ $0.summary.map { String($0.startDate.prefix(7)) } }).max()
+        else {
             return readings
         }
         return readings.map { reading in
             // A computer that answered this time is in its own month, even
             // one a time zone behind the others on the first.
             guard reading.phase != .answered, let summary = reading.summary,
-                  String(summary.startDate.prefix(7)) < month else { return reading }
+                String(summary.startDate.prefix(7)) < month
+            else { return reading }
             return AidenUsageHostReading(label: reading.label, phase: reading.phase, summary: nil)
         }
     }
@@ -90,14 +94,17 @@ struct AidenUsageOverview: Equatable {
 
     /// `readings` must all hold figures for `window`; the model only ever
     /// passes the ones it asked for that span.
-    static func make(_ readings: [AidenUsageHostReading], window: AidenUsageWindow = .last30Days) -> AidenUsageOverview {
+    static func make(_ readings: [AidenUsageHostReading], window: AidenUsageWindow = .last30Days) -> AidenUsageOverview
+    {
         let readings = AidenUsageHostReading.currentMonthOnly(readings, window: window)
         let summaries = readings.filter(\.isCounted).compactMap(\.summary)
-        let days = AidenUsagePresentation.heatmapDays(merging: summaries, count: dayCount(for: window, summaries: summaries))
+        let days = AidenUsagePresentation.heatmapDays(
+            merging: summaries, count: dayCount(for: window, summaries: summaries))
         // A saved summary that ended before the window adds nothing to it. Runs
         // aren't kept per model per day, so one that reaches in counts whole.
         let inWindow = days.first.map { first in summaries.filter { $0.endDate >= first.date } } ?? summaries
-        let totalTokens = days.isEmpty
+        let totalTokens =
+            days.isEmpty
             ? summaries.reduce(0) { $0 + $1.totals.tokens.total }
             : days.reduce(0) { $0 + $1.tokens }
         let totalRequests = inWindow.reduce(0) { $0 + $1.totals.requests }
@@ -149,8 +156,14 @@ struct AidenUsageOverview: Equatable {
         }
         let day = AidenUsagePresentation.spokenDay(busiest.date)
         return window == .month
-            ? String(localized: "Active on \(active.count) of \(days.count) days this month; busiest \(day), \(busiest.tokens.formatted()) tokens")
-            : String(localized: "Active on \(active.count) of the last \(days.count) days; busiest \(day), \(busiest.tokens.formatted()) tokens")
+            ? String(
+                localized:
+                    "Active on \(active.count) of \(days.count) days this month; busiest \(day), \(busiest.tokens.formatted()) tokens"
+            )
+            : String(
+                localized:
+                    "Active on \(active.count) of the last \(days.count) days; busiest \(day), \(busiest.tokens.formatted()) tokens"
+            )
     }
 }
 
@@ -338,8 +351,11 @@ final class AidenUsageOverviewModel {
     /// it, else the last 30 days, so the page never adds two spans together.
     var window: AidenUsageWindow {
         _ = revision
-        let support = scopedMachines
-            .filter { AidenHomeLoadPlan(installation: coordinator.hosts.connection(for: $0.id)?.installation).loadsUsage }
+        let support =
+            scopedMachines
+            .filter {
+                AidenHomeLoadPlan(installation: coordinator.hosts.connection(for: $0.id)?.installation).loadsUsage
+            }
             .map { monthSupport(for: $0.id) }
         return .pick(support)
     }
@@ -356,7 +372,8 @@ final class AidenUsageOverviewModel {
     /// The computers in scope, each with where its figures stand.
     var readings: [AidenUsageHostReading] {
         let window = window
-        return AidenUsageHostReading.currentMonthOnly(scopedMachines.map { reading(for: $0, window: window) }, window: window)
+        return AidenUsageHostReading.currentMonthOnly(
+            scopedMachines.map { reading(for: $0, window: window) }, window: window)
     }
 
     var overview: AidenUsageOverview { .make(readings, window: window) }
@@ -386,16 +403,17 @@ final class AidenUsageOverviewModel {
         guard AidenHomeLoadPlan(installation: connection?.installation).loadsUsage else {
             return AidenUsageHostReading(label: machine.label, phase: .notShared, summary: nil)
         }
-        let phase: AidenUsageHostReading.Phase = switch connection?.connectionState {
-        case .connected:
-            switch requests[RequestKey(instanceId: machine.id, window: window)] {
-            case .answered: .answered
-            case .failed: .failed
-            case .loading, nil: .loading
+        let phase: AidenUsageHostReading.Phase =
+            switch connection?.connectionState {
+            case .connected:
+                switch requests[RequestKey(instanceId: machine.id, window: window)] {
+                case .answered: .answered
+                case .failed: .failed
+                case .loading, nil: .loading
+                }
+            case .connecting: .loading
+            case .offline, .needsPairing, nil: .offline
             }
-        case .connecting: .loading
-        case .offline, .needsPairing, nil: .offline
-        }
         return AidenUsageHostReading(
             label: machine.label,
             phase: phase,
@@ -412,16 +430,20 @@ final class AidenUsageOverviewModel {
         var hydratedAny = false
         for machine in scopedMachines {
             guard let connection = coordinator.hosts.connection(for: machine.id),
-                  AidenHomeLoadPlan(installation: connection.installation).loadsUsage,
-                  memory.summary(for: machine.id, range: targetWindow.range) == nil else { continue }
-            guard let cached = await snapshotCache.load(
-                AidenUsageSummary.self,
-                key: AidenReadSnapshotKey.usage(range: targetWindow.range),
-                instanceId: machine.id,
-                deviceId: connection.installation.deviceId
-            ), cached.payload.range == targetWindow.range else { continue }
+                AidenHomeLoadPlan(installation: connection.installation).loadsUsage,
+                memory.summary(for: machine.id, range: targetWindow.range) == nil
+            else { continue }
+            guard
+                let cached = await snapshotCache.load(
+                    AidenUsageSummary.self,
+                    key: AidenReadSnapshotKey.usage(range: targetWindow.range),
+                    instanceId: machine.id,
+                    deviceId: connection.installation.deviceId
+                ), cached.payload.range == targetWindow.range
+            else { continue }
             if targetWindow == .month,
-               !Calendar.current.isDate(cached.savedAt, equalTo: now, toGranularity: .month) {
+                !Calendar.current.isDate(cached.savedAt, equalTo: now, toGranularity: .month)
+            {
                 continue
             }
             memory.remember(cached.payload, for: machine.id)
@@ -439,7 +461,9 @@ final class AidenUsageOverviewModel {
         await hydrateCachedSummaries(for: initialWindow)
         for machine in machines {
             let connection = coordinator.hosts.connection(for: machine.id)
-            if connection?.connectionState == .connected, let supported = AidenUsageWindow.supportsMonth(connection?.server) {
+            if connection?.connectionState == .connected,
+                let supported = AidenUsageWindow.supportsMonth(connection?.server)
+            {
                 memory.learnMonthSupport(supported, for: machine.id)
             }
         }

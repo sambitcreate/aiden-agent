@@ -362,39 +362,39 @@ struct AidenComposerSurface<
                 : Text(config.placeholder).foregroundStyle(palette.secondary),
             axis: .vertical
         )
-            .overlay(alignment: .leading) {
-                if config.usesAnimatedPlaceholderOverlay, session.text.isEmpty {
-                    Text(config.placeholder)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
-                        .opacity(config.placeholderOpacity)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+        .overlay(alignment: .leading) {
+            if config.usesAnimatedPlaceholderOverlay, session.text.isEmpty {
+                Text(config.placeholder)
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+                    .opacity(config.placeholderOpacity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            .lineLimit(AidenComposerLayout.lineRange(maxLines: config.maxLines))
-            .background(AidenComposerFieldReach(request: session.keyboardRequest, onFocusChange: onFocusChange))
-            .padding(.horizontal, isStacked ? AidenSpacing.m : AidenSpacing.xs)
-            .padding(.leading, !isStacked && !config.showsAttachments ? AidenSpacing.s : 0)
-            .padding(.vertical, verticalInset)
-            .frame(
-                minHeight: isStacked ? nil : actionSize,
-                maxHeight: AidenComposerLayout.fieldHeight(
-                    lineCount: config.maxLines,
-                    lineHeight: lineHeight,
-                    verticalInset: verticalInset,
-                    maxLines: config.maxLines
-                )
+        }
+        .lineLimit(AidenComposerLayout.lineRange(maxLines: config.maxLines))
+        .background(AidenComposerFieldReach(request: session.keyboardRequest, onFocusChange: onFocusChange))
+        .padding(.horizontal, isStacked ? AidenSpacing.m : AidenSpacing.xs)
+        .padding(.leading, !isStacked && !config.showsAttachments ? AidenSpacing.s : 0)
+        .padding(.vertical, verticalInset)
+        .frame(
+            minHeight: isStacked ? nil : actionSize,
+            maxHeight: AidenComposerLayout.fieldHeight(
+                lineCount: config.maxLines,
+                lineHeight: lineHeight,
+                verticalInset: verticalInset,
+                maxLines: config.maxLines
             )
-            .fixedSize(horizontal: false, vertical: true)
-            // Hold to talk keeps the field, and so the keyboard, while the mic
-            // works; the words it writes are the only edit until it's done.
-            .disabled(controls.fieldIsDisabled || (session.isVoiceBusy && !usesPrimaryAction))
-            .submitLabel(controls.submitsOnReturn ? .send : .return)
-            .onSubmit {
-                guard controls.submitsOnReturn, onStop == nil else { return }
-                send()
-            }
+        )
+        .fixedSize(horizontal: false, vertical: true)
+        // Hold to talk keeps the field, and so the keyboard, while the mic
+        // works; the words it writes are the only edit until it's done.
+        .disabled(controls.fieldIsDisabled || (session.isVoiceBusy && !usesPrimaryAction))
+        .submitLabel(controls.submitsOnReturn ? .send : .return)
+        .onSubmit {
+            guard controls.submitsOnReturn, onStop == nil else { return }
+            send()
+        }
     }
 
     /// While dictation writes the field, typing waits for it.
@@ -439,7 +439,8 @@ struct AidenComposerSurface<
         // field is empty and nothing runs; otherwise Send and Stop share
         // one place.
         if onStop == nil, let idle = controls.idleAction, let onIdleAction,
-           !session.hasContent, !session.isRecording {
+            !session.hasContent, !session.isRecording
+        {
             AidenComposerIdleActionButton(idle: idle, action: onIdleAction)
         } else {
             AidenComposerPrimaryAction(
@@ -503,7 +504,8 @@ struct AidenComposerSurface<
         // Live voice takes Talk's place while the field is empty, as it takes
         // Send's in a chat; the mic beside it still dictates.
         if let idle = controls.idleAction, let onIdleAction,
-           !session.hasContent, !session.isRecording {
+            !session.hasContent, !session.isRecording
+        {
             AidenComposerIdleActionButton(idle: idle, action: onIdleAction)
         } else {
             holdToTalkPrimaryAction
@@ -692,13 +694,15 @@ struct AidenComposerAttachButton: View {
                 }
                 .contentShape(Circle())
         }
-        .buttonStyle(AidenAttachButtonPressStyle(
-            reduceMotion: reduceMotion,
-            onPressEnded: {
-                guard suppressNextTap else { return }
-                DispatchQueue.main.async { suppressNextTap = false }
-            }
-        ))
+        .buttonStyle(
+            AidenAttachButtonPressStyle(
+                reduceMotion: reduceMotion,
+                onPressEnded: {
+                    guard suppressNextTap else { return }
+                    DispatchQueue.main.async { suppressNextTap = false }
+                }
+            )
+        )
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.32, maximumDistance: 18)
                 .onEnded { _ in
@@ -925,7 +929,9 @@ private struct AidenKeepsPlaceOnPrepend: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, new in
+            .onScrollGeometryChange(for: CGFloat.self) {
+                $0.contentSize.height
+            } action: { old, new in
                 guard let id = anchorID, new > old else { return }
                 anchorID = nil
                 proxy.scrollTo(id, anchor: .top)
@@ -1012,18 +1018,20 @@ struct AidenComposerFieldReach: UIViewRepresentable {
                 UITextField.textDidEndEditingNotification,
             ]
             for name in beginNames {
-                focusObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                    MainActor.assumeIsolated {
-                        self?.handleEditingNotification(note, began: true)
-                    }
-                })
+                focusObservers.append(
+                    center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                        MainActor.assumeIsolated {
+                            self?.handleEditingNotification(note, began: true)
+                        }
+                    })
             }
             for name in endNames {
-                focusObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                    MainActor.assumeIsolated {
-                        self?.handleEditingNotification(note, began: false)
-                    }
-                })
+                focusObservers.append(
+                    center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                        MainActor.assumeIsolated {
+                            self?.handleEditingNotification(note, began: false)
+                        }
+                    })
             }
         }
 

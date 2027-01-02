@@ -12,7 +12,10 @@ final class AidenSandboxedHTMLUITests: XCTestCase {
 
     func testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes() {
         let app = XCUIApplication()
-        app.launchArguments = ["-AidenPreviewFixture", "-aiden.appearance.aurora", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = [
+            "-AidenPreviewFixture", "-aiden.appearance.aurora", "off", "-AppleLanguages", "(en)", "-AppleLocale",
+            "en_US",
+        ]
         app.launch()
 
         let top = app.links["Top link"]
@@ -30,7 +33,10 @@ final class AidenSandboxedHTMLUITests: XCTestCase {
         let webView = app.webViews.firstMatch
         let topBefore = top.frame.minY
         webView.swipeUp()
-        XCTAssertFalse(alert.waitForExistence(timeout: 3), "a scroll must not open the gate for scripted clicks: \(alert.staticTexts.allElementsBoundByIndex.map(\.label))")
+        XCTAssertFalse(
+            alert.waitForExistence(timeout: 3),
+            "a scroll must not open the gate for scripted clicks: \(alert.staticTexts.allElementsBoundByIndex.map(\.label))"
+        )
         XCTAssertLessThan(top.frame.minY, topBefore - 50, "the preview did not scroll")
 
         let bottom = app.links["Bottom link"]

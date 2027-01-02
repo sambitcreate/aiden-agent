@@ -50,7 +50,9 @@ extension View {
                         .frame(height: band.height)
                         .mask {
                             LinearGradient(
-                                stops: [.init(color: .black, location: 0), .init(color: .clear, location: band.fadeEnd)],
+                                stops: [
+                                    .init(color: .black, location: 0), .init(color: .clear, location: band.fadeEnd),
+                                ],
                                 startPoint: .bottom,
                                 endPoint: .top
                             )
@@ -68,11 +70,11 @@ extension View {
     /// hidden background so UI tests can read it.
     func aidenAmbientAurora(_ shown: Bool) -> some View {
         aidenAmbientBackground { if shown { AidenAmbientAurora() } }
-        #if DEBUG
-            .overlay(alignment: .bottomLeading) {
-                if shown, AidenAuroraDebug.exposesPhase { AidenAuroraPhaseMarker() }
-            }
-        #endif
+            #if DEBUG
+                .overlay(alignment: .bottomLeading) {
+                    if shown, AidenAuroraDebug.exposesPhase { AidenAuroraPhaseMarker() }
+                }
+            #endif
     }
 }
 
@@ -164,14 +166,16 @@ final class AidenAmbientActivityModel {
             return TimeInterval(components.seconds) + TimeInterval(components.attoseconds) / 1e18
         }
         sleepUntil = { seconds in
-            try await clock.sleep(until: origin.advanced(by: .milliseconds(Int64((seconds * 1000).rounded(.up)))), tolerance: nil)
+            try await clock.sleep(
+                until: origin.advanced(by: .milliseconds(Int64((seconds * 1000).rounded(.up)))), tolerance: nil)
         }
     }
 
     deinit { wake?.cancel() }
 
     func update(snapshots: [AidenHostInboxSnapshot], hiddenMachines: Set<String>, focusedChat: AidenHostObjectID?) {
-        inbox = AidenActivitySignals.make(snapshots: snapshots, hiddenMachines: hiddenMachines, focusedChat: focusedChat)
+        inbox = AidenActivitySignals.make(
+            snapshots: snapshots, hiddenMachines: hiddenMachines, focusedChat: focusedChat)
         apply()
     }
 
@@ -363,7 +367,8 @@ private struct AidenAuroraMesh: View {
     var body: some View {
         if animated, tone.speed > 0 {
             // Slow states need fewer frames.
-            TimelineView(.animation(minimumInterval: tone.speed < 0.2 ? 1.0 / 15.0 : 1.0 / 30.0, paused: paused)) { context in
+            TimelineView(.animation(minimumInterval: tone.speed < 0.2 ? 1.0 / 15.0 : 1.0 / 30.0, paused: paused)) {
+                context in
                 mesh(phase: holder.drift.advance(to: context.date.timeIntervalSinceReferenceDate, speed: tone.speed))
             }
         } else {
@@ -389,38 +394,39 @@ private struct AidenAuroraMesh: View {
 }
 
 #if DEBUG
-/// Debug-only hooks: `-AidenAuroraForcePhase <phase>` pins the state for
-/// screenshots and UI tests, and exposes it as the `aurora.phase` element.
-enum AidenAuroraDebug {
-    static let forcePhaseArgument = "AidenAuroraForcePhase"
+    /// Debug-only hooks: `-AidenAuroraForcePhase <phase>` pins the state for
+    /// screenshots and UI tests, and exposes it as the `aurora.phase` element.
+    enum AidenAuroraDebug {
+        static let forcePhaseArgument = "AidenAuroraForcePhase"
 
-    static var forcedPhase: AidenAmbientActivity? {
-        UserDefaults.standard.string(forKey: forcePhaseArgument).flatMap(AidenAmbientActivity.init(rawValue:))
+        static var forcedPhase: AidenAmbientActivity? {
+            UserDefaults.standard.string(forKey: forcePhaseArgument).flatMap(AidenAmbientActivity.init(rawValue:))
+        }
+
+        static var exposesPhase: Bool { forcedPhase != nil }
     }
 
-    static var exposesPhase: Bool { forcedPhase != nil }
-}
+    /// The `aurora.phase` element: the state the background shows, or "hidden".
+    /// Lives beside the background, not in it, since the background is hidden
+    /// from accessibility.
+    private struct AidenAuroraPhaseMarker: View {
+        @Environment(\.aidenAmbientActivity) private var activity
+        @Environment(\.aidenAuroraFollowsActivity) private var followsActivity
+        @Environment(\.aidenAuroraLevel) private var level
+        @Environment(\.aidenLowPowerMode) private var lowPowerMode
 
-/// The `aurora.phase` element: the state the background shows, or "hidden".
-/// Lives beside the background, not in it, since the background is hidden
-/// from accessibility.
-private struct AidenAuroraPhaseMarker: View {
-    @Environment(\.aidenAmbientActivity) private var activity
-    @Environment(\.aidenAuroraFollowsActivity) private var followsActivity
-    @Environment(\.aidenAuroraLevel) private var level
-    @Environment(\.aidenLowPowerMode) private var lowPowerMode
-
-    var body: some View {
-        let shown = AidenAmbientAurora.shown(activity, followsActivity: followsActivity, forced: AidenAuroraDebug.forcedPhase)
-        Color.clear
-            .frame(width: 1, height: 1)
-            .accessibilityElement()
-            .accessibilityLabel("Ambient background")
-            .accessibilityIdentifier("aurora.phase")
-            .accessibilityValue(level == .off || lowPowerMode ? "hidden" : shown.rawValue)
-            .allowsHitTesting(false)
+        var body: some View {
+            let shown = AidenAmbientAurora.shown(
+                activity, followsActivity: followsActivity, forced: AidenAuroraDebug.forcedPhase)
+            Color.clear
+                .frame(width: 1, height: 1)
+                .accessibilityElement()
+                .accessibilityLabel("Ambient background")
+                .accessibilityIdentifier("aurora.phase")
+                .accessibilityValue(level == .off || lowPowerMode ? "hidden" : shown.rawValue)
+                .allowsHitTesting(false)
+        }
     }
-}
 #endif
 
 /// The ambient background for a root screen: reads the shell's activity and
@@ -436,9 +442,9 @@ struct AidenAmbientAurora: View {
 
     private var shown: AidenAmbientActivity {
         #if DEBUG
-        Self.shown(activity, followsActivity: followsActivity, forced: AidenAuroraDebug.forcedPhase)
+            Self.shown(activity, followsActivity: followsActivity, forced: AidenAuroraDebug.forcedPhase)
         #else
-        Self.shown(activity, followsActivity: followsActivity)
+            Self.shown(activity, followsActivity: followsActivity)
         #endif
     }
 

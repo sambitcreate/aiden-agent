@@ -56,13 +56,16 @@ enum AidenPairingInputParser {
     static func fullPayload(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        guard trimmed.hasPrefix("{")
-            || trimmed.hasPrefix("aiden-otg:")
-            || trimmed.hasPrefix("aiden-pair:") else {
+        guard
+            trimmed.hasPrefix("{")
+                || trimmed.hasPrefix("aiden-otg:")
+                || trimmed.hasPrefix("aiden-pair:")
+        else {
             return nil
         }
         guard let data = trimmed.data(using: .utf8),
-              (try? AidenRemoteJSONDecoder.decodePairingPayload(from: data)) != nil else {
+            (try? AidenRemoteJSONDecoder.decodePairingPayload(from: data)) != nil
+        else {
             return trimmed.hasPrefix("{") ? trimmed : nil
         }
         return trimmed
@@ -104,18 +107,20 @@ enum AidenPairingInputParser {
             return value
         }
         guard AidenRemoteClient.isManualPairingCodeInput(value) else { return value }
-        let characters = value
+        let characters =
+            value
             .uppercased()
             .filter { $0 != "-" && $0 != " " }
             .prefix(20)
         guard characters.allSatisfy(allowedCodeScalars.contains) else { return value }
         return stride(from: 0, to: characters.count, by: 4).map { start in
             let lower = characters.index(characters.startIndex, offsetBy: start)
-            let upper = characters.index(
-                lower,
-                offsetBy: min(4, characters.count - start),
-                limitedBy: characters.endIndex
-            ) ?? characters.endIndex
+            let upper =
+                characters.index(
+                    lower,
+                    offsetBy: min(4, characters.count - start),
+                    limitedBy: characters.endIndex
+                ) ?? characters.endIndex
             return String(characters[lower..<upper])
         }.joined(separator: "-")
     }
@@ -152,14 +157,15 @@ enum AidenPairingInputParser {
 enum AidenDiscoveryIdentity {
     static func instanceID(fromTXTRecord data: Data?) -> String? {
         guard let data,
-              let value = NetService.dictionary(fromTXTRecord: data)["instance"],
-              let instanceID = String(data: value, encoding: .utf8),
-              !instanceID.isEmpty,
-              instanceID.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
-              instanceID.unicodeScalars.allSatisfy({
-                  CharacterSet.alphanumerics.contains($0)
-                      || CharacterSet(charactersIn: "_-").contains($0)
-              }) else { return nil }
+            let value = NetService.dictionary(fromTXTRecord: data)["instance"],
+            let instanceID = String(data: value, encoding: .utf8),
+            !instanceID.isEmpty,
+            instanceID.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
+            instanceID.unicodeScalars.allSatisfy({
+                CharacterSet.alphanumerics.contains($0)
+                    || CharacterSet(charactersIn: "_-").contains($0)
+            })
+        else { return nil }
         return instanceID
     }
 }
@@ -230,8 +236,9 @@ final class AidenDiscoveryModel: NSObject, ObservableObject, NetServiceBrowserDe
         agents = services.values.map { service in
             let endpoint: String?
             if let hostName = service.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")),
-               !hostName.isEmpty,
-               service.port > 0 {
+                !hostName.isEmpty,
+                service.port > 0
+            {
                 endpoint = "https://\(hostName):\(service.port)\(AidenRemoteProtocol.basePath)"
             } else {
                 endpoint = nil
@@ -258,7 +265,9 @@ struct AidenNoComputersEmptyView: View {
         var description: String {
             switch self {
             case .inbox:
-                String(localized: "Connect a Mac, Linux desktop, or server running Aiden to access your workspaces and Bots.")
+                String(
+                    localized:
+                        "Connect a Mac, Linux desktop, or server running Aiden to access your workspaces and Bots.")
             case .bots:
                 String(localized: "Connect a computer running Aiden to see and chat with your Bots.")
             case .workspaces:
@@ -280,7 +289,9 @@ struct AidenNoComputersEmptyView: View {
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(palette.secondary)
                 .frame(width: 48, height: 48)
-                .background(palette.sidebar, in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+                .background(
+                    palette.sidebar, in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
+                )
                 .accessibilityHidden(true)
 
             VStack(spacing: AidenSpacing.s) {
@@ -460,7 +471,8 @@ struct AidenPairingView: View {
                         Text(
                             discovery.agents.count == 1
                                 ? String(localized: "\(firstAgent.name) is already running on this Wi-Fi.")
-                                : String(localized: "\(discovery.agents.count) computers are already running on this Wi-Fi.")
+                                : String(
+                                    localized: "\(discovery.agents.count) computers are already running on this Wi-Fi.")
                         )
                         .font(.footnote)
                         .foregroundStyle(palette.secondary)
@@ -532,11 +544,13 @@ struct AidenPairingView: View {
     private var getDesktopPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: AidenSpacing.l) {
-                Text("Install Aiden on the computer you want to connect. Share a link to open it on your Mac or Linux machine.")
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, AidenSpacing.xs)
+                Text(
+                    "Install Aiden on the computer you want to connect. Share a link to open it on your Mac or Linux machine."
+                )
+                .font(.subheadline)
+                .foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, AidenSpacing.xs)
 
                 VStack(spacing: 0) {
                     downloadRow(
@@ -762,7 +776,8 @@ struct AidenPairingView: View {
         .onChange(of: discovery.agents) { _, agents in
             guard let selectedAgentID else { return }
             guard let selected = agents.first(where: { $0.id == selectedAgentID }),
-                  selected.endpoint == addressInput else {
+                selected.endpoint == addressInput
+            else {
                 self.selectedAgentID = nil
                 return
             }
@@ -899,7 +914,9 @@ struct AidenPairingView: View {
                 if let inlineError {
                     Text(inlineError)
                 } else {
-                    Text("From Connections in Aiden on your computer, or `aiden serve`. Your provider keys stay on your computer.")
+                    Text(
+                        "From Connections in Aiden on your computer, or `aiden serve`. Your provider keys stay on your computer."
+                    )
                 }
             }
             .aidenType(.footnote)
@@ -1158,7 +1175,8 @@ private struct AidenInlineQRScannerView: UIViewRepresentable {
 
         private func configureSession() -> AVCaptureMetadataOutput? {
             guard let camera = AVCaptureDevice.default(for: .video),
-                  let input = try? AVCaptureDeviceInput(device: camera) else {
+                let input = try? AVCaptureDeviceInput(device: camera)
+            else {
                 return nil
             }
             session.beginConfiguration()
@@ -1200,12 +1218,13 @@ private struct AidenInlineQRScannerView: UIViewRepresentable {
             for case let object as AVMetadataMachineReadableCodeObject in metadataObjects where object.type == .qr {
                 // A queued frame can arrive after layout changes. Check against the current cutout.
                 guard let value = object.stringValue,
-                      value != ignoredPayload,
-                      let transformed = preview.previewLayer.transformedMetadataObject(for: object),
-                      AidenPairingScanWindow.containsCode(
-                          center: CGPoint(x: transformed.bounds.midX, y: transformed.bounds.midY),
-                          in: preview.bounds
-                      ) else { continue }
+                    value != ignoredPayload,
+                    let transformed = preview.previewLayer.transformedMetadataObject(for: object),
+                    AidenPairingScanWindow.containsCode(
+                        center: CGPoint(x: transformed.bounds.midX, y: transformed.bounds.midY),
+                        in: preview.bounds
+                    )
+                else { continue }
                 delivered = true
                 stop()
                 onCode(value)

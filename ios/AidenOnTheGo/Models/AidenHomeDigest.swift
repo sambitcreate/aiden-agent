@@ -275,12 +275,13 @@ enum AidenHomeBotRoster {
 enum AidenGreeting {
     static func make(date: Date, name: String?, calendar: Calendar = .current) -> String {
         let hour = calendar.component(.hour, from: date)
-        let salutation = switch hour {
-        case 5..<12: String(localized: "Good morning")
-        case 12..<17: String(localized: "Good afternoon")
-        case 17..<22: String(localized: "Good evening")
-        default: String(localized: "Hello")
-        }
+        let salutation =
+            switch hour {
+            case 5..<12: String(localized: "Good morning")
+            case 12..<17: String(localized: "Good afternoon")
+            case 17..<22: String(localized: "Good evening")
+            default: String(localized: "Hello")
+            }
         guard let name = AidenHomeName.clean(name) else { return salutation }
         return "\(salutation), \(name)"
     }

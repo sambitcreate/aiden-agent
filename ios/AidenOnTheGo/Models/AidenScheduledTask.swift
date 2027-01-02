@@ -189,14 +189,16 @@ enum AidenScheduledTaskPresentation {
                 }
             }
             if minuteField == "0", dayOfWeek == "*",
-               let hours = interval(hourField, range: 1...23) {
+                let hours = interval(hourField, range: 1...23)
+            {
                 return hours == 1
                     ? String(localized: "Every hour")
                     : String(localized: "Every \(hours) hours")
             }
 
             guard let minute = number(minuteField, range: 0...59),
-                  let hour = number(hourField, range: 0...23) else {
+                let hour = number(hourField, range: 0...23)
+            else {
                 return String(localized: "Custom schedule")
             }
             let time = clockLabel(hour: hour, minute: minute, locale: locale)
@@ -213,9 +215,10 @@ enum AidenScheduledTaskPresentation {
         }
 
         if dayOfWeek == "*",
-           let day = number(dayOfMonth, range: 1...31),
-           let minute = number(minuteField, range: 0...59),
-           let hour = number(hourField, range: 0...23) {
+            let day = number(dayOfMonth, range: 1...31),
+            let minute = number(minuteField, range: 0...59),
+            let hour = number(hourField, range: 0...23)
+        {
             let time = clockLabel(hour: hour, minute: minute, locale: locale)
             let ordinal = ordinalDay(day, locale: locale)
             return String(localized: "Monthly on the \(ordinal) at \(time)")
@@ -225,7 +228,8 @@ enum AidenScheduledTaskPresentation {
 
     private static func number(_ value: String, range: ClosedRange<Int>) -> Int? {
         guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let number = Int(value), range.contains(number) else { return nil }
+            let number = Int(value), range.contains(number)
+        else { return nil }
         return number
     }
 
@@ -296,13 +300,21 @@ struct AidenScheduledTaskDraft: Equatable, Sendable {
     }
 
     var validationMessage: String? {
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return String(localized: "Name is required.") }
-        if schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return String(localized: "Schedule is required.") }
-        if timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return String(localized: "Timezone is required.") }
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(localized: "Name is required.")
+        }
+        if schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(localized: "Schedule is required.")
+        }
+        if timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(localized: "Timezone is required.")
+        }
         if mode == .llm && !hasResolvedMcpScope {
             return String(localized: "Refresh the enabled connectors before reviewing this legacy task.")
         }
-        if mode == .llm && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return String(localized: "Prompt is required.") }
+        if mode == .llm && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(localized: "Prompt is required.")
+        }
         if mode == .llm && mcpServerIds.count > Self.maximumMcpServerCount {
             return String(localized: "Choose no more than 16 connectors.")
         }
@@ -469,17 +481,20 @@ struct AidenScheduledCadence: Equatable, Sendable {
         let (minField, hourField, domField, monthField, dowField) = (parts[0], parts[1], parts[2], parts[3], parts[4])
 
         if minField.hasPrefix("*/"),
-           let interval = asciiNumber(String(minField.dropFirst(2)), range: 2...59),
-           hourField == "*", domField == "*", monthField == "*", dowField == "*" {
+            let interval = asciiNumber(String(minField.dropFirst(2)), range: 2...59),
+            hourField == "*", domField == "*", monthField == "*", dowField == "*"
+        {
             return Self(kind: .minutes, intervalMinutes: interval, customCron: trimmed)
         }
         if let m = asciiNumber(minField, range: 0...59),
-           hourField == "*", domField == "*", monthField == "*", dowField == "*" {
+            hourField == "*", domField == "*", monthField == "*", dowField == "*"
+        {
             return Self(kind: .hourly, minute: m, customCron: trimmed)
         }
         if let m = asciiNumber(minField, range: 0...59),
-           let h = asciiNumber(hourField, range: 0...23),
-           monthField == "*" {
+            let h = asciiNumber(hourField, range: 0...23),
+            monthField == "*"
+        {
             if domField == "*", dowField == "*" {
                 return Self(kind: .daily, minute: m, hour: h, customCron: trimmed)
             }
@@ -498,7 +513,8 @@ struct AidenScheduledCadence: Equatable, Sendable {
 
     private static func asciiNumber(_ value: String, range: ClosedRange<Int>) -> Int? {
         guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let number = Int(value), range.contains(number) else { return nil }
+            let number = Int(value), range.contains(number)
+        else { return nil }
         return number
     }
 }
@@ -523,7 +539,10 @@ struct AidenScheduledTaskSuggestion: Identifiable, Equatable, Sendable {
             cadenceLabel: String(localized: "Weekdays, 8:00 AM"),
             subtitle: String(localized: "Summarize open work and important updates each weekday morning."),
             systemImage: "calendar.badge.clock",
-            prefillPrompt: String(localized: "Let’s start a scheduled task named \"Daily brief\". Summarize the important changes and open work each weekday at 8:00 AM.")
+            prefillPrompt: String(
+                localized:
+                    "Let’s start a scheduled task named \"Daily brief\". Summarize the important changes and open work each weekday at 8:00 AM."
+            )
         ),
         Self(
             id: "weekly-review",
@@ -531,7 +550,10 @@ struct AidenScheduledTaskSuggestion: Identifiable, Equatable, Sendable {
             cadenceLabel: String(localized: "Fridays, 4:00 PM"),
             subtitle: String(localized: "Review progress, risks, and next actions every Friday afternoon."),
             systemImage: "gauge.with.dots.needle.67percent",
-            prefillPrompt: String(localized: "Let’s start a scheduled task named \"Weekly review\". Review this week’s work, unresolved risks, and the best next actions every Friday at 4:00 PM.")
+            prefillPrompt: String(
+                localized:
+                    "Let’s start a scheduled task named \"Weekly review\". Review this week’s work, unresolved risks, and the best next actions every Friday at 4:00 PM."
+            )
         ),
         Self(
             id: "follow-up-monitor",
@@ -539,7 +561,10 @@ struct AidenScheduledTaskSuggestion: Identifiable, Equatable, Sendable {
             cadenceLabel: String(localized: "Weekdays, 9:00 AM"),
             subtitle: String(localized: "Check for noteworthy updates every weekday and alert when action is needed."),
             systemImage: "bell.badge",
-            prefillPrompt: String(localized: "Let’s start a scheduled task named \"Follow-up monitor\". Check for noteworthy updates every weekday at 9:00 AM and alert me only when action is needed.")
+            prefillPrompt: String(
+                localized:
+                    "Let’s start a scheduled task named \"Follow-up monitor\". Check for noteworthy updates every weekday at 9:00 AM and alert me only when action is needed."
+            )
         ),
     ]
 }
@@ -551,26 +576,27 @@ enum AidenScheduledTaskValidation {
         for task in tasks {
             let mcpServerIds = task.mcpServerIds ?? []
             guard isTaskIdentifier(task.id), ids.insert(task.id).inserted,
-                  isOpaqueIdentifier(task.revision, maximum: 160), task.revision.hasPrefix("rev_"),
-                  !task.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  task.name.count <= 120,
-                  !task.schedule.isEmpty, task.schedule.count <= 500,
-                  !task.timezone.isEmpty, task.timezone.count <= 120,
-                  task.workspaceId.map({ isOpaqueIdentifier($0, maximum: 128) }) ?? true,
-                  task.providerId.map({ isOpaqueIdentifier($0, maximum: 256) }) ?? true,
-                  task.modelId.map({ isOpaqueIdentifier($0, maximum: 256) }) ?? true,
-                  mcpServerIds.count <= AidenScheduledTaskDraft.maximumMcpServerCount,
-                  Set(mcpServerIds).count == mcpServerIds.count,
-                  mcpServerIds.allSatisfy({ isOpaqueIdentifier($0, maximum: 160) }),
-                  task.prompt.map({ $0.count <= 32_768 }) ?? true,
-                  task.scriptId.map(isScriptIdentifier) ?? true,
-                  task.createdAt <= task.updatedAt,
-                  task.mode == .llm
+                isOpaqueIdentifier(task.revision, maximum: 160), task.revision.hasPrefix("rev_"),
+                !task.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                task.name.count <= 120,
+                !task.schedule.isEmpty, task.schedule.count <= 500,
+                !task.timezone.isEmpty, task.timezone.count <= 120,
+                task.workspaceId.map({ isOpaqueIdentifier($0, maximum: 128) }) ?? true,
+                task.providerId.map({ isOpaqueIdentifier($0, maximum: 256) }) ?? true,
+                task.modelId.map({ isOpaqueIdentifier($0, maximum: 256) }) ?? true,
+                mcpServerIds.count <= AidenScheduledTaskDraft.maximumMcpServerCount,
+                Set(mcpServerIds).count == mcpServerIds.count,
+                mcpServerIds.allSatisfy({ isOpaqueIdentifier($0, maximum: 160) }),
+                task.prompt.map({ $0.count <= 32_768 }) ?? true,
+                task.scriptId.map(isScriptIdentifier) ?? true,
+                task.createdAt <= task.updatedAt,
+                task.mode == .llm
                     ? task.scriptId == nil
                         && task.prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                     : task.permission == .full && task.scriptId != nil && task.prompt == nil,
-                  mcpServerIds.isEmpty
-                    || (task.mode == .llm && task.permission == .full && task.workspaceId == nil) else {
+                mcpServerIds.isEmpty
+                    || (task.mode == .llm && task.permission == .full && task.workspaceId == nil)
+            else {
                 throw AidenRemoteClientError.invalidResponse
             }
         }
@@ -580,13 +606,14 @@ enum AidenScheduledTaskValidation {
     static func runs(_ runs: [AidenScheduledRun], taskId: String) throws -> [AidenScheduledRun] {
         let statuses = Set(["accepted", "running", "succeeded", "failed", "cancelled"])
         guard isTaskIdentifier(taskId), runs.count <= 50,
-              Set(runs.map(\.id)).count == runs.count,
-              runs.allSatisfy({ run in
-                  let isPending = run.status == "accepted" || run.status == "running"
-                  let isFinished = run.status == "succeeded"
+            Set(runs.map(\.id)).count == runs.count,
+            runs.allSatisfy({ run in
+                let isPending = run.status == "accepted" || run.status == "running"
+                let isFinished =
+                    run.status == "succeeded"
                     || run.status == "failed"
                     || run.status == "cancelled"
-                  return isOpaqueIdentifier(run.id, maximum: 160)
+                return isOpaqueIdentifier(run.id, maximum: 160)
                     && run.taskId == taskId
                     && statuses.contains(run.status)
                     && (run.summary.map({ $0.count <= 20_000 }) ?? true)
@@ -596,17 +623,20 @@ enum AidenScheduledTaskValidation {
                     && (!isFinished || run.finishedAt != nil)
                     && (run.status == "failed" || run.status == "cancelled" || run.errorCode == nil)
                     && (run.status != "failed" || run.errorCode != nil)
-              }) else {
+            })
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return runs
     }
 
-    static func notifications(_ notifications: [AidenScheduledRunNotification]) throws -> [AidenScheduledRunNotification] {
+    static func notifications(_ notifications: [AidenScheduledRunNotification]) throws
+        -> [AidenScheduledRunNotification]
+    {
         guard notifications.count <= 100,
-              Set(notifications.map(\.id)).count == notifications.count,
-              notifications.allSatisfy({ item in
-                  isOpaqueIdentifier(item.id, maximum: 160)
+            Set(notifications.map(\.id)).count == notifications.count,
+            notifications.allSatisfy({ item in
+                isOpaqueIdentifier(item.id, maximum: 160)
                     && isTaskIdentifier(item.taskId)
                     && !item.taskName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && item.taskName.count <= 120
@@ -615,7 +645,8 @@ enum AidenScheduledTaskValidation {
                     && (item.summary.map({ $0.count <= 20_000 }) ?? true)
                     && (item.errorCode.map({ isOpaqueIdentifier($0, maximum: 160) }) ?? true)
                     && (item.status == "failed") == (item.errorCode != nil)
-              }) else {
+            })
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
         return notifications

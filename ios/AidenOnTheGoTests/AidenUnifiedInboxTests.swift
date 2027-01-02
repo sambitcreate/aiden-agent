@@ -33,13 +33,15 @@ final class AidenUnifiedInboxTests: XCTestCase {
     }
 
     private func approval(_ id: String, waitingMinutes: Double) -> AidenChatSummary {
-        chat(id, minutesAgo: 1, rowState: .needsApproval, activity: .active,
-             inbox: AidenChatInboxSignals(attentionSince: ago(waitingMinutes)))
+        chat(
+            id, minutesAgo: 1, rowState: .needsApproval, activity: .active,
+            inbox: AidenChatInboxSignals(attentionSince: ago(waitingMinutes)))
     }
 
     private func question(_ id: String, waitingMinutes: Double) -> AidenChatSummary {
-        chat(id, minutesAgo: 1, rowState: .needsInput, activity: .active,
-             inbox: AidenChatInboxSignals(attentionSince: ago(waitingMinutes)))
+        chat(
+            id, minutesAgo: 1, rowState: .needsInput, activity: .active,
+            inbox: AidenChatInboxSignals(attentionSince: ago(waitingMinutes)))
     }
 
     private func reply(_ id: String, minutesAgo: Double) -> AidenChatSummary {
@@ -51,8 +53,9 @@ final class AidenUnifiedInboxTests: XCTestCase {
     }
 
     private func running(_ id: String, startedMinutesAgo: Double) -> AidenChatSummary {
-        chat(id, minutesAgo: 1, rowState: .working, activity: .active,
-             inbox: AidenChatInboxSignals(runStartedAt: ago(startedMinutesAgo)))
+        chat(
+            id, minutesAgo: 1, rowState: .working, activity: .active,
+            inbox: AidenChatInboxSignals(runStartedAt: ago(startedMinutesAgo)))
     }
 
     private func pinned(_ id: String, pinnedMinutesAgo: Double) -> AidenChatSummary {
@@ -167,7 +170,8 @@ final class AidenUnifiedInboxTests: XCTestCase {
 
     func testNeedsYouIsOldestFirstAcrossMachines() {
         let inbox = make([
-            snapshot("mac-a", [approval("a-approval", waitingMinutes: 10), question("a-question", waitingMinutes: 50)]),
+            snapshot(
+                "mac-a", [approval("a-approval", waitingMinutes: 10), question("a-question", waitingMinutes: 50)]),
             snapshot("mac-b", [approval("b-approval", waitingMinutes: 30)]),
         ])
         // Tier first (approval before question), then the longest wait first.
@@ -216,8 +220,9 @@ final class AidenUnifiedInboxTests: XCTestCase {
         let ahead = now.addingTimeInterval(3 * 60 * 60)
         let fastReply = chat("fast-reply", minutesAgo: -180, unread: true)
         let fastEarlier = chat("fast-earlier", minutesAgo: -180)
-        let fastApproval = chat("fast-approval", minutesAgo: -180, rowState: .needsApproval, activity: .active,
-                                inbox: AidenChatInboxSignals(attentionSince: ahead))
+        let fastApproval = chat(
+            "fast-approval", minutesAgo: -180, rowState: .needsApproval, activity: .active,
+            inbox: AidenChatInboxSignals(attentionSince: ahead))
         XCTAssertGreaterThan(fastReply.updatedAt, now)
         let inbox = make([
             snapshot("fast", [fastReply, fastEarlier, fastApproval]),
@@ -280,22 +285,28 @@ final class AidenUnifiedInboxTests: XCTestCase {
     func testBlockedMachineRowsDrop() {
         let inbox = make([
             snapshot("mac-a", [approval("a1", waitingMinutes: 5), reply("a2", minutesAgo: 2)]),
-            snapshot("mac-blocked", [approval("x1", waitingMinutes: 50), reply("x2", minutesAgo: 1), running("x3", startedMinutesAgo: 9)],
-                     blocked: true),
+            snapshot(
+                "mac-blocked",
+                [approval("x1", waitingMinutes: 50), reply("x2", minutesAgo: 1), running("x3", startedMinutesAgo: 9)],
+                blocked: true),
         ])
         XCTAssertEqual(labels(inbox.needsYou), ["mac-a:a1"])
         XCTAssertEqual(labels(inbox.updates), ["mac-a:a2"])
         XCTAssertTrue(inbox.running.isEmpty)
         XCTAssertEqual(inbox.needsYouCount, 1)
         // Blocked wins even for an explicit filter on that machine.
-        XCTAssertEqual(make([snapshot("mac-blocked", [reply("x2", minutesAgo: 1)], blocked: true)],
-                            filter: .machine("mac-blocked")), AidenUnifiedInbox())
+        XCTAssertEqual(
+            make(
+                [snapshot("mac-blocked", [reply("x2", minutesAgo: 1)], blocked: true)],
+                filter: .machine("mac-blocked")), AidenUnifiedInbox())
     }
 
     func testHiddenMachinesDropFromAll() {
         let snapshots = [
             snapshot("mac-a", [approval("a1", waitingMinutes: 5), reply("a2", minutesAgo: 2)]),
-            snapshot("mac-hidden", [approval("h1", waitingMinutes: 50), reply("h2", minutesAgo: 1), running("h3", startedMinutesAgo: 9)]),
+            snapshot(
+                "mac-hidden",
+                [approval("h1", waitingMinutes: 50), reply("h2", minutesAgo: 1), running("h3", startedMinutesAgo: 9)]),
         ]
         let inbox = make(snapshots, hidden: ["mac-hidden"])
         XCTAssertEqual(labels(inbox.needsYou), ["mac-a:a1"])
@@ -307,8 +318,12 @@ final class AidenUnifiedInboxTests: XCTestCase {
 
     func testFilterNarrowsRowsButNotTheBadgeCount() {
         let snapshots = [
-            snapshot("mac-a", [approval("a1", waitingMinutes: 5), reply("a2", minutesAgo: 2), running("a3", startedMinutesAgo: 4)]),
-            snapshot("mac-b", [approval("b1", waitingMinutes: 8), question("b2", waitingMinutes: 3), reply("b3", minutesAgo: 1)]),
+            snapshot(
+                "mac-a",
+                [approval("a1", waitingMinutes: 5), reply("a2", minutesAgo: 2), running("a3", startedMinutesAgo: 4)]),
+            snapshot(
+                "mac-b",
+                [approval("b1", waitingMinutes: 8), question("b2", waitingMinutes: 3), reply("b3", minutesAgo: 1)]),
         ]
         let inbox = make(snapshots, filter: .machine("mac-a"))
         XCTAssertEqual(labels(inbox.needsYou), ["mac-a:a1"])
@@ -320,7 +335,7 @@ final class AidenUnifiedInboxTests: XCTestCase {
 
     func testTheBadgeIgnoresSearchToo() {
         let snapshots = [
-            snapshot("mac-a", [approval("a1", waitingMinutes: 5), approval("a2", waitingMinutes: 6)]),
+            snapshot("mac-a", [approval("a1", waitingMinutes: 5), approval("a2", waitingMinutes: 6)])
         ]
         let inbox = make(snapshots, searchText: "a1")
         XCTAssertEqual(labels(inbox.needsYou), ["mac-a:a1"])
@@ -332,7 +347,8 @@ final class AidenUnifiedInboxTests: XCTestCase {
     func testOneMachineMatchesTheOldProjection() {
         // Equal-length ids, so the old projection's id order and the host key order agree on ties.
         let chats = [
-            approval("c01", waitingMinutes: 20), question("c02", waitingMinutes: 40), approval("c03", waitingMinutes: 20),
+            approval("c01", waitingMinutes: 20), question("c02", waitingMinutes: 40),
+            approval("c03", waitingMinutes: 20),
             reply("c04", minutesAgo: 9), reply("c05", minutesAgo: 9), reply("c06", minutesAgo: 30),
             pinned("c07", pinnedMinutesAgo: 700), pinned("c08", pinnedMinutesAgo: 100),
             earlier("c09", minutesAgo: 90), earlier("c10", minutesAgo: 90), earlier("c11", minutesAgo: 300),
@@ -370,7 +386,8 @@ final class AidenUnifiedInboxTests: XCTestCase {
         let chats = [
             approval("b", waitingMinutes: 10), approval("aa", waitingMinutes: 10),
             reply("b2", minutesAgo: 4), reply("a22", minutesAgo: 4), reply("a3", minutesAgo: 4),
-            earlier("z", minutesAgo: 90), earlier("yy", minutesAgo: 90), earlier("x10", minutesAgo: 90), earlier("x9", minutesAgo: 90),
+            earlier("z", minutesAgo: 90), earlier("yy", minutesAgo: 90), earlier("x10", minutesAgo: 90),
+            earlier("x9", minutesAgo: 90),
             running("r", startedMinutesAgo: 8), running("qq", startedMinutesAgo: 8),
         ]
         let names = ["default": "Project"]
@@ -394,7 +411,9 @@ final class AidenUnifiedInboxTests: XCTestCase {
     }
 
     func testAChatIDDuplicatedWithinOneSnapshotIsOneRowAndOneCount() {
-        let dup = [approval("dup", waitingMinutes: 9), approval("dup", waitingMinutes: 4), reply("other", minutesAgo: 2)]
+        let dup = [
+            approval("dup", waitingMinutes: 9), approval("dup", waitingMinutes: 4), reply("other", minutesAgo: 2),
+        ]
         let snapshots = [snapshot("mac-a", dup), snapshot("mac-b", [approval("b1", waitingMinutes: 3)])]
         let inbox = make(snapshots)
         XCTAssertEqual(labels(inbox.needsYou), ["mac-a:dup", "mac-b:b1"])
@@ -444,7 +463,8 @@ final class AidenUnifiedInboxTests: XCTestCase {
         return try! AidenRemoteJSONDecoder.decode(AidenBotSummary.self, from: data)
     }
 
-    private func snapshot(_ instanceId: String, bots: [AidenBotSummary], online: Bool = true) -> AidenHostInboxSnapshot {
+    private func snapshot(_ instanceId: String, bots: [AidenBotSummary], online: Bool = true) -> AidenHostInboxSnapshot
+    {
         var snapshot = snapshot(instanceId, [], online: online)
         snapshot.bots = bots
         return snapshot
@@ -462,11 +482,15 @@ final class AidenUnifiedInboxTests: XCTestCase {
         ])
         // Same section rules as a chat: an approval's tier first, then Bots by
         // `updatedAt`, oldest first, across machines.
-        XCTAssertEqual(labels(inbox.needsYou), ["mac-c:chat", "mac-a:bot_cards", "mac-b:bot_stopped", "mac-a:bot_model"])
+        XCTAssertEqual(
+            labels(inbox.needsYou), ["mac-c:chat", "mac-a:bot_cards", "mac-b:bot_stopped", "mac-a:bot_model"])
         XCTAssertEqual(inbox.needsYouCount, 4)
-        XCTAssertEqual(inbox.needsYou.filter(\.isBot).map(\.route), [
-            .bot(hostID("mac-a", "bot_cards")), .bot(hostID("mac-b", "bot_stopped")), .bot(hostID("mac-a", "bot_model")),
-        ])
+        XCTAssertEqual(
+            inbox.needsYou.filter(\.isBot).map(\.route),
+            [
+                .bot(hostID("mac-a", "bot_cards")), .bot(hostID("mac-b", "bot_stopped")),
+                .bot(hostID("mac-a", "bot_model")),
+            ])
         guard case .bot(let summary) = inbox.needsYou[1].content else { return XCTFail("expected a Bot row") }
         XCTAssertEqual(summary.issueCount, 2)
         // Offline, it stays in sight but isn't counted.
@@ -483,7 +507,9 @@ final class AidenUnifiedInboxTests: XCTestCase {
         XCTAssertTrue(scout.needsYou)
         XCTAssertTrue(AidenBotAttention.needsYou(scout))
         XCTAssertEqual(AidenBotAttention.reason(scout), "Waiting for you")
-        XCTAssertEqual(AidenBotAttention.reason(bot("bot_cards", issues: 2, needsYou: true)), "2 things need you", "the count says more")
+        XCTAssertEqual(
+            AidenBotAttention.reason(bot("bot_cards", issues: 2, needsYou: true)), "2 things need you",
+            "the count says more")
         let inbox = make([snapshot("mac-a", bots: [scout, bot("bot_busy", state: "running")])])
         XCTAssertEqual(labels(inbox.needsYou), ["mac-a:bot_scout"])
         XCTAssertEqual(labels(inbox.running), ["mac-a:bot_busy"])
@@ -532,7 +558,8 @@ final class AidenUnifiedInboxTests: XCTestCase {
         XCTAssertFalse(row.isPinned)
         XCTAssertNil(row.workspaceName)
         XCTAssertEqual(row.offer, AidenInboxRowOffer(markRead: false, done: false, snooze: false, alsoMarkRead: false))
-        let actions = AidenInboxRowActions(offer: row.offer, perform: { _ in XCTFail("a Bot row has no actions") }, chooseSnooze: {})
+        let actions = AidenInboxRowActions(
+            offer: row.offer, perform: { _ in XCTFail("a Bot row has no actions") }, chooseSnooze: {})
         XCTAssertNil(actions.markRead)
         XCTAssertNil(actions.done)
         XCTAssertNil(actions.snooze)
@@ -571,7 +598,9 @@ final class AidenUnifiedInboxTests: XCTestCase {
         XCTAssertEqual(navigation.catchUp?.current, botID)
         XCTAssertNil(navigation.advanceCatchUp(in: queue))
         XCTAssertNil(navigation.catchUp)
-        guard case .catchUpFinished(let ending)? = navigation.inboxPath.last else { return XCTFail("the run should end") }
+        guard case .catchUpFinished(let ending)? = navigation.inboxPath.last else {
+            return XCTFail("the run should end")
+        }
         XCTAssertTrue(ending.walked)
     }
 
@@ -618,12 +647,17 @@ final class AidenUnifiedInboxTests: XCTestCase {
         XCTAssertEqual(labels(inbox.needsYou), ["mac-b:bot_scout", "mac-a:bot_scout"])
         XCTAssertEqual(Set(inbox.needsYou.map(\.id)).count, 2)
         XCTAssertEqual(inbox.needsYouCount, 2)
-        XCTAssertEqual(Set(inbox.needsYou.map(\.route)), [.bot(hostID("mac-a", "bot_scout")), .bot(hostID("mac-b", "bot_scout"))])
+        XCTAssertEqual(
+            Set(inbox.needsYou.map(\.route)), [.bot(hostID("mac-a", "bot_scout")), .bot(hostID("mac-b", "bot_scout"))])
         // The filter narrows to one machine's Bot, never the other's.
-        XCTAssertEqual(labels(make([
-            snapshot("mac-a", bots: [bot("bot_scout", issues: 1)]),
-            snapshot("mac-b", bots: [bot("bot_scout", issues: 1)]),
-        ], filter: .machine("mac-b")).needsYou), ["mac-b:bot_scout"])
+        XCTAssertEqual(
+            labels(
+                make(
+                    [
+                        snapshot("mac-a", bots: [bot("bot_scout", issues: 1)]),
+                        snapshot("mac-b", bots: [bot("bot_scout", issues: 1)]),
+                    ], filter: .machine("mac-b")
+                ).needsYou), ["mac-b:bot_scout"])
     }
 
     // MARK: Workspaces from every machine
@@ -649,7 +683,10 @@ final class AidenUnifiedInboxTests: XCTestCase {
         let studio = AidenMachineWorkspaceRow.rows(
             instanceId: "mac-a",
             deviceId: "phone",
-            workspaces: [workspace("site", name: "Site"), workspace("default", name: "App"), workspace("chats", name: "", noWorkspace: true)],
+            workspaces: [
+                workspace("site", name: "Site"), workspace("default", name: "App"),
+                workspace("chats", name: "", noWorkspace: true),
+            ],
             isArchived: { _ in false }
         )
         let laptop = AidenMachineWorkspaceRow.rows(
@@ -658,16 +695,21 @@ final class AidenUnifiedInboxTests: XCTestCase {
             workspaces: [workspace("default", name: "Notes"), workspace("old", name: "Old")],
             isArchived: { $0 == "old" }
         )
-        let empty = AidenMachineWorkspaceRow.rows(instanceId: "mac-c", deviceId: "phone", workspaces: [], isArchived: { _ in false })
-        let machines = [(instanceId: "mac-a", rows: studio), (instanceId: "mac-b", rows: laptop), (instanceId: "mac-c", rows: empty)]
+        let empty = AidenMachineWorkspaceRow.rows(
+            instanceId: "mac-c", deviceId: "phone", workspaces: [], isArchived: { _ in false })
+        let machines = [
+            (instanceId: "mac-a", rows: studio), (instanceId: "mac-b", rows: laptop),
+            (instanceId: "mac-c", rows: empty),
+        ]
 
         let all = AidenMachineSection.grouped(machines, filter: .all)
         // A machine's own order is by name; a hidden home and an archived one aren't listed.
         XCTAssertEqual(all.map(\.instanceId), ["mac-a", "mac-b"])
         XCTAssertEqual(all.map { $0.rows.map(\.workspace.name) }, [["App", "Site"], ["Notes"]])
         // Both "default"s stay, each on its own machine.
-        XCTAssertEqual(all.flatMap(\.rows).filter { $0.workspace.id == "default" }.map(\.id),
-                       [hostID("mac-a", "default"), hostID("mac-b", "default")])
+        XCTAssertEqual(
+            all.flatMap(\.rows).filter { $0.workspace.id == "default" }.map(\.id),
+            [hostID("mac-a", "default"), hostID("mac-b", "default")])
 
         let one = AidenMachineSection.grouped(machines, filter: .machine("mac-b"))
         XCTAssertEqual(one.map(\.instanceId), ["mac-b"])
@@ -702,9 +744,11 @@ final class AidenUnifiedInboxTests: XCTestCase {
             [a, b].map { (instanceId: $0.instanceId, rows: AidenMachineBotRow.rows(of: $0)) },
             filter: .all
         )
-        XCTAssertEqual(sections.map { $0.rows.map(\.id) }, [
-            [hostID("mac-a", "bot_new"), hostID("mac-a", "bot_old")],
-            [hostID("mac-b", "bot_old")],
-        ])
+        XCTAssertEqual(
+            sections.map { $0.rows.map(\.id) },
+            [
+                [hostID("mac-a", "bot_new"), hostID("mac-a", "bot_old")],
+                [hostID("mac-b", "bot_old")],
+            ])
     }
 }

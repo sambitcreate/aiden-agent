@@ -70,7 +70,9 @@ struct AidenWorkspaceSettingsView: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         if let permissionOnComputer = draft.permissionOnComputer {
-                            Text("Changed to “\(permissionOnComputer.title)” on your computer. Save to use the choice above instead.")
+                            Text(
+                                "Changed to “\(permissionOnComputer.title)” on your computer. Save to use the choice above instead."
+                            )
                         }
                         Text("\(draft.permission.detail) This setting overrides the app default for this workspace.")
                     }
@@ -84,9 +86,13 @@ struct AidenWorkspaceSettingsView: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         if let memoryOnComputer = draft.memoryOnComputer {
-                            Text("Memory was turned \(memoryOnComputer ? "on" : "off") on your computer. Save to use the setting above instead.")
+                            Text(
+                                "Memory was turned \(memoryOnComputer ? "on" : "off") on your computer. Save to use the setting above instead."
+                            )
                         }
-                        Text("When off, Aiden does not index this workspace or expose memory tools in its chats. Existing memory stays on your computer.")
+                        Text(
+                            "When off, Aiden does not index this workspace or expose memory tools in its chats. Existing memory stays on your computer."
+                        )
                     }
                 }
 
@@ -119,9 +125,11 @@ struct AidenWorkspaceSettingsView: View {
                             isConfirmingRemoval = true
                         }
                     } footer: {
-                        Text(workspace.isManagedWorktree
-                             ? "Deleting an Aiden-managed worktree removes its checkout and may remove its branch when safe."
-                             : "Removing unregisters this workspace from Aiden Agent and paired clients. Its folder, files, and chats stay on your computer, but its chats will no longer be listed.")
+                        Text(
+                            workspace.isManagedWorktree
+                                ? "Deleting an Aiden-managed worktree removes its checkout and may remove its branch when safe."
+                                : "Removing unregisters this workspace from Aiden Agent and paired clients. Its folder, files, and chats stay on your computer, but its chats will no longer be listed."
+                        )
                     }
                 }
             }
@@ -164,11 +172,15 @@ struct AidenWorkspaceSettingsView: View {
                 }
             }
             .confirmationDialog(
-                workspace.isManagedWorktree ? "Delete \(workspace.name)?" : "Remove \(workspace.name) from Aiden Agent?",
+                workspace.isManagedWorktree
+                    ? "Delete \(workspace.name)?" : "Remove \(workspace.name) from Aiden Agent?",
                 isPresented: $isConfirmingRemoval,
                 titleVisibility: .visible
             ) {
-                Button(workspace.isManagedWorktree ? "Delete Managed Worktree" : "Remove from Aiden Agent", role: .destructive) {
+                Button(
+                    workspace.isManagedWorktree ? "Delete Managed Worktree" : "Remove from Aiden Agent",
+                    role: .destructive
+                ) {
                     // The workspace goes from the list at once and the sheet
                     // closes; the coordinator keeps the queued removal, and a
                     // refusal brings the workspace back with a notice on it.
@@ -185,9 +197,11 @@ struct AidenWorkspaceSettingsView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(workspace.isManagedWorktree
-                     ? "This destructive Git operation is performed by Aiden Agent using its persisted worktree ownership record."
-                     : "The folder, its files, and chats remain on your computer, but the chats will no longer be listed. Delete the folder separately in your system file manager if you no longer need it.")
+                Text(
+                    workspace.isManagedWorktree
+                        ? "This destructive Git operation is performed by Aiden Agent using its persisted worktree ownership record."
+                        : "The folder, its files, and chats remain on your computer, but the chats will no longer be listed. Delete the folder separately in your system file manager if you no longer need it."
+                )
             }
         }
         // The shell's alert sits under this sheet, so an error from a page
@@ -223,7 +237,10 @@ extension AidenWorkspaceSettingsView {
     static func refusal(on coordinator: AidenRemoteCoordinator, context: AidenRemoteRequestContext) -> String {
         coordinator.holds(context)
             ? String(localized: "This workspace is no longer on your computer, so nothing was sent.")
-            : String(localized: "This computer was paired again or removed, so nothing was sent. Close Workspace Settings and open them again.")
+            : String(
+                localized:
+                    "This computer was paired again or removed, so nothing was sent. Close Workspace Settings and open them again."
+            )
     }
 }
 
@@ -278,7 +295,8 @@ final class AidenWorkspaceSettingsDraft: Identifiable {
 
     var canSave: Bool {
         let changes = changes
-        return !trimmedName.isEmpty && (changes.name != nil || changes.permission != nil || changes.memoryEnabled != nil)
+        return !trimmedName.isEmpty
+            && (changes.name != nil || changes.permission != nil || changes.memoryEnabled != nil)
     }
 
     /// The name the computer gave the workspace while the person was editing
@@ -360,7 +378,8 @@ final class AidenWorkspaceSettingsSheet {
     func follow(_ source: AidenWorkspaceSettingsSource) {
         guard let draft else { return }
         guard let latest = source.workspace, latest.id == draft.id.objectId,
-              let owner = source.owner, owner.sharesLease(with: draft.context) else {
+            let owner = source.owner, owner.sharesLease(with: draft.context)
+        else {
             close()
             return
         }
@@ -374,11 +393,11 @@ final class AidenWorkspaceSettingsSheet {
     }
 }
 
-private extension AidenRemoteRequestContext {
+extension AidenRemoteRequestContext {
     /// The same machine and pairing, as `AidenHostConnection.isLive` judges
     /// it. `generation` moves whenever a machine becomes the default, which
     /// changes nothing about where Settings save.
-    func sharesLease(with other: AidenRemoteRequestContext) -> Bool {
+    fileprivate func sharesLease(with other: AidenRemoteRequestContext) -> Bool {
         instanceId == other.instanceId && deviceId == other.deviceId && hostGeneration == other.hostGeneration
     }
 }
@@ -418,12 +437,13 @@ extension View {
         source: @escaping @MainActor (AidenHostObjectID) -> AidenWorkspaceSettingsSource,
         onRemoved: @escaping @MainActor (AidenHostObjectID) -> Void
     ) -> some View {
-        modifier(AidenWorkspaceSettingsPresentation(
-            sheet: sheet,
-            coordinator: coordinator,
-            source: source,
-            onRemoved: onRemoved
-        ))
+        modifier(
+            AidenWorkspaceSettingsPresentation(
+                sheet: sheet,
+                coordinator: coordinator,
+                source: source,
+                onRemoved: onRemoved
+            ))
     }
 }
 

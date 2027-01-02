@@ -55,7 +55,10 @@ struct AidenConfirmCard: View {
             }
         }
         .padding(AidenSpacing.xl)
-        .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+        .background(
+            AidenSettingsTokens.cardFill(palette),
+            in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
+        )
         .frame(maxWidth: 340)
         .accessibilityElement(children: .contain)
     }
@@ -72,7 +75,9 @@ extension View {
     /// Shows `card` over this view on a scrim while `isPresented` is true.
     /// Tapping the scrim or the escape gesture cancels. The card arrives with
     /// a short spring, or a fade under Reduce Motion.
-    func aidenConfirmOverlay<Card: View>(isPresented: Bool, onDismiss: @escaping () -> Void, @ViewBuilder card: () -> Card) -> some View {
+    func aidenConfirmOverlay<Card: View>(
+        isPresented: Bool, onDismiss: @escaping () -> Void, @ViewBuilder card: () -> Card
+    ) -> some View {
         modifier(AidenConfirmOverlayModifier(isPresented: isPresented, onDismiss: onDismiss, card: card()))
     }
 }
@@ -116,7 +121,9 @@ private struct AidenConfirmOverlayModifier<Card: View>: ViewModifier {
             onCancel: {},
             onConfirm: {}
         )
-        AidenConfirmCard(title: "Turn on Sunday routine?", confirmTitle: "Turn on", isDestructive: false, onCancel: {}, onConfirm: {})
+        AidenConfirmCard(
+            title: "Turn on Sunday routine?", confirmTitle: "Turn on", isDestructive: false, onCancel: {}, onConfirm: {}
+        )
     }
     .padding()
 }

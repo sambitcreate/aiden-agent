@@ -17,7 +17,8 @@ enum AidenBotTint {
         while strength > 0 {
             let mixed = Color.mixHex(palette.canvasHex, tint, fraction: strength)
             if Color.contrastRatio(palette.foregroundHex, mixed) >= minimumTextContrast
-                && Color.contrastRatio(palette.secondaryHex, mixed) >= 3 {
+                && Color.contrastRatio(palette.secondaryHex, mixed) >= 3
+            {
                 return mixed
             }
             strength -= 0.02
@@ -61,7 +62,8 @@ struct AidenBotProfileHeader: View {
     }
 
     var body: some View {
-        let wash = Color(aidenHex: AidenBotTint.washHex(avatar.recipe.color, palette: palette, isDark: colorScheme == .dark))
+        let wash = Color(
+            aidenHex: AidenBotTint.washHex(avatar.recipe.color, palette: palette, isDark: colorScheme == .dark))
         let page = AidenSettingsTokens.pageBackground(palette)
         let size = min(avatarSize * avatarScale, avatarSize * 1.6)
         VStack(spacing: AidenSpacing.m) {

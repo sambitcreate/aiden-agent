@@ -74,36 +74,33 @@ struct AidenSettledMessageRows: View, Equatable {
     var onRowFrame: ((String, CGRect?) -> Void)? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
-        (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil) &&
-        (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
-        lhs.visualViewerAvailable == rhs.visualViewerAvailable &&
-        lhs.browserRecordingsAvailable == rhs.browserRecordingsAvailable &&
-        (lhs.onVisualPrompt == nil) == (rhs.onVisualPrompt == nil) &&
-        (lhs.onFork == nil) == (rhs.onFork == nil) &&
-        lhs.forkAvailability == rhs.forkAvailability &&
-        lhs.canSettleForkSummary == rhs.canSettleForkSummary &&
-        lhs.isSettlingForkSummary == rhs.isSettlingForkSummary &&
-        // `model` is a shared reference (same pointer on both sides of every
-        // comparison), so equality must cover the value-typed snapshots the
-        // body renders — `chat`, the Read Aloud state — and the presentation style.
-        lhs.chat == rhs.chat && lhs.presentationStyle == rhs.presentationStyle &&
-            lhs.readAloudCandidateID == rhs.readAloudCandidateID &&
-            lhs.readAloudActiveID == rhs.readAloudActiveID &&
-            lhs.revealedFooterID == rhs.revealedFooterID &&
-            (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil) &&
-            lhs.renderIDs == rhs.renderIDs &&
-            lhs.imageArrivalRevealIDs == rhs.imageArrivalRevealIDs &&
-            lhs.appControlsAvailable == rhs.appControlsAvailable &&
-            lhs.appControlsCanRespond == rhs.appControlsCanRespond
+        (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil)
+            && (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil)
+            && (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil)
+            && lhs.visualViewerAvailable == rhs.visualViewerAvailable
+            && lhs.browserRecordingsAvailable == rhs.browserRecordingsAvailable
+            && (lhs.onVisualPrompt == nil) == (rhs.onVisualPrompt == nil) && (lhs.onFork == nil) == (rhs.onFork == nil)
+            && lhs.forkAvailability == rhs.forkAvailability && lhs.canSettleForkSummary == rhs.canSettleForkSummary
+            && lhs.isSettlingForkSummary == rhs.isSettlingForkSummary
+            // `model` is a shared reference (same pointer on both sides of every
+            // comparison), so equality must cover the value-typed snapshots the
+            // body renders — `chat`, the Read Aloud state — and the presentation style.
+            && lhs.chat == rhs.chat && lhs.presentationStyle == rhs.presentationStyle
+            && lhs.readAloudCandidateID == rhs.readAloudCandidateID && lhs.readAloudActiveID == rhs.readAloudActiveID
+            && lhs.revealedFooterID == rhs.revealedFooterID && (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil)
+            && lhs.renderIDs == rhs.renderIDs && lhs.imageArrivalRevealIDs == rhs.imageArrivalRevealIDs
+            && lhs.appControlsAvailable == rhs.appControlsAvailable
+            && lhs.appControlsCanRespond == rhs.appControlsCanRespond
     }
 
     var body: some View {
-        let forkActions = forkAvailability.map {
-            AidenChatForkEligibility.actions(for: chat.messages, supportsSummary: $0.supportsSummary)
-        } ?? [:]
+        let forkActions =
+            forkAvailability.map {
+                AidenChatForkEligibility.actions(for: chat.messages, supportsSummary: $0.supportsSummary)
+            } ?? [:]
         let forkSummary = chat.forkedFrom?.summary
-        let runChanges = runChangesActions == nil || presentationStyle == .botMessages
+        let runChanges =
+            runChangesActions == nil || presentationStyle == .botMessages
             ? nil : AidenRunChanges.latest(in: chat.messages)
         ForEach(AidenTranscriptRowIdentity.rows(for: chat.messages, renderIDs: renderIDs)) { row in
             let index = row.index
@@ -114,10 +111,12 @@ struct AidenSettledMessageRows: View, Equatable {
                 forkActions: forkActions[message.id] ?? [],
                 runChanges: runChanges?.messageId == message.id ? runChanges?.changes : nil
             )
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(AidenTranscriptRowSpace.name)) } action: {
-                    onRowFrame?(row.id, $0)
-                }
-                .onDisappear { onRowFrame?(row.id, nil) }
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .named(AidenTranscriptRowSpace.name))
+            } action: {
+                onRowFrame?(row.id, $0)
+            }
+            .onDisappear { onRowFrame?(row.id, nil) }
             // The summary sits in model context right after the last copied message.
             if let forkSummary, forkSummary.afterMessageId == message.id {
                 forkSummaryCard(forkSummary)
@@ -229,10 +228,12 @@ struct AidenMessageView: View, Equatable {
     var appControlsCanRespond = false
     var appControlsCache: AidenAppControlCache? = nil
     var loadAppControls: ((AidenAppControlPanel) async throws -> AidenAppControlSnapshot)? = nil
-    var applyAppControl: ((AidenAppControlPanel, AidenAppControlOperation) async throws -> AidenAppControlReceipt)? = nil
+    var applyAppControl: ((AidenAppControlPanel, AidenAppControlOperation) async throws -> AidenAppControlReceipt)? =
+        nil
     var appProposalsCache: AidenAppProposalCache? = nil
     var loadAppProposal: ((AidenAppProposalRef) async throws -> AidenAppProposalView)? = nil
-    var respondAppProposal: ((AidenAppProposalRef, AidenAppProposalDecision) async throws -> AidenAppProposalView)? = nil
+    var respondAppProposal: ((AidenAppProposalRef, AidenAppProposalDecision) async throws -> AidenAppProposalView)? =
+        nil
     /// Present while the Mac announces `chat-visual-viewer-v1` (revision 35).
     var loadVisualDocument: ((String, AidenVisualViewerAppearance) async -> AidenVisualDocumentLoad)? = nil
     var onVisualPrompt: ((String) -> Void)? = nil
@@ -244,28 +245,24 @@ struct AidenMessageView: View, Equatable {
         // The loader closure captures the stable view-model; identity churn on
         // it must not force settled rows to re-render on every streamed token.
         // The Read Aloud and Ask actions are compared by presence for the same reason.
-        lhs.message == rhs.message && lhs.presentationStyle == rhs.presentationStyle &&
-            (lhs.readAloudAction == nil) == (rhs.readAloudAction == nil) &&
-            lhs.readAloudActive == rhs.readAloudActive &&
-            lhs.showsFooter == rhs.showsFooter &&
-            lhs.footerRevealed == rhs.footerRevealed &&
-            lhs.runChanges == rhs.runChanges &&
-            (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
-            (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil) &&
-            (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil) &&
-            (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
-            lhs.forkActions == rhs.forkActions &&
-            (lhs.onFork == nil) == (rhs.onFork == nil) &&
-            lhs.imageArrivalRevealAttachmentID == rhs.imageArrivalRevealAttachmentID &&
-            lhs.appControlsAvailable == rhs.appControlsAvailable &&
-            lhs.appControlsCanRespond == rhs.appControlsCanRespond &&
-            lhs.appControlsCache === rhs.appControlsCache &&
-            lhs.appProposalsCache === rhs.appProposalsCache &&
-            (lhs.loadAppProposal == nil) == (rhs.loadAppProposal == nil) &&
-            (lhs.respondAppProposal == nil) == (rhs.respondAppProposal == nil) &&
-            (lhs.loadVisualDocument == nil) == (rhs.loadVisualDocument == nil) &&
-            (lhs.onVisualPrompt == nil) == (rhs.onVisualPrompt == nil) &&
-            (lhs.loadBrowserRecording == nil) == (rhs.loadBrowserRecording == nil)
+        lhs.message == rhs.message && lhs.presentationStyle == rhs.presentationStyle
+            && (lhs.readAloudAction == nil) == (rhs.readAloudAction == nil)
+            && lhs.readAloudActive == rhs.readAloudActive && lhs.showsFooter == rhs.showsFooter
+            && lhs.footerRevealed == rhs.footerRevealed && lhs.runChanges == rhs.runChanges
+            && (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil)
+            && (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil)
+            && (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil)
+            && (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) && lhs.forkActions == rhs.forkActions
+            && (lhs.onFork == nil) == (rhs.onFork == nil)
+            && lhs.imageArrivalRevealAttachmentID == rhs.imageArrivalRevealAttachmentID
+            && lhs.appControlsAvailable == rhs.appControlsAvailable
+            && lhs.appControlsCanRespond == rhs.appControlsCanRespond && lhs.appControlsCache === rhs.appControlsCache
+            && lhs.appProposalsCache === rhs.appProposalsCache
+            && (lhs.loadAppProposal == nil) == (rhs.loadAppProposal == nil)
+            && (lhs.respondAppProposal == nil) == (rhs.respondAppProposal == nil)
+            && (lhs.loadVisualDocument == nil) == (rhs.loadVisualDocument == nil)
+            && (lhs.onVisualPrompt == nil) == (rhs.onVisualPrompt == nil)
+            && (lhs.loadBrowserRecording == nil) == (rhs.loadBrowserRecording == nil)
     }
 
     private var selectableText: String {
@@ -385,7 +382,8 @@ struct AidenMessageView: View, Equatable {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(message.role == .user ? "You" : "Aiden")
         // The footer's time and "Worked for", which VoiceOver hears without the tap.
-        .accessibilityValue(showsFooter ? AidenMessageFooterAccessibility.value(for: message, includesWorkedFor: !foldsRun) : "")
+        .accessibilityValue(
+            showsFooter ? AidenMessageFooterAccessibility.value(for: message, includesWorkedFor: !foldsRun) : "")
     }
 
     private var accessibilityMessageActions: [AidenMessageAccessibilityAction] {
@@ -446,58 +444,61 @@ struct AidenMessageView: View, Equatable {
                     visualContent: { visual in AnyView(visualRow(visual)) },
                     loadRecording: loadBrowserRecording,
                     imageContent: { images in
-                        AnyView(AidenMessageImageAttachmentsView(
-                            attachments: images,
-                            edge: AidenMessageMediaEdge.forRole(message.role),
-                            loadData: loadAttachmentImage,
-                            revealAttachmentID: imageArrivalRevealAttachmentID,
-                            onArrivalRevealed: onImageArrivalRevealed
-                        ))
+                        AnyView(
+                            AidenMessageImageAttachmentsView(
+                                attachments: images,
+                                edge: AidenMessageMediaEdge.forRole(message.role),
+                                loadData: loadAttachmentImage,
+                                revealAttachmentID: imageArrivalRevealAttachmentID,
+                                onArrivalRevealed: onImageArrivalRevealed
+                            ))
                     },
                     groupScope: message.timeline?.generationId ?? message.id,
                     foldsRun: true,
                     workedSeconds: AidenTurnElapsed.completedSeconds(for: message)
                 )
             } else {
-            if message.role == .assistant, let reasoning = message.reasoning, !reasoning.isEmpty {
-                AidenReasoningCard(text: reasoning, label: "Thought", active: false)
-            }
-            if message.role == .assistant, let timeline = message.timeline {
-                let activitySteps = timeline.steps.filter { !$0.isQuestionnaire }
-                if !activitySteps.isEmpty {
-                    AidenActivityFeed(
-                        timeline: timeline,
-                        active: false,
-                        progressText: botReply?.progressText,
-                        showsRunningRowsWhenCollapsed: presentationStyle != .botMessages,
-                        steps: activitySteps
-                    )
+                if message.role == .assistant, let reasoning = message.reasoning, !reasoning.isEmpty {
+                    AidenReasoningCard(text: reasoning, label: "Thought", active: false)
                 }
-                ForEach(AidenAgentActivityPresentation.questionnaireSteps(timeline)) { step in
-                    if let recap = step.questionnaire {
-                        AidenQuestionnaireRecapView(recap: recap)
+                if message.role == .assistant, let timeline = message.timeline {
+                    let activitySteps = timeline.steps.filter { !$0.isQuestionnaire }
+                    if !activitySteps.isEmpty {
+                        AidenActivityFeed(
+                            timeline: timeline,
+                            active: false,
+                            progressText: botReply?.progressText,
+                            showsRunningRowsWhenCollapsed: presentationStyle != .botMessages,
+                            steps: activitySteps
+                        )
+                    }
+                    ForEach(AidenAgentActivityPresentation.questionnaireSteps(timeline)) { step in
+                        if let recap = step.questionnaire {
+                            AidenQuestionnaireRecapView(recap: recap)
+                        }
+                    }
+                    ForEach(AidenAgentActivityPresentation.extractionSteps(timeline)) { step in
+                        if let recap = step.extraction {
+                            AidenWebExtractRecapView(recap: recap)
+                        }
+                    }
+                    ForEach(AidenAgentActivityPresentation.recordingSteps(timeline)) { step in
+                        if let recording = step.recording {
+                            AidenBrowserRecordingCardView(recording: recording, load: loadBrowserRecording)
+                        }
                     }
                 }
-                ForEach(AidenAgentActivityPresentation.extractionSteps(timeline)) { step in
-                    if let recap = step.extraction {
-                        AidenWebExtractRecapView(recap: recap)
+                if !visibleText.isEmpty {
+                    messageText
+                }
+                // Without a chronological timeline, visuals follow the reply text.
+                if message.role == .assistant {
+                    ForEach(
+                        AidenChatVisualPresentation.rowVisuals(in: message, viewerAvailable: loadVisualDocument != nil)
+                    ) { visual in
+                        visualRow(visual)
                     }
                 }
-                ForEach(AidenAgentActivityPresentation.recordingSteps(timeline)) { step in
-                    if let recording = step.recording {
-                        AidenBrowserRecordingCardView(recording: recording, load: loadBrowserRecording)
-                    }
-                }
-            }
-            if !visibleText.isEmpty {
-                messageText
-            }
-            // Without a chronological timeline, visuals follow the reply text.
-            if message.role == .assistant {
-                ForEach(AidenChatVisualPresentation.rowVisuals(in: message, viewerAvailable: loadVisualDocument != nil)) { visual in
-                    visualRow(visual)
-                }
-            }
             }
             // Snapshots appear once, inline at their visual, never in the strip,
             // and images drawn beneath their step leave it too.
@@ -530,10 +531,12 @@ struct AidenMessageView: View, Equatable {
                         Image(systemName: attachment.kind == .image ? "photo.badge.exclamationmark" : "doc.text")
                     }
                     .font(.caption)
-                    .padding(AidenMessageContentSurface.usesRaisedBubble(
-                        role: message.role,
-                        content: .fallbackAttachment
-                    ) ? 10 : 0)
+                    .padding(
+                        AidenMessageContentSurface.usesRaisedBubble(
+                            role: message.role,
+                            content: .fallbackAttachment
+                        ) ? 10 : 0
+                    )
                     .background(
                         AidenMessageContentSurface.usesRaisedBubble(
                             role: message.role,
@@ -546,12 +549,16 @@ struct AidenMessageView: View, Equatable {
             }
             if message.role == .assistant, let panels = message.appPanels {
                 ForEach(panels) { panel in
-                    AidenNativeAppControlPanel(panel: panel, available: appControlsAvailable, cache: appControlsCache, load: loadAppControls, apply: applyAppControl)
+                    AidenNativeAppControlPanel(
+                        panel: panel, available: appControlsAvailable, cache: appControlsCache, load: loadAppControls,
+                        apply: applyAppControl)
                 }
             }
             if message.role == .assistant, let proposals = message.appProposals {
                 ForEach(proposals) { proposal in
-                    AidenAppProposalCard(proposal: proposal, available: appControlsAvailable, canRespond: appControlsCanRespond, cache: appProposalsCache, load: loadAppProposal, respond: respondAppProposal)
+                    AidenAppProposalCard(
+                        proposal: proposal, available: appControlsAvailable, canRespond: appControlsCanRespond,
+                        cache: appProposalsCache, load: loadAppProposal, respond: respondAppProposal)
                 }
             }
             if message.role == .assistant {
@@ -615,11 +622,11 @@ struct AidenMessageView: View, Equatable {
             .background {
                 if usesBotBubble {
                     AidenBotMessageBubbleShape()
-                    .fill(
-                        message.role == .user
-                            ? palette.fillAccent
-                            : Color(uiColor: .secondarySystemFill)
-                    )
+                        .fill(
+                            message.role == .user
+                                ? palette.fillAccent
+                                : Color(uiColor: .secondarySystemFill)
+                        )
                 } else if usesWorkspaceBubble {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(palette.raised)
@@ -649,11 +656,13 @@ struct AidenMessageOutcomePresentation: Equatable {
         case "rate_limit":
             detail = "The model provider is receiving too many requests. Try again shortly."
         case "authentication":
-            detail = "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer."
+            detail =
+                "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer."
         case "quota":
             detail = "The model provider account has no available quota."
         case "invalid_request":
-            detail = "The model provider could not accept this request. For a Bot, change its model in Edit Bot; for a Workspace chat, use the composer."
+            detail =
+                "The model provider could not accept this request. For a Bot, change its model in Edit Bot; for a Workspace chat, use the composer."
         case "context_window":
             detail = "This conversation is too large for the selected model."
         case "output_limit":

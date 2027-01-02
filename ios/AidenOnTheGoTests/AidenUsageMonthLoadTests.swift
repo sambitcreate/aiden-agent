@@ -42,21 +42,23 @@ final class AidenUsageMonthLoadTests: XCTestCase {
     private func replyToUsage(on instanceId: String, requests: Int, cost: Double = 0) {
         let ranges = ranges
         responder.reply(instanceId: instanceId, path: "/usage", status: 200) { url in
-            let range = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            let range =
+                URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first { $0.name == "range" }?.value ?? "30d"
             ranges.withLock { $0[instanceId, default: []].append(range) }
             let start = range == "month" ? "2026-11-01" : "2026-10-14"
             let hostedCost = range == "month" ? cost : cost * 2
-            return Data("""
-            {"range":"\(range)","startDate":"\(start)","endDate":"2026-11-12",
-            "totals":{"requests":\(requests),"completedRequests":\(requests),"failedRequests":0,"cancelledRequests":0,
-            "reportedTokenRequests":\(requests),"unmeteredRequests":0,"localRequests":0,"costedRequests":\(requests),
-            "unpricedHostedRequests":0,"hostedCostUsd":\(hostedCost),"activeDays":1,"currentStreak":1,"longestStreak":1,
-            "tokens":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0,"cacheWrite1h":0,"reasoning":0,"total":100}},
-            "days":[{"date":"2026-11-12","requests":\(requests),"reportedTokenRequests":\(requests),"unmeteredRequests":0,
-            "tokens":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0,"cacheWrite1h":0,"reasoning":0,"total":100},
-            "hostedCostUsd":\(hostedCost)}],"models":[]}
-            """.utf8)
+            return Data(
+                """
+                {"range":"\(range)","startDate":"\(start)","endDate":"2026-11-12",
+                "totals":{"requests":\(requests),"completedRequests":\(requests),"failedRequests":0,"cancelledRequests":0,
+                "reportedTokenRequests":\(requests),"unmeteredRequests":0,"localRequests":0,"costedRequests":\(requests),
+                "unpricedHostedRequests":0,"hostedCostUsd":\(hostedCost),"activeDays":1,"currentStreak":1,"longestStreak":1,
+                "tokens":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0,"cacheWrite1h":0,"reasoning":0,"total":100}},
+                "days":[{"date":"2026-11-12","requests":\(requests),"reportedTokenRequests":\(requests),"unmeteredRequests":0,
+                "tokens":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0,"cacheWrite1h":0,"reasoning":0,"total":100},
+                "hostedCostUsd":\(hostedCost)}],"models":[]}
+                """.utf8)
         }
     }
 
@@ -77,17 +79,24 @@ final class AidenUsageMonthLoadTests: XCTestCase {
             "minimumClientVersion": "1.0.0",
             "serverTime": formatter.string(from: Date()),
         ]
-        responder.reply(instanceId: instanceId, path: "/server", status: 200, json: try JSONSerialization.data(withJSONObject: object))
+        responder.reply(
+            instanceId: instanceId, path: "/server", status: 200,
+            json: try JSONSerialization.data(withJSONObject: object))
     }
 
-    private func replyWithBots(on instanceId: String, _ bots: [(id: String, name: String, spent: Double, limit: Double?)]) throws {
+    private func replyWithBots(
+        on instanceId: String, _ bots: [(id: String, name: String, spent: Double, limit: Double?)]
+    ) throws {
         let period = #""periodStart":"2026-11-01T00:00:00.000Z","periodEnd":"2026-12-01T00:00:00.000Z""#
         let rows = bots.map { bot in
             #"{"botId":"\#(bot.id)","spentUsd":\#(bot.spent),\#(period),"limitUsd":\#(bot.limit.map { "\($0)" } ?? "null")}"#
         }
-        responder.reply(instanceId: instanceId, path: "/spending/bots", status: 200, json: Data("""
-        {"periodStart":"2026-11-01T00:00:00.000Z","bots":[\(rows.joined(separator: ","))]}
-        """.utf8))
+        responder.reply(
+            instanceId: instanceId, path: "/spending/bots", status: 200,
+            json: Data(
+                """
+                {"periodStart":"2026-11-01T00:00:00.000Z","bots":[\(rows.joined(separator: ","))]}
+                """.utf8))
         let summaries: [[String: Any]] = bots.map { bot in
             [
                 "id": bot.id, "name": bot.name, "purpose": "",
@@ -97,9 +106,11 @@ final class AidenUsageMonthLoadTests: XCTestCase {
                 "revision": "bot_revision_\(bot.id)",
             ]
         }
-        responder.reply(instanceId: instanceId, path: "/bots", status: 200, json: try JSONSerialization.data(withJSONObject: [
-            "bots": summaries, "maxBots": AidenBotWire.maxBots,
-        ]))
+        responder.reply(
+            instanceId: instanceId, path: "/bots", status: 200,
+            json: try JSONSerialization.data(withJSONObject: [
+                "bots": summaries, "maxBots": AidenBotWire.maxBots,
+            ]))
     }
 
     private func spendingRequests(on instanceId: String) -> Int {
@@ -128,9 +139,12 @@ final class AidenUsageMonthLoadTests: XCTestCase {
     func testAMacThatTurnsTheMonthDownPutsThePageOnThirtyDays() async throws {
         replyToUsage(on: "studio", requests: 2, cost: 12.5)
         replyToUsage(on: "laptop", requests: 1, cost: 4.9)
-        responder.reply(instanceId: "studio", path: "/usage", query: "range=month", status: 400, json: Data(
-            #"{"error":{"code":"invalid_request","message":"Unknown range.","requestId":"request_1","retryable":false}}"#.utf8
-        ))
+        responder.reply(
+            instanceId: "studio", path: "/usage", query: "range=month", status: 400,
+            json: Data(
+                #"{"error":{"code":"invalid_request","message":"Unknown range.","requestId":"request_1","retryable":false}}"#
+                    .utf8
+            ))
         await connectAll()
         let model = usageModel()
 
@@ -179,11 +193,12 @@ final class AidenUsageMonthLoadTests: XCTestCase {
 
         await model.load()
 
-        guard case let .rows(rows) = model.botSection else { return XCTFail("\(model.botSection)") }
+        guard case .rows(let rows) = model.botSection else { return XCTFail("\(model.botSection)") }
         XCTAssertEqual(rows.map(\.name), ["Relay", "Scout"])
         let english = Locale(identifier: "en_US")
         XCTAssertEqual(rows.map { $0.amount(locale: english) }, ["$17.40", "$3.15"])
-        XCTAssertEqual(rows.first?.detail(locale: english), "$20.00 limit", "Only one Mac has Bots that spent, so none is named")
+        XCTAssertEqual(
+            rows.first?.detail(locale: english), "$20.00 limit", "Only one Mac has Bots that spent, so none is named")
         XCTAssertEqual(spendingRequests(on: "laptop"), 1, "The laptop was asked; its 404 adds nothing")
     }
 
@@ -221,7 +236,7 @@ final class AidenUsageMonthLoadTests: XCTestCase {
         XCTAssertNotEqual(first.loadKey, unknownKey, "Its answer starts the page's load again")
         await first.load()
         XCTAssertEqual(spendingRequests(on: "studio"), 1, "Not written off as a computer that doesn't serve it")
-        guard case let .rows(rows) = first.botSection else { return XCTFail("\(first.botSection)") }
+        guard case .rows(let rows) = first.botSection else { return XCTFail("\(first.botSection)") }
         XCTAssertEqual(rows.map(\.name), ["Relay"])
 
         // Back on the page later, reconnected but not yet answered again.
@@ -229,7 +244,9 @@ final class AidenUsageMonthLoadTests: XCTestCase {
         let later = AidenUsageOverviewModel(coordinator: coordinator, preferences: preferences, memory: memory)
         await later.load()
         XCTAssertEqual(spendingRequests(on: "studio"), 1)
-        guard case let .rows(saved) = later.botSection else { return XCTFail("The saved spend was dropped: \(later.botSection)") }
+        guard case .rows(let saved) = later.botSection else {
+            return XCTFail("The saved spend was dropped: \(later.botSection)")
+        }
         XCTAssertEqual(saved.map(\.name), ["Relay"])
     }
 
@@ -246,7 +263,7 @@ final class AidenUsageMonthLoadTests: XCTestCase {
         try await XCTUnwrap(coordinator.hosts.connection(for: "laptop")).connect(over: .probe)
         await model.load()
 
-        guard case let .rows(rows) = model.botSection else { return XCTFail("\(model.botSection)") }
+        guard case .rows(let rows) = model.botSection else { return XCTFail("\(model.botSection)") }
         let english = Locale(identifier: "en_US")
         XCTAssertEqual(rows.map { $0.detail(locale: english) }, ["Studio", "Laptop · Last saved"])
     }

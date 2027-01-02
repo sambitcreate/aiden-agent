@@ -389,7 +389,9 @@ private final class LiveComposerVoiceAudioSessionDriver: ComposerVoiceAudioSessi
     }
 }
 
-private final class LiveComposerVoiceNativeRecognitionRequest: ComposerVoiceNativeRecognitionRequest, @unchecked Sendable {
+private final class LiveComposerVoiceNativeRecognitionRequest: ComposerVoiceNativeRecognitionRequest,
+    @unchecked Sendable
+{
     let underlying: SFSpeechAudioBufferRecognitionRequest
 
     init() {
@@ -495,9 +497,11 @@ private final class LiveComposerVoiceNativeSpeechDriver: ComposerVoiceNativeSpee
             return speechRecognizer.supportsOnDeviceRecognition
         }
         let target = Self.normalizedLocaleIdentifier(locale.identifier)
-        guard SFSpeechRecognizer.supportedLocales().contains(where: {
-            Self.normalizedLocaleIdentifier($0.identifier) == target
-        }) else { return false }
+        guard
+            SFSpeechRecognizer.supportedLocales().contains(where: {
+                Self.normalizedLocaleIdentifier($0.identifier) == target
+            })
+        else { return false }
 
         let recognizer = speechRecognizerFactory()
         guard recognizer?.supportsOnDeviceRecognition == true else { return false }
@@ -514,7 +518,8 @@ private final class LiveComposerVoiceNativeSpeechDriver: ComposerVoiceNativeSpee
         onUpdate: @escaping @MainActor (ComposerVoiceRecognitionUpdate) -> Void
     ) -> (any ComposerVoiceNativeRecognitionTask)? {
         guard let speechRecognizer,
-              let liveRequest = request as? LiveComposerVoiceNativeRecognitionRequest else {
+            let liveRequest = request as? LiveComposerVoiceNativeRecognitionRequest
+        else {
             return nil
         }
         let task = speechRecognizer.recognitionTask(with: liveRequest.underlying) { result, error in
@@ -643,12 +648,12 @@ final class ComposerVoiceInputController {
         switch reducer.stopKeepingTranscript() {
         case .ignore:
             return
-        case let .finishPairedMac(session, effects):
+        case .finishPairedMac(let session, let effects):
             let pcm = macAccumulator?.data ?? Data()
             let transcriber = macTranscriber
             apply(effects)
             finishMacRecording(session: session, pcm: pcm, transcriber: transcriber)
-        case let .finalizeNative(_, effects):
+        case .finalizeNative(_, let effects):
             apply(effects)
         }
     }
@@ -683,8 +688,11 @@ final class ComposerVoiceInputController {
             )
             return
         }
-        guard reducer.isCurrent(session), ComposerVoiceInputStartPolicy.canStart(appIsActive: dependencies.isAppActive()) else {
-            fail(session: session, ComposerVoiceInputError.appNotActive.localizedDescription, logCategory: .appNotActive)
+        guard reducer.isCurrent(session),
+            ComposerVoiceInputStartPolicy.canStart(appIsActive: dependencies.isAppActive())
+        else {
+            fail(
+                session: session, ComposerVoiceInputError.appNotActive.localizedDescription, logCategory: .appNotActive)
             return
         }
         do {
@@ -748,7 +756,9 @@ final class ComposerVoiceInputController {
                     self.apply(completionEffects)
                 }
             } catch {
-                guard let self, !Task.isCancelled, self.reducer.isCurrent(session), self.state == .transcribing else { return }
+                guard let self, !Task.isCancelled, self.reducer.isCurrent(session), self.state == .transcribing else {
+                    return
+                }
                 self.macTranscriptionTask = nil
                 self.fail(session: session, error.localizedDescription, logCategory: .audioStartup)
             }
@@ -774,7 +784,8 @@ final class ComposerVoiceInputController {
         let speechStatus = await dependencies.requestSpeechAuthorization()
         guard reducer.isCurrent(session), state == .requestingPermission else { return }
         guard speechStatus == .authorized else {
-            fail(session: session, Self.speechAuthorizationMessage(for: speechStatus), logCategory: .speechAuthorization)
+            fail(
+                session: session, Self.speechAuthorizationMessage(for: speechStatus), logCategory: .speechAuthorization)
             return
         }
 
@@ -789,10 +800,13 @@ final class ComposerVoiceInputController {
             return
         }
 
-        guard reducer.isCurrent(session), ComposerVoiceInputStartPolicy.canStart(
-            appIsActive: dependencies.isAppActive()
-        ) else {
-            fail(session: session, ComposerVoiceInputError.appNotActive.localizedDescription, logCategory: .appNotActive)
+        guard reducer.isCurrent(session),
+            ComposerVoiceInputStartPolicy.canStart(
+                appIsActive: dependencies.isAppActive()
+            )
+        else {
+            fail(
+                session: session, ComposerVoiceInputError.appNotActive.localizedDescription, logCategory: .appNotActive)
             return
         }
 
@@ -893,9 +907,9 @@ final class ComposerVoiceInputController {
             case .stopAcceptingDraftUpdates:
                 draftUpdateSession.stopAcceptingUpdates()
                 updateDraft = nil
-            case let .setCapturing(capturing):
+            case .setCapturing(let capturing):
                 dependencies.setCapturing(capturing)
-            case let .teardownAudioCapture(removeTap, deactivateAudioSession):
+            case .teardownAudioCapture(let removeTap, let deactivateAudioSession):
                 if let audioEngine {
                     audioEngine.stopAndReset(removeTap: removeTap)
                 }
@@ -906,7 +920,7 @@ final class ComposerVoiceInputController {
                 }
             case .endRecognitionAudio:
                 recognitionRequest?.endAudio()
-            case let .releaseRecognition(cancelTask):
+            case .releaseRecognition(let cancelTask):
                 recognitionRequest?.endAudio()
                 if cancelTask { recognitionTask?.cancel() }
                 recognitionTask = nil
@@ -920,7 +934,7 @@ final class ComposerVoiceInputController {
             case .cancelNativeFinalizationTask:
                 nativeFinalizationTask?.cancel()
                 nativeFinalizationTask = nil
-            case let .scheduleNativeFinalizationTimeout(session):
+            case .scheduleNativeFinalizationTimeout(let session):
                 let sleep = dependencies.finalizationSleep
                 nativeFinalizationTask = Task { [weak self] in
                     try? await sleep(.seconds(2))
@@ -930,14 +944,14 @@ final class ComposerVoiceInputController {
                         self.apply(timeoutEffects)
                     }
                 }
-            case let .recordFailureDiagnostic(logCategory):
+            case .recordFailureDiagnostic(let logCategory):
                 AidenDiagnostics.record(
                     .speech,
                     event: .speechFailed,
                     outcome: .failed,
                     code: logCategory.diagnosticCode
                 )
-            case let .setErrorMessage(message):
+            case .setErrorMessage(let message):
                 errorMessage = message
             case .clearLiveTranscript:
                 liveTranscript = ""
@@ -1066,8 +1080,8 @@ enum VoiceInputFailureLogCategory: String, Equatable, Sendable {
     case noAudioInput, invalidInputFormat, audioEngineAlreadyRunning, audioStartup
 }
 
-private extension VoiceInputFailureLogCategory {
-    var diagnosticCode: AidenDiagnosticCode {
+extension VoiceInputFailureLogCategory {
+    fileprivate var diagnosticCode: AidenDiagnosticCode {
         switch self {
         case .microphonePermission: .microphonePermission
         case .speechAuthorization: .speechAuthorization
@@ -1104,8 +1118,8 @@ enum ComposerVoiceInputPreflight {
 
     static func validate(sampleRate: Double, channelCount: UInt32) throws {
         guard sampleRate.isFinite,
-              validSampleRateRange.contains(sampleRate),
-              validChannelCountRange.contains(channelCount)
+            validSampleRateRange.contains(sampleRate),
+            validChannelCountRange.contains(channelCount)
         else { throw ComposerVoiceInputError.invalidInputFormat }
     }
 

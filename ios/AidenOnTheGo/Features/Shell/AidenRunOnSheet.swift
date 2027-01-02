@@ -137,7 +137,8 @@ enum AidenRunOnResolver {
         switch (bots, chats) {
         case (0, 0): return nil
         case (_, 0): return bots == 1 ? String(localized: "1 Bot running") : String(localized: "\(bots) Bots running")
-        case (0, _): return chats == 1 ? String(localized: "1 chat running") : String(localized: "\(chats) chats running")
+        case (0, _):
+            return chats == 1 ? String(localized: "1 chat running") : String(localized: "\(chats) chats running")
         default:
             let botPart = bots == 1 ? String(localized: "1 Bot") : String(localized: "\(bots) Bots")
             let chatPart = chats == 1 ? String(localized: "1 chat") : String(localized: "\(chats) chats")
@@ -161,10 +162,10 @@ enum AidenRunOnResolver {
     /// sheet the same as a real one. Empty outside the fleet.
     static func launchExclusions(arguments: [String] = ProcessInfo.processInfo.arguments) -> Set<String> {
         #if DEBUG
-        guard AidenDemoScenario.requested(in: arguments) == .fleet else { return [] }
-        return Set(AidenDemoFleet.computers.filter { $0.kind == .botComputer }.map(\.id))
+            guard AidenDemoScenario.requested(in: arguments) == .fleet else { return [] }
+            return Set(AidenDemoFleet.computers.filter { $0.kind == .botComputer }.map(\.id))
         #else
-        return []
+            return []
         #endif
     }
 }
@@ -208,12 +209,16 @@ struct AidenRunOnSheet: View {
 
     private var computers: [AidenRunOnComputer] {
         let rows = model.rows
-        let activity = Dictionary(uniqueKeysWithValues: rows.map { row in
-            (row.id, AidenRunOnResolver.Activity(
-                runningBots: inboxStore.runningBotCount(on: row.id),
-                runningChats: inboxStore.runningChatCount(on: row.id)
-            ))
-        })
+        let activity = Dictionary(
+            uniqueKeysWithValues: rows.map { row in
+                (
+                    row.id,
+                    AidenRunOnResolver.Activity(
+                        runningBots: inboxStore.runningBotCount(on: row.id),
+                        runningChats: inboxStore.runningChatCount(on: row.id)
+                    )
+                )
+            })
         return AidenRunOnResolver.computers(rows: rows, activity: activity, excluding: excluded)
     }
 
@@ -230,7 +235,8 @@ struct AidenRunOnSheet: View {
                             .padding(.horizontal, AidenSpacing.m)
                     } else if model.rows.isEmpty {
                         // Appearances settle on the first frame; the rows follow.
-                        AidenChatListSkeleton(rowCount: max(1, model.machineIDs.count), accessibilityText: "Loading computers")
+                        AidenChatListSkeleton(
+                            rowCount: max(1, model.machineIDs.count), accessibilityText: "Loading computers")
                     } else {
                         ForEach(computers) { computer in
                             AidenRunOnRow(computer: computer) { choose(computer) }
@@ -361,7 +367,8 @@ struct AidenRunOnSheet: View {
             } else {
                 // The connect's own error says the same thing less plainly.
                 coordinator.presentedError = nil
-                failure = String(localized: "\(computer.name) didn’t answer. New work still starts there once it’s back.")
+                failure = String(
+                    localized: "\(computer.name) didn’t answer. New work still starts there once it’s back.")
             }
         }
     }

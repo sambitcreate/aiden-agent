@@ -44,7 +44,8 @@ struct AidenAudioLevelMeter: View {
     }
 
     var body: some View {
-        let heights = reduceMotion
+        let heights =
+            reduceMotion
             ? Self.stillHeights(levels: levels, count: barCount)
             : Self.barHeights(levels: levels, count: barCount)
         HStack(alignment: .center, spacing: barWidth * 0.75) {

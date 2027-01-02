@@ -54,7 +54,12 @@ func aidenBotActivitySupported(server: AidenServer?, installation: AidenInstalla
 /// the chat reopens a feed that opened without one
 /// (`AidenBotSessionModel.reopenFeed()`; Android parity).
 func aidenBotSessionFeedGrants(_ installation: AidenInstallation?) -> Set<AidenRemoteCapability> {
-    Set([AidenRemoteCapability.botCards, .botActivity, .botHandoffs, .botHandoffNotes, .botHandoffOnMac, .botImages, .botPeers, .botIssues, .botAccessRequests, .botPlans, .botAllowed, .approvalCards, .approvalPlainWords, .botSettingsChanges, .botSuggestions].filter { installation?.hasNegotiatedAccess(to: $0) == true })
+    Set(
+        [
+            AidenRemoteCapability.botCards, .botActivity, .botHandoffs, .botHandoffNotes, .botHandoffOnMac, .botImages,
+            .botPeers, .botIssues, .botAccessRequests, .botPlans, .botAllowed, .approvalCards, .approvalPlainWords,
+            .botSettingsChanges, .botSuggestions,
+        ].filter { installation?.hasNegotiatedAccess(to: $0) == true })
 }
 
 /// How a Bot chat is opened. A host advertising `bot-durable-session-v1`
@@ -133,8 +138,11 @@ protocol AidenBotSessionTransport: Sendable {
     ) async throws -> AidenAttachmentReference
     func removeBotAttachment(botId: String, attachmentId: String) async throws
     /// Revision 56: answer a plan with no private proposal fields.
-    func respondBotPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, idempotencyKey: UUID) async throws -> AidenBotPlanRespondReceipt
-    func answerBotAccessRequest(botId: String, waitId: String, request: AidenBotAccessAnswerRequest, idempotencyKey: UUID) async throws -> AidenBotAccessAnswerReceipt
+    func respondBotPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, idempotencyKey: UUID)
+        async throws -> AidenBotPlanRespondReceipt
+    func answerBotAccessRequest(
+        botId: String, waitId: String, request: AidenBotAccessAnswerRequest, idempotencyKey: UUID
+    ) async throws -> AidenBotAccessAnswerReceipt
     func answerBotHandoff(
         botId: String,
         waitId: String,
@@ -142,7 +150,8 @@ protocol AidenBotSessionTransport: Sendable {
         idempotencyKey: UUID
     ) async throws -> AidenBotHandoffAnswerReceipt
     /// Revision 37: bring a hand-off (a sign-in) forward on the Mac.
-    func openBotHandoffOnMac(botId: String, waitId: String, idempotencyKey: UUID) async throws -> AidenBotHandoffOpenOnMacReceipt
+    func openBotHandoffOnMac(botId: String, waitId: String, idempotencyKey: UUID) async throws
+        -> AidenBotHandoffOpenOnMacReceipt
     /// Revision 37: `POST /bots/{botId}/pause`.
     func pauseBot(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView
     /// Revision 37: `DELETE /bots/{botId}/pause`.
@@ -157,11 +166,14 @@ protocol AidenBotSessionTransport: Sendable {
         idempotencyKey: UUID
     ) async throws -> AidenBotIssueActReceipt
     /// Revision 61 (`bot:settings-changes`): Apply, Dismiss or Undo one settings change.
-    func respondBotSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision) async throws -> AidenBotSettingsChangeReceipt
+    func respondBotSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision)
+        async throws -> AidenBotSettingsChangeReceipt
     /// Revision 61 (`bot:suggestions`): answer a skill proposal.
-    func respondBotSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision) async throws -> AidenBotSkillProposalReceipt
+    func respondBotSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision)
+        async throws -> AidenBotSkillProposalReceipt
     /// Revision 61 (`bot:suggestions`): Keep or Not now on a proposed lesson.
-    func respondBotLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) async throws -> AidenBotLessonReceipt
+    func respondBotLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) async throws
+        -> AidenBotLessonReceipt
     /// Revision 61 (`bot:suggestions`): Undo on a Learned line.
     func removeBotLesson(botId: String, lessonId: String) async throws -> AidenBotLessonReceipt
     /// Revision 61 (`bot:suggestions`): Undo on a memory tidy-up receipt.
@@ -192,10 +204,14 @@ extension AidenBotSessionTransport {
     func removeBotAttachment(botId: String, attachmentId: String) async throws {}
 
     /// A transport without plans never sends a plan answer.
-    func respondBotPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, idempotencyKey: UUID) async throws -> AidenBotPlanRespondReceipt {
+    func respondBotPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, idempotencyKey: UUID)
+        async throws -> AidenBotPlanRespondReceipt
+    {
         throw AidenRemoteClientError.invalidResponse
     }
-    func answerBotAccessRequest(botId: String, waitId: String, request: AidenBotAccessAnswerRequest, idempotencyKey: UUID) async throws -> AidenBotAccessAnswerReceipt {
+    func answerBotAccessRequest(
+        botId: String, waitId: String, request: AidenBotAccessAnswerRequest, idempotencyKey: UUID
+    ) async throws -> AidenBotAccessAnswerReceipt {
         throw AidenRemoteClientError.invalidResponse
     }
     func answerBotHandoff(
@@ -207,7 +223,9 @@ extension AidenBotSessionTransport {
         throw AidenRemoteClientError.invalidResponse
     }
 
-    func openBotHandoffOnMac(botId: String, waitId: String, idempotencyKey: UUID) async throws -> AidenBotHandoffOpenOnMacReceipt {
+    func openBotHandoffOnMac(botId: String, waitId: String, idempotencyKey: UUID) async throws
+        -> AidenBotHandoffOpenOnMacReceipt
+    {
         throw AidenRemoteClientError.invalidResponse
     }
 
@@ -235,13 +253,19 @@ extension AidenBotSessionTransport {
     }
 
     /// A transport without revision 61 refuses its answers, as an older Mac does.
-    func respondBotSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision) async throws -> AidenBotSettingsChangeReceipt {
+    func respondBotSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision)
+        async throws -> AidenBotSettingsChangeReceipt
+    {
         throw AidenRemoteClientError.invalidResponse
     }
-    func respondBotSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision) async throws -> AidenBotSkillProposalReceipt {
+    func respondBotSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision)
+        async throws -> AidenBotSkillProposalReceipt
+    {
         throw AidenRemoteClientError.invalidResponse
     }
-    func respondBotLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) async throws -> AidenBotLessonReceipt {
+    func respondBotLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) async throws
+        -> AidenBotLessonReceipt
+    {
         throw AidenRemoteClientError.invalidResponse
     }
     func removeBotLesson(botId: String, lessonId: String) async throws -> AidenBotLessonReceipt {
@@ -527,7 +551,7 @@ struct AidenBotOutgoingMessage: Equatable, Identifiable, Sendable {
     fileprivate var takenBeforeVisit = false
 
     fileprivate var submissionId: String? {
-        if case let .sent(id) = status { return id }
+        if case .sent(let id) = status { return id }
         return nil
     }
 
@@ -637,7 +661,8 @@ final class AidenBotSessionCache {
 
     /// Stores the outbox when `owner` writes this chat; false when another model does.
     @discardableResult
-    func storeOutbox(_ outbox: [AidenBotOutgoingMessage], for key: AidenBotSessionKey, owner: ObjectIdentifier) -> Bool {
+    func storeOutbox(_ outbox: [AidenBotOutgoingMessage], for key: AidenBotSessionKey, owner: ObjectIdentifier) -> Bool
+    {
         guard owners[key] == nil || owners[key] == owner else { return false }
         owners[key] = owner
         outboxes[key] = outbox.isEmpty ? nil : outbox
@@ -771,9 +796,11 @@ actor AidenBotOutboxStore {
         if let root {
             self.root = root
         } else {
-            let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            let applicationSupport =
+                fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? fileManager.temporaryDirectory
-            self.root = applicationSupport
+            self.root =
+                applicationSupport
                 .appending(path: "AidenOnTheGo", directoryHint: .isDirectory)
                 .appending(path: "BotOutbox-v1", directoryHint: .isDirectory)
         }
@@ -816,8 +843,9 @@ actor AidenBotOutboxStore {
             return ([], true)
         }
         guard let envelope = try? JSONDecoder().decode(ReadEnvelope.self, from: data),
-              envelope.version == 1, envelope.instanceId == key.instanceId,
-              envelope.deviceId == key.deviceId, envelope.botID == key.botID else {
+            envelope.version == 1, envelope.instanceId == key.instanceId,
+            envelope.deviceId == key.deviceId, envelope.botID == key.botID
+        else {
             AidenDiagnostics.record(.cache, event: .cacheFailed, outcome: .degraded, code: .corruptData)
             setAside(url, for: key, keepingOriginal: false)
             return ([], true)
@@ -893,7 +921,7 @@ actor AidenBotOutboxStore {
         switch write {
         case .remove:
             remove(key)
-        case let .save(messages):
+        case .save(let messages):
             guard !revokedDevices.contains(Self.pairing(key)) else { return }
             save(messages, for: key)
         }
@@ -918,7 +946,8 @@ actor AidenBotOutboxStore {
                 connectionAttempts: message.connectionAttempts,
                 keepsKey: message.keepsKey,
                 // The entry it waited on goes with it too, as adopting it in memory does.
-                foreignSubmissionIDs: message.foreignSubmissionIDs.union(message.echoSubmissionID.map { [$0] } ?? []).sorted(),
+                foreignSubmissionIDs: message.foreignSubmissionIDs.union(message.echoSubmissionID.map { [$0] } ?? [])
+                    .sorted(),
                 attachments: message.attachments.isEmpty ? nil : message.attachments
             )
         }
@@ -954,9 +983,10 @@ actor AidenBotOutboxStore {
     }
 
     private func write(_ records: [Record], for key: AidenBotSessionKey) throws {
-        let data = try JSONEncoder().encode(Envelope(
-            version: 1, instanceId: key.instanceId, deviceId: key.deviceId, botID: key.botID, messages: records
-        ))
+        let data = try JSONEncoder().encode(
+            Envelope(
+                version: 1, instanceId: key.instanceId, deviceId: key.deviceId, botID: key.botID, messages: records
+            ))
         guard data.count <= Self.maxBytes else {
             // The chat refuses messages past this budget, so this keeps the last good file.
             AidenDiagnostics.record(.cache, event: .cacheFailed, outcome: .failed, code: .unknown)
@@ -967,13 +997,16 @@ actor AidenBotOutboxStore {
 
     /// Protected until first unlock, and never in a backup: what waits to reach the Mac stays on this device.
     private func writeProtected(_ data: Data, to url: URL) throws {
-        let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        let protection: [FileAttributeKey: Any] = [
+            .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+        ]
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true, attributes: protection)
         var excluded = URLResourceValues()
         excluded.isExcludedFromBackup = true
         var backupRoot = root
         try? backupRoot.setResourceValues(excluded)
-        try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: protection)
+        try fileManager.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: protection)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
@@ -1018,8 +1051,10 @@ actor AidenBotOutboxStore {
             return nil
         }
         // The Bot cache's date rules, so a made Bot reads back as the Mac sent it.
-        guard let envelope = try? JSONDecoder.aidenRemote().decode(CreateEnvelope.self, from: data), envelope.version == 1,
-              envelope.instanceId == instanceId, envelope.deviceId == deviceId else {
+        guard let envelope = try? JSONDecoder.aidenRemote().decode(CreateEnvelope.self, from: data),
+            envelope.version == 1,
+            envelope.instanceId == instanceId, envelope.deviceId == deviceId
+        else {
             AidenDiagnostics.record(.cache, event: .cacheFailed, outcome: .degraded, code: .corruptData)
             let aside = url.deletingPathExtension().appendingPathExtension("\(UUID().uuidString).unreadable")
             if (try? fileManager.moveItem(at: url, to: aside)) == nil {
@@ -1035,7 +1070,8 @@ actor AidenBotOutboxStore {
             try? fileManager.removeItem(at: url)
             return nil
         }
-        let lapsed = AidenBotPendingCreate(input: create.input, frozen: nil, createdAt: create.createdAt, lapsed: frozen.request)
+        let lapsed = AidenBotPendingCreate(
+            input: create.input, frozen: nil, createdAt: create.createdAt, lapsed: frozen.request)
         savePendingCreate(lapsed, instanceId: instanceId, deviceId: deviceId)
         return lapsed
     }
@@ -1045,13 +1081,17 @@ actor AidenBotOutboxStore {
     @discardableResult
     func savePendingCreate(_ create: AidenBotPendingCreate, instanceId: String, deviceId: String) -> Bool {
         knownDevices[instanceId, default: []].insert(deviceId)
-        guard !revokedDevices.contains(Self.pairing(AidenBotSessionKey(instanceId: instanceId, deviceId: deviceId, botID: ""))) else {
+        guard
+            !revokedDevices.contains(
+                Self.pairing(AidenBotSessionKey(instanceId: instanceId, deviceId: deviceId, botID: "")))
+        else {
             return false
         }
         do {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(CreateEnvelope(version: 1, instanceId: instanceId, deviceId: deviceId, create: create))
+            let data = try encoder.encode(
+                CreateEnvelope(version: 1, instanceId: instanceId, deviceId: deviceId, create: create))
             try writeProtected(data, to: pendingCreateURL(instanceId: instanceId, deviceId: deviceId))
             return true
         } catch {
@@ -1074,17 +1114,17 @@ enum AidenBotTranscriptRow: Equatable, Identifiable {
 
     var id: String {
         switch self {
-        case let .entry(entry): entry.id
-        case let .memoryUpdated(id, _): id
+        case .entry(let entry): entry.id
+        case .memoryUpdated(let id, _): id
         }
     }
 
     static func rows(for entries: [AidenBotSessionEntry]) -> [Self] {
         var rows: [Self] = []
         for entry in entries {
-            if case let .memoryUpdate(id, _, text) = entry {
+            if case .memoryUpdate(let id, _, let text) = entry {
                 let saved = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if case let .memoryUpdated(firstId, texts) = rows.last {
+                if case .memoryUpdated(let firstId, let texts) = rows.last {
                     guard !saved.isEmpty, !texts.contains(saved) else { continue }
                     rows[rows.count - 1] = .memoryUpdated(id: firstId, texts: texts + [saved])
                 } else {
@@ -1152,7 +1192,10 @@ private final class AidenBotRequestRace<T: Sendable>: @unchecked Sendable {
 
     /// The request and its timer are made in the same step as the cancelled
     /// check, so a cancel either comes first (nothing starts) or finds them.
-    func start(_ continuation: CheckedContinuation<T, Error>, limit: Duration, operation: @escaping @Sendable () async throws -> T) {
+    func start(
+        _ continuation: CheckedContinuation<T, Error>, limit: Duration,
+        operation: @escaping @Sendable () async throws -> T
+    ) {
         let alreadyCancelled = lock.withLock { () -> Bool in
             if cancelled { return true }
             self.continuation = continuation
@@ -1181,7 +1224,8 @@ private final class AidenBotRequestRace<T: Sendable>: @unchecked Sendable {
     }
 
     func cancel() {
-        let (waiting, work, timer) = lock.withLock { () -> (CheckedContinuation<T, Error>?, Task<Void, Never>?, Task<Void, Never>?) in
+        let (waiting, work, timer) = lock.withLock {
+            () -> (CheckedContinuation<T, Error>?, Task<Void, Never>?, Task<Void, Never>?) in
             cancelled = true
             let waiting = continuation
             continuation = nil
@@ -1345,7 +1389,12 @@ final class AidenBotSessionModel {
     private(set) var planError: String?
     private(set) var respondingPlanIds: Set<String> = []
     var plansSupported = false {
-        didSet { if plansSupported != oldValue { invalidatePlanResponses(); if !plansSupported { adoptPlan(nil) } } }
+        didSet {
+            if plansSupported != oldValue {
+                invalidatePlanResponses()
+                if !plansSupported { adoptPlan(nil) }
+            }
+        }
     }
     @ObservationIgnored private var planGeneration = 0
     @ObservationIgnored private var planWrites = 0
@@ -1567,7 +1616,9 @@ final class AidenBotSessionModel {
             entries = resolvedCache.transcript(for: cacheKey) ?? []
             hasOlderEntries = resolvedCache.transcriptHasOlder(for: cacheKey)
             let now = now()
-            outbox = resolvedCache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
+            outbox = resolvedCache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map {
+                Self.adopted($0, now: now)
+            }
         }
     }
 
@@ -1750,7 +1801,8 @@ final class AidenBotSessionModel {
     func statusLine(nowMs: Int) -> AidenBotStatusLine? {
         guard statusLineTicks else { return nil }
         func line(_ phase: String, elapsed: String? = nil) -> AidenBotStatusLine {
-            AidenBotStatusLine(display: AidenBotActivityPhase.display(phase: phase, wording: wording, app: nil), elapsed: elapsed)
+            AidenBotStatusLine(
+                display: AidenBotActivityPhase.display(phase: phase, wording: wording, app: nil), elapsed: elapsed)
         }
         // A message just sent says "Getting ready" at once, before the Mac's state catches up.
         guard isRunning else { return line(isStreamDown ? "reconnecting" : "preparing") }
@@ -1776,12 +1828,13 @@ final class AidenBotSessionModel {
     /// `listen()`, whose opening SSE frame delivers the authoritative snapshot.
     func hydrateLocalState() async {
         if let botCache, !hasLoaded, entries.isEmpty, let cacheKey, isOwnerLive(),
-           let saved = await botCache.loadSession(
-               instanceId: cacheKey.instanceId,
-               deviceId: cacheKey.deviceId,
-               botId: cacheKey.botID
-           ),
-           !hasLoaded, entries.isEmpty, isOwnerLive() {
+            let saved = await botCache.loadSession(
+                instanceId: cacheKey.instanceId,
+                deviceId: cacheKey.deviceId,
+                botId: cacheKey.botID
+            ),
+            !hasLoaded, entries.isEmpty, isOwnerLive()
+        {
             entries = saved.entries
             hasOlderEntries = saved.hasOlder
             epoch = saved.epoch
@@ -1801,8 +1854,9 @@ final class AidenBotSessionModel {
     func wakeForForeground(graceDuration: Duration = .milliseconds(1500)) {
         let now = ContinuousClock.now
         if let lastWakeAt,
-           !currentFeedDeliveredFrame,
-           now < lastWakeAt.advanced(by: .milliseconds(500)) {
+            !currentFeedDeliveredFrame,
+            now < lastWakeAt.advanced(by: .milliseconds(500))
+        {
             return
         }
         lastWakeAt = now
@@ -1877,8 +1931,9 @@ final class AidenBotSessionModel {
                 firstFrameWatchdog = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: delay)
                     guard !Task.isCancelled, let self, !self.released,
-                          self.isOwnerLive(), !self.hasLiveSnapshot,
-                          !self.attemptedFallbackSnapshot else { return }
+                        self.isOwnerLive(), !self.hasLiveSnapshot,
+                        !self.attemptedFallbackSnapshot
+                    else { return }
                     self.attemptedFallbackSnapshot = true
                     if await self.fetchSnapshot() {
                         await self.runFlush()
@@ -1978,14 +2033,16 @@ final class AidenBotSessionModel {
     }
 
     /// One connection of the feed, which `reopenFeed()` can end.
-    private func openFeedConnection() -> (generation: UInt64, stream: AsyncThrowingStream<AidenBotSessionEvent, Error>) {
+    private func openFeedConnection() -> (generation: UInt64, stream: AsyncThrowingStream<AidenBotSessionEvent, Error>)
+    {
         feedConnectionGeneration &+= 1
         let generation = feedConnectionGeneration
-        let lastEventId: String? = if hasLiveSnapshot, resumeCursorRequiresGeneration == nil, let epoch, !epoch.isEmpty, seq > 0 {
-            "\(epoch):\(seq)"
-        } else {
-            nil
-        }
+        let lastEventId: String? =
+            if hasLiveSnapshot, resumeCursorRequiresGeneration == nil, let epoch, !epoch.isEmpty, seq > 0 {
+                "\(epoch):\(seq)"
+            } else {
+                nil
+            }
         let feed = transport.botSessionEvents(botId: botID, lastEventId: lastEventId)
         let stream = AsyncThrowingStream<AidenBotSessionEvent, Error> { continuation in
             let forwarding = Task {
@@ -2017,7 +2074,7 @@ final class AidenBotSessionModel {
         guard isOwnerLive() else { return .closed }
         guard event.botId == botID else { return .ignored }
         if case .closed = event.kind { return .closed }
-        if case let .snapshot(session) = event.kind {
+        if case .snapshot(let session) = event.kind {
             // First frame of a connection, or mid-stream after the host
             // rewrote history: either way it replaces everything.
             apply(snapshot: session, authoritative: true)
@@ -2034,9 +2091,9 @@ final class AidenBotSessionModel {
         switch event.kind {
         case .snapshot:
             break
-        case let .partial(text):
+        case .partial(let text):
             partial = text.isEmpty ? nil : text
-        case let .entry(entry):
+        case .entry(let entry):
             // Upsert by id: the host re-sends an entry when it changes (an
             // answer marked interrupted, a connect card that got connected).
             if let index = entries.firstIndex(where: { $0.id == entry.id }) {
@@ -2049,7 +2106,7 @@ final class AidenBotSessionModel {
                 }
                 // A new assistant answer replaces the streamed partial. Other
                 // entries leave it alone; the host clears it with `partial ""`.
-                if case let .message(message) = entry, message.role == .assistant {
+                if case .message(let message) = entry, message.role == .assistant {
                     partial = nil
                     approvalAnsweredButton = nil
                 }
@@ -2058,43 +2115,45 @@ final class AidenBotSessionModel {
         case .unknownEntry:
             // A newer Mac's entry type: the sequence advances, nothing renders.
             break
-        case let .state(view):
+        case .state(let view):
             setStateView(view)
-        case let .question(next):
+        case .question(let next):
             question = next
             questionWrites += 1
-        case let .approval(next):
+        case .approval(let next):
             retainedApprovalKeys = retainedApprovalKeys.filter { next != nil && $0.key.hasPrefix("\(next!.waitId):") }
             approvalSuccessNotice = nil
             approval = next
             if next != nil { approvalAnsweredButton = nil }
             approvalWrites += 1
-        case let .activity(next):
+        case .activity(let next):
             activity = next
             if next == nil { approvalAnsweredButton = nil }
             // The Mac's own word now stands for a Stop or Resume it has heard,
             // and a new run (another `startedAt`, or a first activity after a Stop
             // pressed before any) has nothing to stop.
-            if stopIntent == .acknowledged || (next != nil && (stopStartedAt == nil || next?.startedAt != stopStartedAt)) {
+            if stopIntent == .acknowledged
+                || (next != nil && (stopStartedAt == nil || next?.startedAt != stopStartedAt))
+            {
                 stopIntent = .none
             }
             if let next, let stopStartedAt, next.startedAt != stopStartedAt { stopRequestedThisTurn = false }
             // Any frame after the tap is the Mac's word on the resumed run.
             if next != nil { resumeIntent = .none }
-        case let .queued(next):
+        case .queued(let next):
             queued = next
-        case let .handoff(next):
+        case .handoff(let next):
             let previous = handoff?.waitId
             handoff = next
             handoffWrites += 1
             if next?.waitId != handoffMacPrompt?.waitId { handoffMacPrompt = nil }
             if let next, next.waitId != previous { onHandoffArrived?(next) }
-        case let .plan(next):
+        case .plan(let next):
             adoptPlan(plansSupported ? next : nil)
-        case let .accessRequest(next):
+        case .accessRequest(let next):
             accessRequest = next
             accessRequestWrites += 1
-        case let .issues(next):
+        case .issues(let next):
             issues = next
             issueWrites += 1
         case .closed:
@@ -2176,7 +2235,9 @@ final class AidenBotSessionModel {
         revealPartialNow()
         setStateView(session.stateView)
         question = session.question
-        retainedApprovalKeys = retainedApprovalKeys.filter { session.approval != nil && $0.key.hasPrefix("\(session.approval!.waitId):") }
+        retainedApprovalKeys = retainedApprovalKeys.filter {
+            session.approval != nil && $0.key.hasPrefix("\(session.approval!.waitId):")
+        }
         approvalSuccessNotice = nil
         approval = session.approval
         handoff = session.handoff
@@ -2271,7 +2332,10 @@ final class AidenBotSessionModel {
                         }
                     }
                 } else if message.queuedID == nil,
-                          let match = queued.first(where: { !claimedQueued.contains($0.submissionId) && $0.text == message.text }) {
+                    let match = queued.first(where: {
+                        !claimedQueued.contains($0.submissionId) && $0.text == message.text
+                    })
+                {
                     // The Queued frame can beat the receipt.
                     claimedQueued.insert(match.submissionId)
                     message.queuedID = match.submissionId
@@ -2286,16 +2350,20 @@ final class AidenBotSessionModel {
     private func echoEntry(for message: AidenBotOutgoingMessage, owned: Set<String>) -> AidenBotSessionMessage? {
         var byText: AidenBotSessionMessage?
         for entry in entries {
-            guard case let .message(sent) = entry, sent.role == .user, !claimedEntries.contains(sent.id) else { continue }
+            guard case .message(let sent) = entry, sent.role == .user, !claimedEntries.contains(sent.id) else {
+                continue
+            }
             if let id = message.submissionId, sent.submissionId == id { return sent }
             guard byText == nil, !message.baseline.contains(sent.id),
-                  sent.text.trimmingCharacters(in: .whitespacesAndNewlines) == message.text else { continue }
+                sent.text.trimmingCharacters(in: .whitespacesAndNewlines) == message.text
+            else { continue }
             if let theirs = sent.submissionId {
                 // An entry that names its submission belongs to that submission. Only a request
                 // still unsettled may wait on one (its receipt says whose it is); a failed one
                 // never takes it.
                 if message.submissionId != nil || message.status == .failed || owned.contains(theirs)
-                    || message.foreignSubmissionIDs.contains(theirs) {
+                    || message.foreignSubmissionIDs.contains(theirs)
+                {
                     continue
                 }
             }
@@ -2356,10 +2424,14 @@ final class AidenBotSessionModel {
     /// store keeps one ordered writer per chat.
     private func outboxDidChange() {
         guard let cacheKey, !released, isOwnerLive(),
-              cache.storeOutbox(outbox, for: cacheKey, owner: ObjectIdentifier(self)) else { return }
+            cache.storeOutbox(outbox, for: cacheKey, owner: ObjectIdentifier(self))
+        else { return }
         // A write before the restore would replace the previous launch's file. The first change starts the
         // restore, which writes the merged outbox once.
-        guard outboxRestored else { startRestore(); return }
+        guard outboxRestored else {
+            startRestore()
+            return
+        }
         outboxStore?.submit(.save(outbox), for: cacheKey)
     }
 
@@ -2367,7 +2439,8 @@ final class AidenBotSessionModel {
     /// since messages sent before the restore exist nowhere else.
     private func writeRestoredOutbox(_ cacheKey: AidenBotSessionKey) {
         guard let outboxStore, !outbox.isEmpty, isOwnerLive(),
-              cache.storeOutbox(outbox, for: cacheKey, owner: ObjectIdentifier(self)) else { return }
+            cache.storeOutbox(outbox, for: cacheKey, owner: ObjectIdentifier(self))
+        else { return }
         outboxStore.submit(.save(outbox), for: cacheKey)
     }
 
@@ -2426,7 +2499,9 @@ final class AidenBotSessionModel {
     /// The oldest unsettled message, unless it waits for a retry: nothing
     /// overtakes it, so messages reach the Mac in the order they were sent.
     private func nextToDeliver() -> UUID? {
-        guard isConnected, !released, isOwnerLive(), let head = outbox.first(where: { $0.status == .sending }), !head.deferred else {
+        guard isConnected, !released, isOwnerLive(), let head = outbox.first(where: { $0.status == .sending }),
+            !head.deferred
+        else {
             return nil
         }
         return head.key
@@ -2459,7 +2534,8 @@ final class AidenBotSessionModel {
             return
         }
         if outbox[index].request == nil,
-           outbox[index].attachments.contains(where: { $0.expiresAt <= now() }) {
+            outbox[index].attachments.contains(where: { $0.expiresAt <= now() })
+        {
             // Never sent, and its uploads are gone from the Mac: sending would only be
             // refused, so it asks for them again instead.
             releaseEcho(at: index)
@@ -2473,11 +2549,13 @@ final class AidenBotSessionModel {
             request = frozen
         } else {
             let whenBusy = offersBusyModes ? outbox[index].mode : nil
-            guard let made = try? AidenBotMessageRequest(
-                text: outbox[index].text,
-                whenBusy: whenBusy,
-                attachmentIds: outbox[index].attachments.map(\.id)
-            ) else {
+            guard
+                let made = try? AidenBotMessageRequest(
+                    text: outbox[index].text,
+                    whenBusy: whenBusy,
+                    attachmentIds: outbox[index].attachments.map(\.id)
+                )
+            else {
                 outbox[index].status = .failed
                 return
             }
@@ -2516,7 +2594,8 @@ final class AidenBotSessionModel {
             // as it was, with no try spent, for the next visit or connection. The
             // cancelled request may still have arrived.
             guard !released, !(error is CancellationError), !Task.isCancelled,
-                  let current = outbox.firstIndex(where: { $0.key == key }) else { return }
+                let current = outbox.firstIndex(where: { $0.key == key })
+            else { return }
             if Self.isAccessLoss(error) {
                 purgeForAccessLoss()
                 return
@@ -2529,7 +2608,7 @@ final class AidenBotSessionModel {
                 echoed: outbox[current].echoed,
                 echoNamesSubmission: outbox[current].echoSubmissionID != nil
             )
-            if case let .refused(attachmentsGone) = step {
+            if case .refused(let attachmentsGone) = step {
                 // Refused outright (R22): the Mac answered this key without running it,
                 // and replays that answer for as long as it keeps the key, so Try again
                 // is a new request with a new key, as on Android.
@@ -2580,7 +2659,7 @@ final class AidenBotSessionModel {
 
     /// The Mac refused the message because a staged upload expired or was already used.
     private static func isLostAttachment(_ error: Error) -> Bool {
-        guard case let AidenRemoteClientError.server(_, body) = error else { return false }
+        guard case AidenRemoteClientError.server(_, let body) = error else { return false }
         return ["handle_expired", "handle_invalid"].contains(body.code.rawValue)
     }
 
@@ -2678,7 +2757,8 @@ final class AidenBotSessionModel {
         defer { inFlight.remove(.answerQuestion) }
         do {
             _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotQuestion(botId: botID, waitId: waitId, request: response, idempotencyKey: key)
+                try await transport.answerBotQuestion(
+                    botId: botID, waitId: waitId, request: response, idempotencyKey: key)
             }
             retainedQuestion = nil
         } catch {
@@ -2705,15 +2785,20 @@ final class AidenBotSessionModel {
         guard canAnswerApproval, !released, let current = approval else { return }
         if let card = current.card {
             // Revision 61: only what a button offers, with its scope.
-            guard let button = card.buttons.first(where: {
-                $0.decision == decision && ($0.decision == .deny || $0.offeredScope == (scope ?? .once))
-            }), button.decision == .deny || sendableScopes(for: current).contains(button.offeredScope) else { return }
+            guard
+                let button = card.buttons.first(where: {
+                    $0.decision == decision && ($0.decision == .deny || $0.offeredScope == (scope ?? .once))
+                }), button.decision == .deny || sendableScopes(for: current).contains(button.offeredScope)
+            else { return }
             await sendApprovalAnswer(current, decision: decision, scope: button.requestScope, answered: button)
             return
         }
         if decision == .allow && !current.canAllow { return }
         let chosenScope: AidenApprovalScope? = scope == .always ? .always : nil
-        guard scope == nil || scope == .once || (decision == .allow && allowedSupported && current.alwaysCount != nil && scope == .always) else { return }
+        guard
+            scope == nil || scope == .once
+                || (decision == .allow && allowedSupported && current.alwaysCount != nil && scope == .always)
+        else { return }
         await sendApprovalAnswer(current, decision: decision, scope: chosenScope, answered: nil)
     }
 
@@ -2721,14 +2806,16 @@ final class AidenBotSessionModel {
     /// once, and Always only with `bot:allowed` when the Mac offers it, either
     /// on the typed card (any eligible card) or with the older approval count.
     func sendableScopes(for approval: AidenRemoteBotApproval) -> Set<AidenApprovalScope> {
-        let cardOffersAlways = approval.card?.buttons.contains { $0.decision == .allow && $0.offeredScope == .always } == true
+        let cardOffersAlways =
+            approval.card?.buttons.contains { $0.decision == .allow && $0.offeredScope == .always } == true
         return allowedSupported && (approval.alwaysCount != nil || cardOffersAlways) ? [.once, .always] : [.once]
     }
 
     /// Revision 61: answers with one of the card's buttons, exactly as offered.
     func answerApproval(button: AidenApprovalCardButton) async {
         guard let current = approval, let card = current.card, card.buttons.contains(button),
-              button.decision == .deny || sendableScopes(for: current).contains(button.offeredScope) else { return }
+            button.decision == .deny || sendableScopes(for: current).contains(button.offeredScope)
+        else { return }
         await answerApproval(button.decision, scope: button.decision == .allow ? button.offeredScope : nil)
     }
 
@@ -2750,7 +2837,8 @@ final class AidenBotSessionModel {
         defer { if generation == approvalGeneration { inFlight.remove(.answerApproval) } }
         do {
             _ = try await aidenBotWithin(requestLimit) { [transport] in
-                try await transport.respondToApproval(id: current.waitId, decision: decision, scope: chosenScope, idempotencyKey: key)
+                try await transport.respondToApproval(
+                    id: current.waitId, decision: decision, scope: chosenScope, idempotencyKey: key)
             }
             guard generation == approvalGeneration, !released else { return }
             retainedApprovalKeys[action] = nil
@@ -2760,8 +2848,11 @@ final class AidenBotSessionModel {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedApprovalKeys[action] = nil }
             // Nothing the phone sent landed, so the answered line goes either way.
             approvalAnsweredButton = nil
-            if case let AidenRemoteClientError.server(_, body) = error,
-               ["approval_expired", "approval_already_resolved"].contains(body.code.rawValue) { return }
+            if case AidenRemoteClientError.server(_, let body) = error,
+                ["approval_expired", "approval_already_resolved"].contains(body.code.rawValue)
+            {
+                return
+            }
             if approvalWrites == mark { approval = current }
             if error is CancellationError { return }
             errorMessage = "That answer wasn’t sent. Please try again."
@@ -2800,10 +2891,11 @@ final class AidenBotSessionModel {
     /// Returns false when the action was refused or not sent.
     @discardableResult
     func actOnIssue(_ issue: AidenRemoteBotIssue, action: AidenBotIssueAction) async -> Bool {
+        let request = AidenBotIssueActRequest(action: action)
         guard canActOnIssue, !issue.resolved,
-              issues.contains(where: { $0.id == issue.id && !$0.resolved }),
-              issue.actions.contains(where: { $0 == action }),
-              let request = try? AidenBotIssueActRequest(action: action) else { return false }
+            issues.contains(where: { $0.id == issue.id && !$0.resolved }),
+            issue.actions.contains(where: { $0 == action })
+        else { return false }
         let settles = action.kind != .openChat
         let actionKey = "\(issue.id):\(action.kind.rawValue):\(action.routineId ?? "")"
         let key: UUID
@@ -2846,8 +2938,9 @@ final class AidenBotSessionModel {
             return true
         } catch {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedIssueActions[actionKey] = nil }
-            if case let AidenRemoteClientError.server(_, body) = error,
-               ["operation_stale", "invalid_request"].contains(body.code.rawValue) {
+            if case AidenRemoteClientError.server(_, let body) = error,
+                ["operation_stale", "invalid_request"].contains(body.code.rawValue)
+            {
                 restore()
                 errorMessage = AidenBotSessionCopy.issueStale
                 return false
@@ -2899,20 +2992,25 @@ final class AidenBotSessionModel {
         do {
             let request = AidenBotPlanRespondRequest(decision: decision)
             let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.respondBotPlan(botId: botID, planId: shown.planId, request: request, idempotencyKey: key)
+                try await transport.respondBotPlan(
+                    botId: botID, planId: shown.planId, request: request, idempotencyKey: key)
             }
             guard generation == planGeneration, !released else { return false }
-            guard receipt.planId == shown.planId, receipt.status != .pending else { throw AidenRemoteClientError.invalidResponse }
+            guard receipt.planId == shown.planId, receipt.status != .pending else {
+                throw AidenRemoteClientError.invalidResponse
+            }
             if planWrites == mark { planKeys[action] = nil }
             return true
         } catch {
             guard generation == planGeneration, !released, planWrites == mark, plan == shown else { return false }
-            if case let AidenRemoteClientError.server(status, body) = error, status == 409 && body.code.rawValue == "plan_expired" {
+            if case AidenRemoteClientError.server(let status, let body) = error,
+                status == 409 && body.code.rawValue == "plan_expired"
+            {
                 adoptPlan(nil)
                 return false
             }
             // A received refusal is final for this attempt. Network/5xx/invalid receipts keep the key.
-            if case let AidenRemoteClientError.server(status, _) = error, status < 500 { planKeys[action] = nil }
+            if case AidenRemoteClientError.server(let status, _) = error, status < 500 { planKeys[action] = nil }
             planError = "That answer wasn't sent. Please try again."
             return false
         }
@@ -2938,7 +3036,8 @@ final class AidenBotSessionModel {
         defer { inFlight.remove(.answerAccessRequest) }
         do {
             let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotAccessRequest(botId: botID, waitId: shown.waitId, request: request, idempotencyKey: key)
+                try await transport.answerBotAccessRequest(
+                    botId: botID, waitId: shown.waitId, request: request, idempotencyKey: key)
             }
             retainedAccessAnswers.removeAll()
             if accessRequest?.waitId == shown.waitId { accessRequest = nil }
@@ -2946,7 +3045,7 @@ final class AidenBotSessionModel {
             return true
         } catch {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedAccessAnswers[action] = nil }
-            if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "access_request_expired" {
+            if case AidenRemoteClientError.server(_, let body) = error, body.code.rawValue == "access_request_expired" {
                 if accessRequest?.waitId == shown.waitId { accessRequest = nil }
                 errorMessage = "That card was already answered or closed."
                 return false
@@ -2987,7 +3086,8 @@ final class AidenBotSessionModel {
         // A card that takes no note is answered bare: a code typed as a note never leaves the phone.
         if !trimmed.isEmpty, !shown.takesNote { return false }
         guard trimmed.unicodeScalars.count <= AidenBotHandoffWire.maxNoteLength,
-              let request = try? AidenBotHandoffAnswerRequest(outcome: outcome, note: trimmed.isEmpty ? nil : trimmed) else {
+            let request = try? AidenBotHandoffAnswerRequest(outcome: outcome, note: trimmed.isEmpty ? nil : trimmed)
+        else {
             errorMessage = AidenBotSessionCopy.handoffNoteTooLong
             return false
         }
@@ -3005,13 +3105,14 @@ final class AidenBotSessionModel {
         defer { inFlight.remove(.answerHandoff) }
         do {
             _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotHandoff(botId: botID, waitId: waitId, request: request, idempotencyKey: key)
+                try await transport.answerBotHandoff(
+                    botId: botID, waitId: waitId, request: request, idempotencyKey: key)
             }
             retainedHandoff = nil
             return true
         } catch {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedHandoff = nil }
-            if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "handoff_expired" {
+            if case AidenRemoteClientError.server(_, let body) = error, body.code.rawValue == "handoff_expired" {
                 // Answered elsewhere or withdrawn: the card stays gone.
                 errorMessage = AidenBotSessionCopy.handoffExpired
                 return false
@@ -3032,7 +3133,8 @@ final class AidenBotSessionModel {
     func answerHandoffFromComposer(_ text: String, connected: Bool) async -> Bool {
         guard composerAnswersHandoff, connected, canAnswerHandoff else { return false }
         if !pendingAttachments.isEmpty {
-            errorMessage = pendingAttachments.contains { $0.kind == .image }
+            errorMessage =
+                pendingAttachments.contains { $0.kind == .image }
                 ? AidenBotSessionCopy.handoffPhotosWait
                 : AidenBotSessionCopy.handoffFilesWait
             return false
@@ -3061,12 +3163,13 @@ final class AidenBotSessionModel {
             }
             retainedHandoffOpen = nil
             if handoff?.waitId == waitId {
-                handoffMacPrompt = AidenBotHandoffMacPrompt(waitId: waitId, opened: receipt.opened, signIn: shown.kind == .signIn)
+                handoffMacPrompt = AidenBotHandoffMacPrompt(
+                    waitId: waitId, opened: receipt.opened, signIn: shown.kind == .signIn)
             }
         } catch {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedHandoffOpen = nil }
             if error is CancellationError { return }
-            if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "handoff_expired" {
+            if case AidenRemoteClientError.server(_, let body) = error, body.code.rawValue == "handoff_expired" {
                 if handoff?.waitId == waitId { handoff = nil }
                 errorMessage = AidenBotSessionCopy.handoffExpired
                 return
@@ -3099,8 +3202,9 @@ final class AidenBotSessionModel {
         // The staged photos and files go with it, and only with it.
         let attachments = pendingAttachments
         guard canSend, !composerHeldForPlan, !isPreparingAttachments,
-              (try? AidenBotMessageRequest(text: text, attachmentIds: attachments.map(\.id))) != nil,
-              enqueue(text, mode: offersBusyModes ? mode ?? .queue : nil, retryOf: nil, attachments: attachments) else { return false }
+            (try? AidenBotMessageRequest(text: text, attachmentIds: attachments.map(\.id))) != nil,
+            enqueue(text, mode: offersBusyModes ? mode ?? .queue : nil, retryOf: nil, attachments: attachments)
+        else { return false }
         pendingAttachments = []
         for attachment in attachments {
             attachmentImages[attachment.id] = nil
@@ -3122,7 +3226,9 @@ final class AidenBotSessionModel {
     }
 
     /// Whether the + can open now: the Mac takes attachments and nothing is uploading.
-    var canAttach: Bool { attachmentsSupported && canSend && handoff == nil && !isPreparingAttachments && attachmentCapacity > 0 }
+    var canAttach: Bool {
+        attachmentsSupported && canSend && handoff == nil && !isPreparingAttachments && attachmentCapacity > 0
+    }
 
     /// Prepares each picked item and stages it on the Mac, in order, up to the
     /// room left. Returns how many couldn't be added; the rest stay ready to send.
@@ -3197,7 +3303,8 @@ final class AidenBotSessionModel {
     /// A late report from an earlier upload or batch never moves the bar back.
     private func recordUploadProgress(_ fraction: Double, index: Int, id: UUID) {
         guard uploadProgressID == id, let current = uploadProgress, current.index == index,
-              let next = current.advanced(to: fraction) else { return }
+            let next = current.advanced(to: fraction)
+        else { return }
         uploadProgress = next
     }
 
@@ -3315,7 +3422,8 @@ final class AidenBotSessionModel {
 
                 var fallbackPreview: UIImage?
                 if attachmentStagingStore.item(for: item.id)?.previewImage == nil,
-                   case let .image(_, _, data) = upload {
+                    case .image(_, _, let data) = upload
+                {
                     fallbackPreview = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data)
                 }
                 if attachmentStagingStore.isCancelled(item.id) {
@@ -3328,7 +3436,7 @@ final class AidenBotSessionModel {
                     return batch.count
                 }
 
-                if case let .image(_, _, data) = upload { attachmentImages[reference.id] = data }
+                if case .image(_, _, let data) = upload { attachmentImages[reference.id] = data }
                 attachmentStagingStore.promote(
                     stagingID: item.id,
                     to: reference.id,
@@ -3351,7 +3459,8 @@ final class AidenBotSessionModel {
             }
         }
         if failures > 0 {
-            errorMessage = failures == 1
+            errorMessage =
+                failures == 1
                 ? "One attachment couldn’t be added. The others are ready to send."
                 : "\(failures) attachments couldn’t be added. The others are ready to send."
         }
@@ -3403,14 +3512,14 @@ final class AidenBotSessionModel {
                     return items.count
                 }
                 var preview: UIImage?
-                if case let .image(_, _, data) = upload {
+                if case .image(_, _, let data) = upload {
                     preview = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data)
                 }
                 if Task.isCancelled || released {
                     await removeBotAttachmentDetached(reference.id)
                     return items.count
                 }
-                if case let .image(_, _, data) = upload {
+                if case .image(_, _, let data) = upload {
                     attachmentImages[reference.id] = data
                     if let preview {
                         attachmentStagingStore.rememberPreview(preview, for: reference.id)
@@ -3425,7 +3534,8 @@ final class AidenBotSessionModel {
             }
         }
         if failures > 0 {
-            errorMessage = failures == 1
+            errorMessage =
+                failures == 1
                 ? "One attachment couldn’t be added. The others are ready to send."
                 : "\(failures) attachments couldn’t be added. The others are ready to send."
         }
@@ -3484,16 +3594,17 @@ final class AidenBotSessionModel {
             errorMessage = Self.outboxFull
             return false
         }
-        outbox.append(AidenBotOutgoingMessage(
-            key: UUID(),
-            text: text,
-            mode: mode,
-            enqueuedWhileRunning: isRunning,
-            retryOf: retryOf,
-            createdAt: now(),
-            status: .sending,
-            attachments: attachments
-        ))
+        outbox.append(
+            AidenBotOutgoingMessage(
+                key: UUID(),
+                text: text,
+                mode: mode,
+                enqueuedWhileRunning: isRunning,
+                retryOf: retryOf,
+                createdAt: now(),
+                status: .sending,
+                attachments: attachments
+            ))
         return true
     }
 
@@ -3502,7 +3613,8 @@ final class AidenBotSessionModel {
     @discardableResult
     func retrySend(_ id: String) async -> Bool {
         guard let index = outbox.firstIndex(where: { $0.id == id }), outbox[index].status == .failed,
-              !attachmentsExpired(outbox[index]) else { return false }
+            !attachmentsExpired(outbox[index])
+        else { return false }
         if !outbox[index].keepsKey {
             outbox[index].key = UUID()
             outbox[index].request = nil
@@ -3538,7 +3650,9 @@ final class AidenBotSessionModel {
     /// composer's new text: its words ahead of anything already typed, so
     /// neither is lost and the files can be attached again.
     func reattach(_ id: String, into draft: String) -> String? {
-        guard let index = outbox.firstIndex(where: { $0.id == id }), attachmentsExpired(outbox[index]) else { return nil }
+        guard let index = outbox.firstIndex(where: { $0.id == id }), attachmentsExpired(outbox[index]) else {
+            return nil
+        }
         let words = outbox.remove(at: index).text
         let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if typed.isEmpty { return words }
@@ -3554,10 +3668,11 @@ final class AidenBotSessionModel {
     /// The newest entry when it is a failed turn that can be sent again, and no
     /// Retry of it is on its way.
     var retryableFailedTurn: AidenBotFailedTurn? {
-        guard case let .failedTurn(turn) = entries.last,
-              let text = turn.retryText,
-              (try? AidenBotMessageRequest(text: text)) != nil,
-              !outbox.contains(where: { $0.retryOf == turn.id && $0.status != .failed }) else { return nil }
+        guard case .failedTurn(let turn) = entries.last,
+            let text = turn.retryText,
+            (try? AidenBotMessageRequest(text: text)) != nil,
+            !outbox.contains(where: { $0.retryOf == turn.id && $0.status != .failed })
+        else { return nil }
         return turn
     }
 
@@ -3587,28 +3702,43 @@ final class AidenBotSessionModel {
         }
         if modelsSupported {
             guard let resumeModel else { return }
-            if let key = retainedKeys[.resume] { resumeModel.adoptOrdinaryPending(key: key, createdAt: retainedKeyDates[.resume] ?? .distantPast) }
+            if let key = retainedKeys[.resume] {
+                resumeModel.adoptOrdinaryPending(key: key, createdAt: retainedKeyDates[.resume] ?? .distantPast)
+            }
             let replayingUnknown = resumeModel.pending != nil
             let writes = stateWrites
             if let view = await resumeModel.request() {
                 retainedKeys[.resume] = nil
                 retainedKeyDates[.resume] = nil
-                if replayingUnknown { await reconcileResumeReplay() }
-                else if stateWrites == writes { setStateView(view); resumeIntent = .acknowledged }
+                if replayingUnknown {
+                    await reconcileResumeReplay()
+                } else if stateWrites == writes {
+                    setStateView(view)
+                    resumeIntent = .acknowledged
+                }
             }
-            if let message = resumeModel.message { errorMessage = message; resumeModel.message = nil }
+            if let message = resumeModel.message {
+                errorMessage = message
+                resumeModel.message = nil
+            }
             return
         }
         let replayingUnknown = retainedKeys[.resume] != nil
         resumeIntent = replayingUnknown ? .none : .requested
-        let resumed = await perform(.resume,
+        let resumed = await perform(
+            .resume,
             optimistic: replayingUnknown ? nil : (try? AidenBotSessionStateView(state: .running)),
-            appliesReply: !replayingUnknown) { [transport, botID] key in
+            appliesReply: !replayingUnknown
+        ) { [transport, botID] key in
             try await transport.resumeBotSession(botId: botID, idempotencyKey: key)
         }
-        if resumed, replayingUnknown { await reconcileResumeReplay() }
-        else if !resumed { resumeIntent = .none }
-        else if resumeIntent == .requested { resumeIntent = .acknowledged }
+        if resumed, replayingUnknown {
+            await reconcileResumeReplay()
+        } else if !resumed {
+            resumeIntent = .none
+        } else if resumeIntent == .requested {
+            resumeIntent = .acknowledged
+        }
     }
 
     /// A replay proves the original action settled, but its cached state can
@@ -3624,13 +3754,20 @@ final class AidenBotSessionModel {
             let session = try await aidenBotWithin(requestLimit) { [transport, botID] in
                 try await transport.botSession(botId: botID)
             }
-            guard resumeVisitIsActive, !released, resumeVisitGeneration == visit, purgeGeneration == purge else { return }
+            guard resumeVisitIsActive, !released, resumeVisitGeneration == visit, purgeGeneration == purge else {
+                return
+            }
             guard session.botId == botID else { throw AidenRemoteClientError.invalidResponse }
             errorMessage = nil
             apply(snapshot: session, wakesOutbox: false)
         } catch {
-            guard resumeVisitIsActive, !released, resumeVisitGeneration == visit, purgeGeneration == purge else { return }
-            if Self.isAccessLoss(error) { purgeForAccessLoss(); return }
+            guard resumeVisitIsActive, !released, resumeVisitGeneration == visit, purgeGeneration == purge else {
+                return
+            }
+            if Self.isAccessLoss(error) {
+                purgeForAccessLoss()
+                return
+            }
             errorMessage = "The earlier Resume was confirmed, but the current chat state couldn’t be refreshed."
         }
     }
@@ -3641,8 +3778,14 @@ final class AidenBotSessionModel {
             return
         }
         let writes = stateWrites
-        if let view = await resumeModel.confirm(), stateWrites == writes { setStateView(view); resumeIntent = .acknowledged }
-        if let message = resumeModel.message { errorMessage = message; resumeModel.message = nil }
+        if let view = await resumeModel.confirm(), stateWrites == writes {
+            setStateView(view)
+            resumeIntent = .acknowledged
+        }
+        if let message = resumeModel.message {
+            errorMessage = message
+            resumeModel.message = nil
+        }
     }
 
     /// Dismiss clears the paused card at once and brings it back if the Mac didn't take it (R18).
@@ -3702,7 +3845,8 @@ final class AidenBotSessionModel {
             // Only what the Mac hasn't written since the tap goes back.
             if optimistic != nil, stateWrites == writes { stateView = previous }
             if error is CancellationError { return false }
-            let ambiguous = action == .resume ? aidenBotResumeFailureIsAmbiguous(error) : aidenBotSessionFailureIsAmbiguous(error)
+            let ambiguous =
+                action == .resume ? aidenBotResumeFailureIsAmbiguous(error) : aidenBotSessionFailureIsAmbiguous(error)
             if !ambiguous, !(action == .resume && replayingUnknown) {
                 retainedKeys[action] = nil
                 retainedKeyDates[action] = nil
@@ -3722,9 +3866,10 @@ final class AidenBotSessionModel {
     @discardableResult
     func respondToProposal(_ proposalId: String, decision: AidenBotRoutineProposalDecision) async -> Bool {
         guard hasLoaded, !respondingProposals.contains(proposalId),
-              let index = proposalIndex(proposalId),
-              case let .routineProposal(card) = entries[index],
-              card.status == .pending else { return false }
+            let index = proposalIndex(proposalId),
+            case .routineProposal(let card) = entries[index],
+            card.status == .pending
+        else { return false }
         let key: UUID
         if let retained = proposalKeys[proposalId], retained.decision == decision {
             key = retained.key
@@ -3732,16 +3877,17 @@ final class AidenBotSessionModel {
             key = UUID()
             proposalKeys[proposalId] = (decision, key)
         }
-        let optimistic = AidenBotSessionEntry.routineProposal(AidenBotRoutineProposalCard(
-            id: card.id,
-            proposalId: card.proposalId,
-            name: card.name,
-            prompt: card.prompt,
-            label: card.label,
-            status: decision == .accept ? .accepted : .dismissed,
-            routineId: nil,
-            createdAt: card.createdAt
-        ))
+        let optimistic = AidenBotSessionEntry.routineProposal(
+            AidenBotRoutineProposalCard(
+                id: card.id,
+                proposalId: card.proposalId,
+                name: card.name,
+                prompt: card.prompt,
+                label: card.label,
+                status: decision == .accept ? .accepted : .dismissed,
+                routineId: nil,
+                createdAt: card.createdAt
+            ))
         entries[index] = optimistic
         respondingProposals.insert(proposalId)
         defer { respondingProposals.remove(proposalId) }
@@ -3755,7 +3901,7 @@ final class AidenBotSessionModel {
                 )
             }
             proposalKeys[proposalId] = nil
-            if let current = proposalIndex(proposalId), case let .routineProposal(latest) = entries[current] {
+            if let current = proposalIndex(proposalId), case .routineProposal(let latest) = entries[current] {
                 entries[current] = .routineProposal(latest.settled(result))
             }
             return true
@@ -3776,7 +3922,7 @@ final class AidenBotSessionModel {
 
     private func proposalIndex(_ proposalId: String) -> Int? {
         entries.firstIndex { entry in
-            if case let .routineProposal(card) = entry { return card.proposalId == proposalId }
+            if case .routineProposal(let card) = entry { return card.proposalId == proposalId }
             return false
         }
     }
@@ -3788,36 +3934,50 @@ final class AidenBotSessionModel {
     /// means the card is gone. An Undo the Mac can't make comes back as
     /// `undo_refused` with its reason.
     @discardableResult
-    func respondToSettingsChange(_ change: AidenBotSettingsChangeEntry, decision: AidenBotSettingsChangeDecision) async -> Bool {
+    func respondToSettingsChange(_ change: AidenBotSettingsChangeEntry, decision: AidenBotSettingsChangeDecision) async
+        -> Bool
+    {
         switch decision {
         case .apply, .dismiss: guard change.isHeld, change.isWaiting else { return false }
         // A receipt reads `pending` until it is undone.
         case .undo: guard change.mode == .applied, change.undoable, change.status == .pending else { return false }
         }
         var optimistic = change
-        optimistic.status = switch decision {
-        case .apply: .applied
-        case .dismiss: .dismissed
-        case .undo: .restored
-        }
+        optimistic.status =
+            switch decision {
+            case .apply: .applied
+            case .dismiss: .dismissed
+            case .undo: .restored
+            }
         botUXNotice = nil
-        return await sendBotUX(id: change.id, optimistic: .settingsChange(optimistic), original: .settingsChange(change)) { [transport, botID] in
-            let receipt = try await transport.respondBotSettingsChange(botId: botID, changeId: change.changeId, decision: decision)
+        return await sendBotUX(
+            id: change.id, optimistic: .settingsChange(optimistic), original: .settingsChange(change)
+        ) { [transport, botID] in
+            let receipt = try await transport.respondBotSettingsChange(
+                botId: botID, changeId: change.changeId, decision: decision)
             var settled = change
             settled.status = receipt.status
-            return (.settingsChange(settled), receipt.status == .undoRefused ? (receipt.message ?? "This change can’t be undone now.") : nil)
+            return (
+                .settingsChange(settled),
+                receipt.status == .undoRefused ? (receipt.message ?? "This change can’t be undone now.") : nil
+            )
         }
     }
 
     /// Add or Not now on a skill the Bot proposes. A skill too long to show
     /// in full can only be put off here; it is added on the Mac.
     @discardableResult
-    func respondToSkillProposal(_ proposal: AidenBotSkillProposalEntry, decision: AidenBotSkillProposalDecision) async -> Bool {
+    func respondToSkillProposal(_ proposal: AidenBotSkillProposalEntry, decision: AidenBotSkillProposalDecision) async
+        -> Bool
+    {
         guard proposal.status == .pending, decision == .dismiss || proposal.canAddHere else { return false }
         var optimistic = proposal
         optimistic.status = decision == .add ? .added : .dismissed
-        return await sendBotUX(id: proposal.id, optimistic: .skillProposal(optimistic), original: .skillProposal(proposal)) { [transport, botID] in
-            let receipt = try await transport.respondBotSkillProposal(botId: botID, proposalId: proposal.proposalId, decision: decision)
+        return await sendBotUX(
+            id: proposal.id, optimistic: .skillProposal(optimistic), original: .skillProposal(proposal)
+        ) { [transport, botID] in
+            let receipt = try await transport.respondBotSkillProposal(
+                botId: botID, proposalId: proposal.proposalId, decision: decision)
             var settled = proposal
             settled.status = receipt.status
             return (.skillProposal(settled), nil)
@@ -3830,8 +3990,10 @@ final class AidenBotSessionModel {
         guard lesson.kind == .proposal, lesson.status == .pending else { return false }
         var optimistic = lesson
         optimistic.status = decision == .keep ? .active : .dismissed
-        return await sendBotUX(id: lesson.id, optimistic: .lesson(optimistic), original: .lesson(lesson)) { [transport, botID] in
-            let receipt = try await transport.respondBotLesson(botId: botID, lessonId: lesson.lessonId, decision: decision)
+        return await sendBotUX(id: lesson.id, optimistic: .lesson(optimistic), original: .lesson(lesson)) {
+            [transport, botID] in
+            let receipt = try await transport.respondBotLesson(
+                botId: botID, lessonId: lesson.lessonId, decision: decision)
             var settled = lesson
             settled.status = receipt.status
             return (.lesson(settled), nil)
@@ -3844,7 +4006,8 @@ final class AidenBotSessionModel {
         guard lesson.status == .active else { return false }
         var optimistic = lesson
         optimistic.status = .retired
-        return await sendBotUX(id: lesson.id, optimistic: .lesson(optimistic), original: .lesson(lesson)) { [transport, botID] in
+        return await sendBotUX(id: lesson.id, optimistic: .lesson(optimistic), original: .lesson(lesson)) {
+            [transport, botID] in
             let receipt = try await transport.removeBotLesson(botId: botID, lessonId: lesson.lessonId)
             var settled = lesson
             settled.status = receipt.status
@@ -3858,9 +4021,11 @@ final class AidenBotSessionModel {
         guard let changeId = tidy.changeId else { return false }
         var optimistic = tidy
         optimistic.changeId = nil
-        return await sendBotUX(id: tidy.id, optimistic: .memoryTidy(optimistic), original: .memoryTidy(tidy)) { [transport, botID] in
+        let settledOptimistic = optimistic
+        return await sendBotUX(id: tidy.id, optimistic: .memoryTidy(settledOptimistic), original: .memoryTidy(tidy)) {
+            [transport, botID] in
             _ = try await transport.undoBotLearning(botId: botID, changeId: changeId)
-            return (.memoryTidy(optimistic), nil)
+            return (.memoryTidy(settledOptimistic), nil)
         }
     }
 
@@ -3873,7 +4038,8 @@ final class AidenBotSessionModel {
         send: @escaping @Sendable () async throws -> (AidenBotSessionEntry, String?)
     ) async -> Bool {
         guard hasLoaded, !released, !respondingBotUX.contains(id),
-              let index = entries.firstIndex(where: { $0.id == id }), entries[index] == original else { return false }
+            let index = entries.firstIndex(where: { $0.id == id }), entries[index] == original
+        else { return false }
         entries[index] = optimistic
         respondingBotUX.insert(id)
         defer { respondingBotUX.remove(id) }
@@ -3898,7 +4064,7 @@ final class AidenBotSessionModel {
                 entries[current] = original
             }
             if error is CancellationError { return false }
-            if case let AidenRemoteClientError.server(409, body) = error, !body.message.isEmpty {
+            if case AidenRemoteClientError.server(409, let body) = error, !body.message.isEmpty {
                 errorMessage = body.message
             } else {
                 errorMessage = AidenBotSessionCopy.proposalFailed
@@ -3919,9 +4085,13 @@ final class AidenBotSessionModel {
     func sharedImageData(entryId: String) async -> Data? {
         if let cached = sharedImages.data(for: entryId) { return cached }
         guard shownSharedImageIDs.contains(entryId) else { return nil }
-        guard let data = try? await aidenBotWithin(requestLimit, { [transport, botID] in
-            try await transport.botSessionImage(botId: botID, entryId: entryId)
-        }) else { return nil }
+        guard
+            let data = try? await aidenBotWithin(
+                requestLimit,
+                { [transport, botID] in
+                    try await transport.botSessionImage(botId: botID, entryId: entryId)
+                })
+        else { return nil }
         sharedImages.retainOnly(shownSharedImageIDs)
         sharedImages.insert(data, for: entryId)
         return data
@@ -3931,15 +4101,17 @@ final class AidenBotSessionModel {
     var sharedImageByteCount: Int { sharedImages.byteCount }
 
     private var shownSharedImageIDs: Set<String> {
-        Set(entries.compactMap { entry in
-            if case let .sharedImage(image) = entry { return image.id }
-            return nil
-        })
+        Set(
+            entries.compactMap { entry in
+                if case .sharedImage(let image) = entry { return image.id }
+                return nil
+            })
     }
 
     func requestConnection(pluginId: String) async {
         guard !sentConnectionRequests.contains(pluginId),
-              let request = try? AidenBotConnectionRequest(pluginId: pluginId) else { return }
+            let request = try? AidenBotConnectionRequest(pluginId: pluginId)
+        else { return }
         let key = connectionKeys[pluginId] ?? UUID()
         connectionKeys[pluginId] = key
         sentConnectionRequests.insert(pluginId)
@@ -3953,7 +4125,7 @@ final class AidenBotSessionModel {
         } catch {
             sentConnectionRequests.remove(pluginId)
             if !aidenBotSessionFailureIsAmbiguous(error) { connectionKeys[pluginId] = nil }
-            if case let AidenRemoteClientError.server(404, body) = error {
+            if case AidenRemoteClientError.server(404, let body) = error {
                 // The Mac can't set up this app; say so instead of "try again".
                 errorMessage = body.message
             } else {

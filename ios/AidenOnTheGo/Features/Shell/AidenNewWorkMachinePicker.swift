@@ -140,7 +140,9 @@ final class AidenNewWorkPicker {
             keeping: pinnedMachine,
             includingHidden: includingHidden
         ).map { connection in
-            Self.machine(connection, label: labels[connection.instanceId], coordinator: coordinator, refusal: refusal(of: connection))
+            Self.machine(
+                connection, label: labels[connection.instanceId], coordinator: coordinator,
+                refusal: refusal(of: connection))
         }
     }
 
@@ -167,7 +169,9 @@ final class AidenNewWorkPicker {
     /// False, leaving the target alone, for a machine that can't take the work.
     @discardableResult
     func pick(_ instanceId: String) -> Bool {
-        guard pinnedMachine == nil, machines.contains(where: { $0.id == instanceId && $0.canBePicked }) else { return false }
+        guard pinnedMachine == nil, machines.contains(where: { $0.id == instanceId && $0.canBePicked }) else {
+            return false
+        }
         target = AidenNewWorkTarget(instanceId: instanceId)
         return true
     }
@@ -183,10 +187,12 @@ final class AidenNewWorkPicker {
     func startOver(preferring preferred: String? = nil, offeringHidden: Bool = false) {
         offersHiddenMachines = offeringHidden
         let rows = machines
-        var start = preferred.flatMap { id in rows.first { $0.id == id } }
+        var start =
+            preferred.flatMap { id in rows.first { $0.id == id } }
             ?? rows.first(where: \.isDefault) ?? rows.first(where: \.canBePicked) ?? rows.first
         if kind == .bot, start?.refusal == .cannotCreateBots,
-           let able = rows.first(where: { $0.refusal != .cannotCreateBots }) {
+            let able = rows.first(where: { $0.refusal != .cannotCreateBots })
+        {
             start = able
         }
         target = (pinnedMachine ?? start?.id).map(AidenNewWorkTarget.init(instanceId:))
@@ -220,7 +226,9 @@ final class AidenNewWorkPicker {
     ) -> [AidenNewWorkMachine] {
         let preferences = preferences ?? coordinator.machinePreferences
         let labels = Self.labels(coordinator: coordinator, preferences: preferences)
-        return visibleConnections(coordinator: coordinator, preferences: preferences, keeping: coordinator.defaultInstanceId).map {
+        return visibleConnections(
+            coordinator: coordinator, preferences: preferences, keeping: coordinator.defaultInstanceId
+        ).map {
             machine($0, label: labels[$0.instanceId], coordinator: coordinator, refusal: nil)
         }
     }
@@ -259,12 +267,13 @@ final class AidenNewWorkPicker {
     ) -> AidenNewWorkMachine {
         AidenNewWorkMachine(
             id: connection.instanceId,
-            label: label ?? AidenMachineLabel(
-                instanceId: connection.instanceId,
-                name: connection.installation.name,
-                kind: .imac,
-                finish: .silver
-            ),
+            label: label
+                ?? AidenMachineLabel(
+                    instanceId: connection.instanceId,
+                    name: connection.installation.name,
+                    kind: .imac,
+                    finish: .silver
+                ),
             isDefault: connection.instanceId == coordinator.defaultInstanceId,
             isOffline: connection.isKnownOffline,
             refusal: refusal

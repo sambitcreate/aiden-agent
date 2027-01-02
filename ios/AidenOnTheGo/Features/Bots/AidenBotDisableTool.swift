@@ -50,7 +50,8 @@ extension AidenBotEditorDraft {
             if let whole = scopes.first(where: { $0.kind == .fullMac }) {
                 next.customAccess.fileScopeIDs = [whole.id]
             } else if let home = scopes.first(where: { $0.kind == .botHome }) {
-                next.customAccess.fileScopeIDs = Set([home.id] + scopes.filter { $0.kind == .approvedLocation }.map(\.id))
+                next.customAccess.fileScopeIDs = Set(
+                    [home.id] + scopes.filter { $0.kind == .approvedLocation }.map(\.id))
             } else {
                 next.customAccess.fileScopeIDs = []
             }
@@ -61,9 +62,9 @@ extension AidenBotEditorDraft {
         }
         switch tool {
         case .shell: next.customAccess.shellEnabled = false
-        case let .connection(id): next.customAccess.connectionIDs.remove(id)
-        case let .skill(id): next.customAccess.skillIDs.remove(id)
-        case let .other(id): next.customAccess.otherCapabilityIDs.remove(id)
+        case .connection(let id): next.customAccess.connectionIDs.remove(id)
+        case .skill(let id): next.customAccess.skillIDs.remove(id)
+        case .other(let id): next.customAccess.otherCapabilityIDs.remove(id)
         }
         return next
     }

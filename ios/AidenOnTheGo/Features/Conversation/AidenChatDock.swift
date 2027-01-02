@@ -52,8 +52,10 @@ struct AidenDockInput: Equatable {
 
 enum AidenDockCopy {
     static let offline = String(localized: "This computer is offline. You can read this chat until it’s back.")
-    static let machineRevoked = String(localized: "This phone is no longer paired with this computer. Pair it again to send messages.")
-    static let noRunInput = String(localized: "This computer can’t take messages during a run. Stop it, or wait for it to finish.")
+    static let machineRevoked = String(
+        localized: "This phone is no longer paired with this computer. Pair it again to send messages.")
+    static let noRunInput = String(
+        localized: "This computer can’t take messages during a run. Stop it, or wait for it to finish.")
     static let cannotMessageBot = String(localized: "This phone can read this Bot’s messages but can’t reply.")
     static let scheduledTask = String(localized: "Review the scheduled task above before Aiden saves it.")
 }
@@ -61,11 +63,11 @@ enum AidenDockCopy {
 /// What sits under a conversation's transcript.
 enum AidenDockContent: Equatable {
     case composer(busy: Bool)
-    case question                         // replaces the composer
+    case question  // replaces the composer
     case scheduledTask
     case cannotRespond(String)
     case offlineReadOnly
-    case botFooter(AidenBotFooterKind)    // handoff, spending, needsModel, paused, interrupted
+    case botFooter(AidenBotFooterKind)  // handoff, spending, needsModel, paused, interrupted
 
     static func resolve(_ input: AidenDockInput) -> Self {
         // Without a model there is nothing to ask or tell.
@@ -337,7 +339,8 @@ extension AidenChatViewModel {
     /// in a folder workspace on a Mac that shares Git ends.
     func refreshOwnerWorkspacesAfterRun() async {
         guard !isReadOnlyFixture, chat.botId == nil, ownerWorkspace?.hasFolder == true,
-              ownerServer?.capabilities.contains(.gitRead) == true else { return }
+            ownerServer?.capabilities.contains(.gitRead) == true
+        else { return }
         try? await ownerHostConnection?.refreshWorkspacesForPoll()
     }
 
@@ -358,7 +361,8 @@ extension AidenChatViewModel {
     /// `chat:jobs`. The owner's, for the same reason as `spendingTransport`.
     var backgroundJobsTransport: AidenBackgroundJobTransport? {
         guard !isReadOnlyFixture, !chat.isBotChat,
-              ownerServer?.capabilities.contains(.chatJobs) == true else { return nil }
+            ownerServer?.capabilities.contains(.chatJobs) == true
+        else { return nil }
         return try? coordinator.remoteClient(for: owner)
     }
 

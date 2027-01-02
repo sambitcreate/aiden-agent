@@ -28,12 +28,14 @@ struct AidenInboxPromptRow<Plain: View>: View {
                 )
                 .accessibilityIdentifier("aiden.inbox-prompt.\(row.id.objectId)")
                 .aidenListScrollRow(row.id)
-                .listRowInsets(EdgeInsets(
-                    top: AidenSpacing.xs,
-                    leading: AidenListRowBackground.cardInset,
-                    bottom: AidenSpacing.xs,
-                    trailing: AidenListRowBackground.cardInset
-                ))
+                .listRowInsets(
+                    EdgeInsets(
+                        top: AidenSpacing.xs,
+                        leading: AidenListRowBackground.cardInset,
+                        bottom: AidenSpacing.xs,
+                        trailing: AidenListRowBackground.cardInset
+                    )
+                )
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             } else {
@@ -214,9 +216,9 @@ struct AidenInboxPromptCard: View {
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success)
             }
-                .font(.subheadline.weight(.semibold))
-                .accessibilityIdentifier("aiden.inbox-prompt.answered")
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+            .font(.subheadline.weight(.semibold))
+            .accessibilityIdentifier("aiden.inbox-prompt.answered")
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
         case .unavailable:
             EmptyView()
         }
@@ -251,16 +253,19 @@ struct AidenInboxPromptCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         if !prompt.choices.isEmpty {
-            let layout = dynamicTypeSize.isAccessibilitySize
+            let layout =
+                dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: AidenSpacing.s))
                 : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
             layout {
                 ForEach(prompt.choices) { choice in
                     Button(choice.label) { choose(choice) }
-                        .buttonStyle(AidenCapsuleButtonStyle(
-                            kind: choice.id == prompt.primaryChoiceID ? .primary : .soft,
-                            fullWidth: true
-                        ))
+                        .buttonStyle(
+                            AidenCapsuleButtonStyle(
+                                kind: choice.id == prompt.primaryChoiceID ? .primary : .soft,
+                                fullWidth: true
+                            )
+                        )
                         .accessibilityLabel(choice.fullLabel ?? choice.label)
                         .accessibilityHint(choice.detail.map { Text($0) } ?? Text(""))
                         .accessibilityIdentifier("aiden.inbox-prompt.choice.\(choice.id)")
@@ -268,7 +273,9 @@ struct AidenInboxPromptCard: View {
                 if !prompt.moreChoices.isEmpty {
                     Menu {
                         ForEach(prompt.moreChoices) { choice in
-                            Button { choose(choice) } label: {
+                            Button {
+                                choose(choice)
+                            } label: {
                                 if let detail = choice.detail {
                                     Text(choice.fullLabel ?? choice.label)
                                     Text(detail)
@@ -319,7 +326,9 @@ struct AidenInboxPromptCard: View {
 
     private func replyButtons(_ prompt: AidenPendingQuestionPrompt, wraps: Bool) -> some View {
         ForEach(prompt.replies) { option in
-            Button { reply(option) } label: {
+            Button {
+                reply(option)
+            } label: {
                 HStack(spacing: AidenSpacing.xs) {
                     Text(option.text)
                         .lineLimit(wraps ? nil : 1)

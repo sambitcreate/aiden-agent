@@ -151,10 +151,10 @@ final class AidenActivityMarkUIView: UIView {
 
     private static func path(for geometry: AidenMarkGeometry, scale: CGFloat) -> CGPath {
         switch geometry {
-        case let .circle(_, _, r):
+        case .circle(_, _, let r):
             let diameter = CGFloat(r) * 2 * scale
             return CGPath(ellipseIn: CGRect(x: 0, y: 0, width: diameter, height: diameter), transform: nil)
-        case let .roundedRect(_, _, width, height, cornerRadius):
+        case .roundedRect(_, _, let width, let height, let cornerRadius):
             let radius = CGFloat(cornerRadius) * scale
             return CGPath(
                 roundedRect: CGRect(x: 0, y: 0, width: CGFloat(width) * scale, height: CGFloat(height) * scale),

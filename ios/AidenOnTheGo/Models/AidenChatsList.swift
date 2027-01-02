@@ -33,10 +33,12 @@ enum AidenChatsList {
         for snapshot in snapshots {
             guard !snapshot.isBlocked, !hiddenMachines.contains(snapshot.instanceId) else { continue }
             for chat in snapshot.chats {
-                let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: chat.id)
+                let id = AidenHostObjectID(
+                    instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: chat.id)
                 // Equal times keep the larger title, so neither arrival order wins.
                 if let kept = byID[id],
-                   kept.updatedAt > chat.updatedAt || (kept.updatedAt == chat.updatedAt && kept.title >= chat.title) {
+                    kept.updatedAt > chat.updatedAt || (kept.updatedAt == chat.updatedAt && kept.title >= chat.title)
+                {
                     continue
                 }
                 byID[id] = AidenChatListEntry(

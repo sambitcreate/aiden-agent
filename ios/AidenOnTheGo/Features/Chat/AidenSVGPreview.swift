@@ -32,7 +32,8 @@ enum AidenSVGPreview {
             // A standalone `image/svg+xml` image draws blank without it. An
             // explicit `xmlns=""` is not SVG's, and a second one is malformed.
             guard let insertion = rootTagNameEnd(in: trimmed),
-                  !declaresDefaultNamespace(trimmed[insertion...]) else { return nil }
+                !declaresDefaultNamespace(trimmed[insertion...])
+            else { return nil }
             svg = String(trimmed[..<insertion]) + " xmlns=\"\(svgNamespace)\"" + String(trimmed[insertion...])
         default:
             return nil
@@ -41,17 +42,17 @@ enum AidenSVGPreview {
         // `#fff` is content paper in light and dark: agent SVGs usually draw
         // black on a transparent background.
         return """
-        <!doctype html><html><head>\
-        <meta name="viewport" content="width=device-width, initial-scale=1">\
-        <style>\
-        html,body{margin:0;background:transparent}\
-        body{padding:16px}\
-        .paper{background:#fff;border-radius:12px;padding:12px}\
-        img{display:block;max-width:100%;height:auto;margin:0 auto}\
-        </style></head><body>\
-        <div class="paper"><img src="data:image/svg+xml;base64,\(encoded)" alt="Drawing"></div>\
-        </body></html>
-        """
+            <!doctype html><html><head>\
+            <meta name="viewport" content="width=device-width, initial-scale=1">\
+            <style>\
+            html,body{margin:0;background:transparent}\
+            body{padding:16px}\
+            .paper{background:#fff;border-radius:12px;padding:12px}\
+            img{display:block;max-width:100%;height:auto;margin:0 auto}\
+            </style></head><body>\
+            <div class="paper"><img src="data:image/svg+xml;base64,\(encoded)" alt="Drawing"></div>\
+            </body></html>
+            """
     }
 
     private struct Root {

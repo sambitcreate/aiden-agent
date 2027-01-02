@@ -19,13 +19,17 @@ enum AidenBotIntroCopy {
     /// year for a conversation from another year.
     static func timestamp(_ date: Date, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
         let clock = date.formatted(
-            Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+            Date.FormatStyle(
+                date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
         )
         if calendar.isDate(date, inSameDayAs: now) { return "Today \(clock)" }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+            calendar.isDate(date, inSameDayAs: yesterday)
+        {
             return "Yesterday \(clock)"
         }
-        var day = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).month(.abbreviated).day()
+        var day = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).month(.abbreviated)
+            .day()
         if calendar.component(.year, from: date) != calendar.component(.year, from: now) {
             day = day.year()
         }
@@ -37,7 +41,7 @@ enum AidenBotIntroCopy {
     /// times) has none.
     static func startedAt(_ entries: [AidenBotSessionEntry]) -> Date? {
         for entry in entries {
-            if case let .message(message) = entry, let date = message.createdAt?.date { return date }
+            if case .message(let message) = entry, let date = message.createdAt?.date { return date }
         }
         return nil
     }

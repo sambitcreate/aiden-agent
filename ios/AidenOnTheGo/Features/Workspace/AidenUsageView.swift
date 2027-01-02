@@ -170,9 +170,11 @@ struct AidenUsagePage: View {
         if !left.isEmpty { lines.append(String(localized: "\(leftText) not counted yet.")) }
         if overview.showsCost, overview.unpricedHostedRequests > 0 {
             let count = overview.unpricedHostedRequests
-            lines.append(count == 1
-                ? String(localized: "1 hosted run has no listed price and isn’t in the cost.")
-                : String(localized: "\(count.formatted()) hosted runs have no listed price and aren’t in the cost."))
+            lines.append(
+                count == 1
+                    ? String(localized: "1 hosted run has no listed price and isn’t in the cost.")
+                    : String(localized: "\(count.formatted()) hosted runs have no listed price and aren’t in the cost.")
+            )
         }
         return lines.isEmpty ? nil : Self.verbatim(lines.joined(separator: " "))
     }
@@ -187,7 +189,8 @@ struct AidenUsagePage: View {
                     AidenSkeletonRow(showsIcon: false, titleWidth: [0.5, 0.4, 0.3][index], showsSubtitle: false)
                 }
             } else if overview.models.isEmpty {
-                AidenSettingsRow(title: overview.window == .month ? "No runs this month" : "No runs in the last 30 days")
+                AidenSettingsRow(
+                    title: overview.window == .month ? "No runs this month" : "No runs in the last 30 days")
             } else {
                 ForEach(overview.models) { row in
                     AidenSettingsRow(
@@ -206,13 +209,16 @@ struct AidenUsagePage: View {
     /// goes back to the top where the dropdown returns to All computers. It
     /// opens no page, so it draws no chevron.
     private func computersSection(_ readings: [AidenUsageHostReading], scroller: ScrollViewProxy) -> some View {
-        AidenSettingsSection("Computers", footer: "Each computer reports only its own usage. This phone adds them up.") {
+        AidenSettingsSection("Computers", footer: "Each computer reports only its own usage. This phone adds them up.")
+        {
             ForEach(readings) { reading in
                 AidenSettingsRow(
                     title: "\(reading.label.name)",
                     subtitle: reading.statusText.map(Self.verbatim),
                     accessory: reading.isCounted
-                        ? .value(Self.verbatim(AidenUsagePresentation.compactTokenCount(reading.summary?.totals.tokens.total ?? 0)))
+                        ? .value(
+                            Self.verbatim(
+                                AidenUsagePresentation.compactTokenCount(reading.summary?.totals.tokens.total ?? 0)))
                         : .none,
                     action: {
                         model.select(.machine(reading.id))
@@ -309,8 +315,9 @@ enum AidenUsagePresentation {
     static func heatmapDays(for usage: AidenUsageSummary) -> [AidenUsageHeatmapDay] {
         let totalsByDate = Dictionary(uniqueKeysWithValues: usage.days.map { ($0.date, $0.tokens.total) })
         guard let start = dayFormatter.date(from: usage.startDate),
-              let end = dayFormatter.date(from: usage.endDate),
-              start <= end else {
+            let end = dayFormatter.date(from: usage.endDate),
+            start <= end
+        else {
             return usage.days.map { AidenUsageHeatmapDay(date: $0.date, tokens: $0.tokens.total) }
         }
 
@@ -327,4 +334,3 @@ enum AidenUsagePresentation {
         return result
     }
 }
-

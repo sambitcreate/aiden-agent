@@ -23,7 +23,8 @@ enum AidenServerTrustPolicy: Equatable, Sendable {
             self = .system
         case .privateCA:
             guard let certificate = pairingTrust.caCertificateDER,
-                  SecCertificateCreateWithData(nil, certificate as CFData) != nil else {
+                SecCertificateCreateWithData(nil, certificate as CFData) != nil
+            else {
                 throw AidenServerTrustError.invalidAnchorCertificate
             }
             self = .privateCA(certificate)
@@ -41,7 +42,8 @@ enum AidenServerTrust {
 
     static func spkiSHA256(p256ExternalRepresentation: Data) throws -> String {
         guard p256ExternalRepresentation.count == 65,
-              p256ExternalRepresentation.first == 0x04 else {
+            p256ExternalRepresentation.first == 0x04
+        else {
             throw AidenServerTrustError.invalidPublicKeyRepresentation
         }
         let digest = SHA256.hash(data: p256SPKIPrefix + p256ExternalRepresentation)
@@ -53,10 +55,11 @@ enum AidenServerTrust {
             throw AidenServerTrustError.missingPublicKey
         }
         guard let attributes = SecKeyCopyAttributes(publicKey) as? [CFString: Any],
-              let keyType = attributes[kSecAttrKeyType] as? String,
-              keyType == (kSecAttrKeyTypeECSECPrimeRandom as String),
-              let keySize = attributes[kSecAttrKeySizeInBits] as? Int,
-              keySize == 256 else {
+            let keyType = attributes[kSecAttrKeyType] as? String,
+            keyType == (kSecAttrKeyTypeECSECPrimeRandom as String),
+            let keySize = attributes[kSecAttrKeySizeInBits] as? Int,
+            keySize == 256
+        else {
             throw AidenServerTrustError.unsupportedPublicKey
         }
         var error: Unmanaged<CFError>?
@@ -74,7 +77,8 @@ enum AidenServerTrust {
         verificationDate: Date? = nil
     ) throws {
         guard let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
-              let leaf = chain.first else {
+            let leaf = chain.first
+        else {
             throw AidenServerTrustError.missingLeafCertificate
         }
         let policyStatus = SecTrustSetPolicies(
@@ -165,18 +169,18 @@ final class AidenPinnedServerSessionDelegate: NSObject, URLSessionTaskDelegate, 
     }
 
     func allowsRedirect(to destination: URL) -> Bool {
-        destination.scheme?.lowercased() == "https" &&
-            destination.host?.lowercased() == expectedHost &&
-            (destination.port ?? 443) == expectedPort
+        destination.scheme?.lowercased() == "https" && destination.host?.lowercased() == expectedHost
+            && (destination.port ?? 443) == expectedPort
     }
 
     /// Pins the server for one challenge. Every challenge callback below lands
     /// here, so the pin is checked whichever one URLSession chooses to call.
     func handle(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              challenge.protectionSpace.host.lowercased() == expectedHost,
-              challenge.protectionSpace.port == expectedPort,
-              let serverTrust = challenge.protectionSpace.serverTrust else {
+            challenge.protectionSpace.host.lowercased() == expectedHost,
+            challenge.protectionSpace.port == expectedPort,
+            let serverTrust = challenge.protectionSpace.serverTrust
+        else {
             return (.cancelAuthenticationChallenge, nil)
         }
 
@@ -249,9 +253,10 @@ final class AidenSealedBootstrapSessionDelegate: NSObject, URLSessionTaskDelegat
 
     func handle(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              challenge.protectionSpace.host.lowercased() == expectedHost,
-              challenge.protectionSpace.port == expectedPort,
-              let serverTrust = challenge.protectionSpace.serverTrust else {
+            challenge.protectionSpace.host.lowercased() == expectedHost,
+            challenge.protectionSpace.port == expectedPort,
+            let serverTrust = challenge.protectionSpace.serverTrust
+        else {
             return (.cancelAuthenticationChallenge, nil)
         }
         return (.useCredential, URLCredential(trust: serverTrust))

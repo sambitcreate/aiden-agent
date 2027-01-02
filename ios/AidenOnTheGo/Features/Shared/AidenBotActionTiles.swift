@@ -104,7 +104,8 @@ private struct AidenBotActionTileStyle: ButtonStyle {
             .foregroundStyle(palette.foreground)
             .frame(maxWidth: .infinity, minHeight: isStacked ? AidenSettingsTokens.rowMinHeight : 72)
             .background(
-                configuration.isPressed ? AidenSettingsTokens.pressedFill(palette) : AidenSettingsTokens.cardFill(palette),
+                configuration.isPressed
+                    ? AidenSettingsTokens.pressedFill(palette) : AidenSettingsTokens.cardFill(palette),
                 in: RoundedRectangle(cornerRadius: AidenRadius.control + 4, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: AidenRadius.control + 4, style: .continuous))

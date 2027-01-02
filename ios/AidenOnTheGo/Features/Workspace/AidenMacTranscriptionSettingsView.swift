@@ -36,9 +36,11 @@ struct AidenMacTranscriptionSettingsView: View {
                             }
                             if let download = model.download, download.status == "downloading" {
                                 ProgressView(value: Double(download.percentage), total: 100)
-                                Text(download.phase == "extract" ? "Installing…" : "Downloading… \(download.percentage)%")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Text(
+                                    download.phase == "extract" ? "Installing…" : "Downloading… \(download.percentage)%"
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             }
                             Text(model.description).font(.caption).foregroundStyle(.secondary)
                             if let failure = model.download?.error {
@@ -98,17 +100,23 @@ struct AidenMacTranscriptionSettingsView: View {
     }
 
     @MainActor private func download(_ id: String) async {
-        do { status = try await client().downloadSpeechModel(id); errorMessage = nil }
-        catch { errorMessage = error.localizedDescription }
+        do {
+            status = try await client().downloadSpeechModel(id)
+            errorMessage = nil
+        } catch { errorMessage = error.localizedDescription }
     }
 
     @MainActor private func cancel(_ id: String) async {
-        do { status = try await client().cancelSpeechModelDownload(id); errorMessage = nil }
-        catch { errorMessage = error.localizedDescription }
+        do {
+            status = try await client().cancelSpeechModelDownload(id)
+            errorMessage = nil
+        } catch { errorMessage = error.localizedDescription }
     }
 
     @MainActor private func select(_ id: String) async {
-        do { status = try await client().selectSpeechModel(id); errorMessage = nil }
-        catch { errorMessage = error.localizedDescription }
+        do {
+            status = try await client().selectSpeechModel(id)
+            errorMessage = nil
+        } catch { errorMessage = error.localizedDescription }
     }
 }

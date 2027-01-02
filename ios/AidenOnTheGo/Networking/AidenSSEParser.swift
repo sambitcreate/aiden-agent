@@ -119,7 +119,7 @@ extension AidenRemoteRunEvent {
     var wireType: String {
         switch kind {
         case .started: "run.started"
-        case let .content(content): content.type.rawValue
+        case .content(let content): content.type.rawValue
         case .approvalRequired: "approval_required"
         case .approvalResolved: "approval_resolved"
         case .questionRequired: "question_required"

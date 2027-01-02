@@ -6,12 +6,16 @@ struct AidenOpenWorkPatch: Codable, Equatable, Sendable {
     var state: AidenOpenWorkState?
     var waitingReason: String?
     func validate() throws {
-        guard title != nil || note != nil || state != nil || waitingReason != nil else { throw AidenBotContractError.invalidField("empty Open work patch") }
+        guard title != nil || note != nil || state != nil || waitingReason != nil else {
+            throw AidenBotContractError.invalidField("empty Open work patch")
+        }
         if let title { try AidenOpenWorkWire.text(title, scalars: 160, bytes: 640) }
         if let note { try AidenOpenWorkWire.text(note, scalars: 1000, bytes: 2048, empty: true) }
         if let waitingReason { try AidenOpenWorkWire.text(waitingReason, scalars: 160, bytes: 640) }
         if let state {
-            guard (state == .waiting) == (waitingReason != nil) else { throw AidenBotContractError.invalidField("waiting reason") }
+            guard (state == .waiting) == (waitingReason != nil) else {
+                throw AidenBotContractError.invalidField("waiting reason")
+            }
         }
     }
 }
@@ -19,7 +23,9 @@ struct AidenOpenWorkPatch: Codable, Equatable, Sendable {
 /// Only owner-authored metadata and host-issued item/Undo IDs can be encoded.
 struct AidenOpenWorkMutation: Codable, Equatable, Sendable {
     enum Action: String, Codable, Sendable {
-        case add, edit, dismiss, stop, stopAndDismiss = "stop_and_dismiss", undo
+        case add, edit, dismiss, stop
+        case stopAndDismiss = "stop_and_dismiss"
+        case undo
         var isStop: Bool { self == .stop || self == .stopAndDismiss }
         var isReversible: Bool { self == .add || self == .edit || self == .dismiss }
     }
@@ -32,10 +38,18 @@ struct AidenOpenWorkMutation: Codable, Equatable, Sendable {
     let patch: AidenOpenWorkPatch?
     let undoOf: UUID?
 
-    init(action: Action, expectedRevision: String, id: String? = nil, title: String? = nil, note: String? = nil,
-         patch: AidenOpenWorkPatch? = nil, undoOf: UUID? = nil, mutationId: UUID = UUID()) throws {
-        self.action = action; self.expectedRevision = expectedRevision; self.id = id
-        self.title = title; self.note = note; self.patch = patch; self.undoOf = undoOf; self.mutationId = mutationId
+    init(
+        action: Action, expectedRevision: String, id: String? = nil, title: String? = nil, note: String? = nil,
+        patch: AidenOpenWorkPatch? = nil, undoOf: UUID? = nil, mutationId: UUID = UUID()
+    ) throws {
+        self.action = action
+        self.expectedRevision = expectedRevision
+        self.id = id
+        self.title = title
+        self.note = note
+        self.patch = patch
+        self.undoOf = undoOf
+        self.mutationId = mutationId
         try validate()
     }
     func validate() throws {
@@ -43,48 +57,72 @@ struct AidenOpenWorkMutation: Codable, Equatable, Sendable {
         _ = try AidenOpenWorkWire.uuid(mutationId.uuidString)
         switch action {
         case .add:
-            guard let title, id == nil, patch == nil, undoOf == nil else { throw AidenBotContractError.invalidField("add") }
+            guard let title, id == nil, patch == nil, undoOf == nil else {
+                throw AidenBotContractError.invalidField("add")
+            }
             try AidenOpenWorkWire.text(title, scalars: 160, bytes: 640)
             if let note { try AidenOpenWorkWire.text(note, scalars: 1000, bytes: 2048, empty: true) }
         case .edit:
-            guard let id, let patch, title == nil, note == nil, undoOf == nil else { throw AidenBotContractError.invalidField("edit") }
+            guard let id, let patch, title == nil, note == nil, undoOf == nil else {
+                throw AidenBotContractError.invalidField("edit")
+            }
             try AidenOpenWorkWire.id(id)
             try patch.validate()
         case .dismiss, .stop, .stopAndDismiss:
-            guard let id, title == nil, note == nil, patch == nil, undoOf == nil else { throw AidenBotContractError.invalidField("item action") }
+            guard let id, title == nil, note == nil, patch == nil, undoOf == nil else {
+                throw AidenBotContractError.invalidField("item action")
+            }
             try AidenOpenWorkWire.id(id)
         case .undo:
-            guard let undoOf, id == nil, title == nil, note == nil, patch == nil else { throw AidenBotContractError.invalidField("undo") }
+            guard let undoOf, id == nil, title == nil, note == nil, patch == nil else {
+                throw AidenBotContractError.invalidField("undo")
+            }
             _ = try AidenOpenWorkWire.uuid(undoOf.uuidString)
         }
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(action: c.decode(Action.self, forKey: .action), expectedRevision: c.decode(String.self, forKey: .expectedRevision),
+        try self.init(
+            action: c.decode(Action.self, forKey: .action),
+            expectedRevision: c.decode(String.self, forKey: .expectedRevision),
             id: c.decodeIfPresent(String.self, forKey: .id), title: c.decodeIfPresent(String.self, forKey: .title),
-            note: c.decodeIfPresent(String.self, forKey: .note), patch: c.decodeIfPresent(AidenOpenWorkPatch.self, forKey: .patch),
+            note: c.decodeIfPresent(String.self, forKey: .note),
+            patch: c.decodeIfPresent(AidenOpenWorkPatch.self, forKey: .patch),
             undoOf: c.decodeIfPresent(String.self, forKey: .undoOf).map(AidenOpenWorkWire.uuid),
             mutationId: AidenOpenWorkWire.uuid(c.decode(String.self, forKey: .mutationId)))
     }
-    private enum CodingKeys: String, CodingKey { case mutationId, action, expectedRevision, id, title, note, patch, undoOf }
+    private enum CodingKeys: String, CodingKey {
+        case mutationId, action, expectedRevision, id, title, note, patch, undoOf
+    }
 }
 
 enum AidenOpenWorkErrorCode: String, Codable, Sendable {
-    case invalid, notFound = "not_found", stale, activeFull = "active_full", historyFull = "history_full"
-    case receiptsFull = "receipts_full", mutationConflict = "mutation_conflict", undoConflict = "undo_conflict"
-    case undoExpired = "undo_expired", mixedInputs = "mixed_inputs", unavailable, deleted
+    case invalid
+    case notFound = "not_found"
+    case stale
+    case activeFull = "active_full"
+    case historyFull = "history_full"
+    case receiptsFull = "receipts_full"
+    case mutationConflict = "mutation_conflict"
+    case undoConflict = "undo_conflict"
+    case undoExpired = "undo_expired"
+    case mixedInputs = "mixed_inputs"
+    case unavailable, deleted
     var explanation: String {
         switch self {
         case .invalid: "Review the title, note and state before saving."
         case .notFound, .deleted: "This item or Bot was removed on your computer. Your draft is kept."
-        case .stale: "This item changed on your computer. Your draft is kept; review the saved version before trying again."
+        case .stale:
+            "This item changed on your computer. Your draft is kept; review the saved version before trying again."
         case .activeFull: "This Bot already has 64 active items. Finish or dismiss an item before adding another."
         case .historyFull: "This Bot’s retained history is full. Review Open work on your computer."
         case .receiptsFull: "The computer is retaining earlier changes for safe retry and Undo. Try again later."
-        case .mutationConflict: "This request identity is already bound to another change. Inspect Open work on your computer."
+        case .mutationConflict:
+            "This request identity is already bound to another change. Inspect Open work on your computer."
         case .undoConflict: "This item changed after that action. Undo won’t overwrite the newer change."
         case .undoExpired: "This Undo has expired. The saved item has not changed."
-        case .mixedInputs: "This run includes other inputs. Stop it on your computer to avoid interrupting unrelated work."
+        case .mixedInputs:
+            "This run includes other inputs. Stop it on your computer to avoid interrupting unrelated work."
         case .unavailable: "The computer may have saved this request. Check its state or retry the same request."
         }
     }
@@ -125,13 +163,19 @@ enum AidenOpenWorkResult: Decodable, Equatable, Sendable {
         }
         private enum CodingKeys: String, CodingKey { case code, error, snapshot }
     }
-    case accepted(Accepted), rejected(Rejected)
+    case accepted(Accepted)
+    case rejected(Rejected)
     var snapshot: AidenOpenWorkSnapshot? {
-        switch self { case let .accepted(receipt): receipt.snapshot; case let .rejected(refusal): refusal.snapshot }
+        switch self {
+        case .accepted(let receipt): receipt.snapshot
+        case .rejected(let refusal): refusal.snapshot
+        }
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self = try c.decode(Bool.self, forKey: .ok) ? .accepted(Accepted(from: decoder)) : .rejected(Rejected(from: decoder))
+        self =
+            try c.decode(Bool.self, forKey: .ok)
+            ? .accepted(Accepted(from: decoder)) : .rejected(Rejected(from: decoder))
     }
     private enum CodingKeys: String, CodingKey { case ok }
 }
@@ -165,7 +209,9 @@ struct AidenOpenWorkEvidence: Decodable, Equatable, Sendable {
         createdAt = try c.decodeIfPresent(Int.self, forKey: .createdAt)
         if let createdAt { try AidenOpenWorkWire.timestamp(createdAt) }
     }
-    private enum CodingKeys: String, CodingKey { case itemId, kind, submissionId, entryId, title, text, truncated, createdAt }
+    private enum CodingKeys: String, CodingKey {
+        case itemId, kind, submissionId, entryId, title, text, truncated, createdAt
+    }
 }
 
 extension AidenOpenWorkResult: AidenBotPrivateResponseScoped {

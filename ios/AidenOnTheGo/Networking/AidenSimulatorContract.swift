@@ -94,10 +94,11 @@ struct AidenSimulatorDevice: Decodable, Equatable, Identifiable, Sendable {
         booted = try values.decode(Bool.self, forKey: .booted)
         let kindValue = try values.decode(String.self, forKey: .kind)
         guard Self.isValidIdentifier(id),
-              !name.isEmpty, name.count <= 256,
-              platformValue.count <= 32,
-              version.count <= 64,
-              kindValue.count <= 32 else {
+            !name.isEmpty, name.count <= 256,
+            platformValue.count <= 32,
+            version.count <= 64,
+            kindValue.count <= 32
+        else {
             throw AidenRemoteContractError.unsafePayloadField("simulator device")
         }
         platform = AidenSimulatorPlatform(rawValue: platformValue)
@@ -182,10 +183,11 @@ struct AidenSimulatorListing: Decodable, Equatable, Sendable {
         let chatDeviceIds = try values.decodeIfPresent([String].self, forKey: .chatDeviceIds) ?? []
         let toolVersions = try values.decodeIfPresent(AidenSimulatorToolVersions.self, forKey: .toolVersions)
         guard status.count <= 32,
-              (detail?.count ?? 0) <= 2_000,
-              entries.count <= 256,
-              sharing || entries.isEmpty,
-              chatDeviceIds.count <= 256 else {
+            (detail?.count ?? 0) <= 2_000,
+            entries.count <= 256,
+            sharing || entries.isEmpty,
+            chatDeviceIds.count <= 256
+        else {
             throw AidenRemoteContractError.unsafePayloadField("simulator listing")
         }
         var seen = Set<String>()
@@ -389,12 +391,13 @@ enum AidenSimulatorHelperMessage {
     /// malformed JSON, a non-positive size or an unknown orientation is nil.
     static func screenConfig(from message: Data) -> AidenSimulatorScreenConfig? {
         guard message.first == screenConfigTag,
-              let object = try? JSONSerialization.jsonObject(with: message.dropFirst()),
-              let record = object as? [String: Any],
-              let width = finitePositive(record["width"]),
-              let height = finitePositive(record["height"]),
-              let rawOrientation = record["orientation"] as? String,
-              let orientation = AidenSimulatorOrientation(rawValue: rawOrientation) else {
+            let object = try? JSONSerialization.jsonObject(with: message.dropFirst()),
+            let record = object as? [String: Any],
+            let width = finitePositive(record["width"]),
+            let height = finitePositive(record["height"]),
+            let rawOrientation = record["orientation"] as? String,
+            let orientation = AidenSimulatorOrientation(rawValue: rawOrientation)
+        else {
             return nil
         }
         return AidenSimulatorScreenConfig(width: width, height: height, orientation: orientation)
@@ -402,7 +405,8 @@ enum AidenSimulatorHelperMessage {
 
     private static func finitePositive(_ value: Any?) -> Double? {
         guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            CFGetTypeID(number) != CFBooleanGetTypeID()
+        else { return nil }
         let double = number.doubleValue
         return double.isFinite && double > 0 ? double : nil
     }

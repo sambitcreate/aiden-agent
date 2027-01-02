@@ -128,7 +128,10 @@ struct AidenSettingsSection<Content: View, Trailing: View>: View {
 }
 
 extension AidenSettingsSection where Trailing == EmptyView {
-    init(_ caption: LocalizedStringKey? = nil, footer: LocalizedStringKey? = nil, @ViewBuilder content: @escaping () -> Content) {
+    init(
+        _ caption: LocalizedStringKey? = nil, footer: LocalizedStringKey? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.init(caption, footer: footer, content: content) { EmptyView() }
     }
 }
@@ -355,7 +358,8 @@ struct AidenAvatarValueRow: View {
         AidenSettingsRowShell(
             title: "\(name)",
             subtitle: subtitle,
-            accessory: value.map { action == nil ? .value($0) : .valueChevron($0) } ?? (action == nil ? .none : .chevron),
+            accessory: value.map { action == nil ? .value($0) : .valueChevron($0) }
+                ?? (action == nil ? .none : .chevron),
             disabledReason: nil,
             action: action,
             leading: {
@@ -441,7 +445,8 @@ private struct AidenSettingsRowLabel<Leading: View, Trailing: View>: View {
 
     var body: some View {
         let stacked = dynamicTypeSize.isAccessibilitySize
-        let content = stacked
+        let content =
+            stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
             : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
         HStack(alignment: stacked ? .firstTextBaseline : .center, spacing: AidenSpacing.m) {

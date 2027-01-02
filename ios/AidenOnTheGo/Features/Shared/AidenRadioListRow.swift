@@ -66,7 +66,11 @@ struct AidenRadioListRow: View {
                         HStack(spacing: AidenSpacing.xs) {
                             if let statusTone {
                                 Circle()
-                                    .fill(Color(aidenHex: statusTone == .neutral ? palette.secondaryHex : statusTone.fillHex(palette)))
+                                    .fill(
+                                        Color(
+                                            aidenHex: statusTone == .neutral
+                                                ? palette.secondaryHex : statusTone.fillHex(palette))
+                                    )
                                     .frame(width: 7, height: 7)
                                     .accessibilityHidden(true)
                             }
@@ -96,16 +100,26 @@ struct AidenRadioListRow: View {
         .disabled(!isEnabled)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: icon == nil && machine == nil ? nil : column))
+        .aidenSeparatorInset(
+            AidenSettingsTokens.separatorInset(iconColumn: icon == nil && machine == nil ? nil : column))
     }
 }
 
 #Preview("Radio list") {
     @Previewable @State var chosen = "studio"
     AidenGroupedCard(footer: "Relay runs its chats and routines here.") {
-        AidenRadioListRow(machine: AidenMachineLook(kind: .imac, finish: .blue), title: "Studio Mac", subtitle: "Online", statusTone: .success, isSelected: chosen == "studio") { chosen = "studio" }
-        AidenRadioListRow(machine: AidenMachineLook(kind: .macbook, finish: .indigo), title: "MacBook Air", subtitle: "Asleep", statusTone: .warning, isSelected: chosen == "laptop") { chosen = "laptop" }
-        AidenRadioListRow(icon: "server.rack", title: "Home server", subtitle: "Off", statusTone: .neutral, isSelected: chosen == "server", isEnabled: false) { chosen = "server" }
+        AidenRadioListRow(
+            machine: AidenMachineLook(kind: .imac, finish: .blue), title: "Studio Mac", subtitle: "Online",
+            statusTone: .success, isSelected: chosen == "studio"
+        ) { chosen = "studio" }
+        AidenRadioListRow(
+            machine: AidenMachineLook(kind: .macbook, finish: .indigo), title: "MacBook Air", subtitle: "Asleep",
+            statusTone: .warning, isSelected: chosen == "laptop"
+        ) { chosen = "laptop" }
+        AidenRadioListRow(
+            icon: "server.rack", title: "Home server", subtitle: "Off", statusTone: .neutral,
+            isSelected: chosen == "server", isEnabled: false
+        ) { chosen = "server" }
     }
     .padding()
 }

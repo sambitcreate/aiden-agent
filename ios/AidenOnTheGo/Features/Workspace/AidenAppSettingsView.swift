@@ -20,7 +20,8 @@ struct AidenAppSettingsView: View {
     @State private var sliderCatalog: AidenModelCatalog?
     @State private var sliderFailed = false
     @State private var sliderInstanceId: String?
-    @AppStorage(AidenWorkspaceDefaultApplication.permissionKey) private var defaultWorkspacePermissionRaw = AidenWorkspacePermission.ask.rawValue
+    @AppStorage(AidenWorkspaceDefaultApplication.permissionKey) private var defaultWorkspacePermissionRaw =
+        AidenWorkspacePermission.ask.rawValue
     @AppStorage(AidenVoiceInputMode.defaultsKey) private var voiceInputModeRaw = AidenVoiceInputMode.onDevice.rawValue
     @AppStorage(AidenToolActivityPreference.defaultsKey) private var showToolActivity = false
 
@@ -83,14 +84,19 @@ struct AidenAppSettingsView: View {
         .task(id: SliderKey(instanceId: coordinator.server?.instanceId, offered: offersAgentSlider)) {
             await loadAgentSlider()
         }
-        .task(id: MemoryKey(defaultInstanceId: coordinator.defaultInstanceId, serverInstanceId: coordinator.server?.instanceId)) {
+        .task(
+            id: MemoryKey(
+                defaultInstanceId: coordinator.defaultInstanceId, serverInstanceId: coordinator.server?.instanceId)
+        ) {
             await memory.load(computerId: coordinator.defaultInstanceId, transport: memoryTransport())
         }
-        .task(id: ReadAloudKey(
-            instanceId: coordinator.server?.instanceId,
-            isActive: scenePhase == .active,
-            refresh: readAloudRefresh
-        )) {
+        .task(
+            id: ReadAloudKey(
+                instanceId: coordinator.server?.instanceId,
+                isActive: scenePhase == .active,
+                refresh: readAloudRefresh
+            )
+        ) {
             await loadReadAloudStatus()
         }
     }
@@ -154,10 +160,11 @@ struct AidenAppSettingsView: View {
             AidenSettingsRow(
                 icon: "sdcard",
                 title: "Memory",
-                accessory: .toggle(Binding(
-                    get: { isOn },
-                    set: { memory.setEnabled($0, transport: memoryTransport()) }
-                ))
+                accessory: .toggle(
+                    Binding(
+                        get: { isOn },
+                        set: { memory.setEnabled($0, transport: memoryTransport()) }
+                    ))
             )
         } else if memory.errorMessage != nil {
             AidenSettingsRow(icon: "sdcard", title: "Memory", accessory: .value("Unavailable"))
@@ -210,7 +217,11 @@ struct AidenAppSettingsView: View {
     }
 
     private var iPhoneSection: some View {
-        AidenSettingsSection("This iPhone", footer: offersBotUX ? "Tool activity shows what a Bot is doing while it works. Off, its status reads Thinking." : nil) {
+        AidenSettingsSection(
+            "This iPhone",
+            footer: offersBotUX
+                ? "Tool activity shows what a Bot is doing while it works. Off, its status reads Thinking." : nil
+        ) {
             AidenSettingsLinkRow(icon: "bell", title: "Notifications") {
                 AidenNotificationSettingsView()
             }
@@ -232,8 +243,10 @@ struct AidenAppSettingsView: View {
 
     private var aboutCard: some View {
         AidenGroupedCard {
-            AidenSettingsRow(icon: "hand.raised", title: "Privacy policy", action: { openURL(AppConfig.privacyPolicyURL) })
-                .accessibilityAddTraits(.isLink)
+            AidenSettingsRow(
+                icon: "hand.raised", title: "Privacy policy", action: { openURL(AppConfig.privacyPolicyURL) }
+            )
+            .accessibilityAddTraits(.isLink)
             AidenSettingsRow(icon: "questionmark.circle", title: "Support", action: { openURL(AppConfig.supportURL) })
                 .accessibilityAddTraits(.isLink)
             AidenSettingsRow(icon: "doc.text", title: "License", accessory: .value("MIT"))
@@ -247,9 +260,10 @@ struct AidenAppSettingsView: View {
 
     /// "3 of 4 online", read from the connections, so it never writes anything.
     private var machinesValue: String {
-        AidenSettingsSummary.machinesValue(coordinator.hosts.ordered.map {
-            (isRevoked: $0.isRevoked, isConnected: $0.connectionState == .connected)
-        })
+        AidenSettingsSummary.machinesValue(
+            coordinator.hosts.ordered.map {
+                (isRevoked: $0.isRevoked, isConnected: $0.connectionState == .connected)
+            })
     }
 
     private var readAloudValue: String {
@@ -299,7 +313,10 @@ struct AidenAppSettingsView: View {
             readAloudFailed = false
             readAloudInstanceId = instanceId
         }
-        guard let context = try? coordinator.requestContext() else { readAloudStatus = nil; return }
+        guard let context = try? coordinator.requestContext() else {
+            readAloudStatus = nil
+            return
+        }
         do {
             let value = try await coordinator.remoteClient(for: context).readAloudStatus()
             guard coordinator.isCurrent(context), !Task.isCancelled else { return }
@@ -327,7 +344,8 @@ private struct AidenDefaultMachineMenuRow: View {
                 get: { coordinator.defaultInstanceId ?? "" },
                 set: { id in
                     if case .busy = coordinator.setDefaultMachine(id) {
-                        coordinator.presentedError = String(localized: "Another change is still running. Try again in a moment.")
+                        coordinator.presentedError = String(
+                            localized: "Another change is still running. Try again in a moment.")
                     }
                 }
             ),

@@ -30,7 +30,8 @@ struct AidenBotSettingsChangeCardView: View {
     }
 
     private var receiptText: String {
-        let detail = change.fields == [.instructions] || change.lines.isEmpty ? "" : " · \(change.lines.joined(separator: ", "))"
+        let detail =
+            change.fields == [.instructions] || change.lines.isEmpty ? "" : " · \(change.lines.joined(separator: ", "))"
         switch change.status {
         case .restored: return "\(receiptLabel)\(detail) · Restored"
         case .undoRefused: return "\(receiptLabel)\(detail) · Changed again since, so not undone"
@@ -50,7 +51,8 @@ struct AidenBotSettingsChangeCardView: View {
     private var heldReason: String {
         switch change.heldReason ?? .notOwner {
         case .notOwner: "\(botName) asked to change its settings in a run you didn’t start."
-        case .outsideContent: "\(botName) asked to change its settings after this chat read content from outside it, like a web page or an app’s data."
+        case .outsideContent:
+            "\(botName) asked to change its settings after this chat read content from outside it, like a web page or an app’s data."
         case .widens: "\(botName) asked to reach out to you more on its own."
         }
     }
@@ -112,9 +114,11 @@ struct AidenBotSettingsChangeCardView: View {
                     .foregroundStyle(palette.secondary)
             }
         case .applied:
-            Label("Applied", systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(palette.success)
+            Label("Applied", systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(
+                palette.success)
         case .edited:
-            Label("Edited and applied on your computer", systemImage: "checkmark").font(.subheadline).foregroundStyle(palette.success)
+            Label("Edited and applied on your computer", systemImage: "checkmark").font(.subheadline).foregroundStyle(
+                palette.success)
         case .dismissed:
             Text("Dismissed").font(.subheadline).foregroundStyle(palette.secondary)
         case .restored:
@@ -204,9 +208,11 @@ struct AidenBotSkillProposalCardView: View {
             if let reason = proposal.reason {
                 Text(reason).font(.footnote).foregroundStyle(palette.secondary)
             }
-            AidenApprovalFoldingText(text: proposal.preview, font: .footnote.monospaced(), accessibilityLabel: "What would load")
-                .padding(10)
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            AidenApprovalFoldingText(
+                text: proposal.preview, font: .footnote.monospaced(), accessibilityLabel: "What would load"
+            )
+            .padding(10)
+            .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if proposal.previewTruncated {
                 Label("This skill is too long to review here. Add it on your computer.", systemImage: "desktopcomputer")
                     .font(.footnote)
@@ -251,7 +257,9 @@ struct AidenBotLessonCardView: View {
         case (.proposal, .pending):
             card
         case (.learned, .active):
-            AidenBotReceiptLine(symbol: "lightbulb", text: "Learned: \(lesson.text)", action: canRespond ? "Undo" : nil, isBusy: isBusy, perform: onUndo)
+            AidenBotReceiptLine(
+                symbol: "lightbulb", text: "Learned: \(lesson.text)", action: canRespond ? "Undo" : nil, isBusy: isBusy,
+                perform: onUndo)
         case (.learned, _):
             AidenBotReceiptLine(symbol: "lightbulb", text: "Learned: \(lesson.text) (undone)")
         case (.proposal, .active):
@@ -263,10 +271,13 @@ struct AidenBotLessonCardView: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(lesson.routineName.map { "I learned something about \($0)" } ?? "I learned something", systemImage: "lightbulb")
-                .font(.headline)
-                .foregroundStyle(palette.foreground)
-                .accessibilityAddTraits(.isHeader)
+            Label(
+                lesson.routineName.map { "I learned something about \($0)" } ?? "I learned something",
+                systemImage: "lightbulb"
+            )
+            .font(.headline)
+            .foregroundStyle(palette.foreground)
+            .accessibilityAddTraits(.isHeader)
             Text(lesson.text)
                 .font(.subheadline)
                 .foregroundStyle(palette.foreground)

@@ -12,7 +12,9 @@ final class AidenWorkspaceHTMLUITests: XCTestCase {
 
     private func launch(_ fixture: String) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = [fixture, "-aiden.appearance.aurora", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = [
+            fixture, "-aiden.appearance.aurora", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+        ]
         app.launch()
         return app
     }
@@ -59,7 +61,9 @@ final class AidenWorkspaceHTMLUITests: XCTestCase {
         XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertEqual(buttons.count, 1, app.debugDescription)
         XCTAssertGreaterThanOrEqual(buttons.firstMatch.frame.height, 43.5)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch.exists, app.debugDescription)
+        XCTAssertTrue(
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch.exists,
+            app.debugDescription)
 
         buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Scripts ran"].waitForExistence(timeout: 20), app.debugDescription)
@@ -69,7 +73,8 @@ final class AidenWorkspaceHTMLUITests: XCTestCase {
     func testATruncatedHtmlFileStaysOnSourceWithANote() {
         let app = launch("-AidenWorkspaceHTMLFixtureTruncated")
 
-        XCTAssertTrue(app.staticTexts["This file is too large to preview."].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(
+            app.staticTexts["This file is too large to preview."].waitForExistence(timeout: 20), app.debugDescription)
         let preview = app.segmentedControls.buttons["Preview"]
         XCTAssertTrue(app.segmentedControls.buttons["Source"].isSelected)
         XCTAssertFalse(preview.isEnabled)

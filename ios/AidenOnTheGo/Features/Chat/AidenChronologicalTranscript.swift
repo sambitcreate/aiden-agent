@@ -64,7 +64,9 @@ struct AidenChronologicalTranscript: View {
                 .foregroundStyle(palette.foreground)
         case .reasoning:
             if let step = row.steps.first {
-                let label = step.finishedAt == nil ? "Thinking" : "Thought \(AidenAgentActivityPresentation.duration(step.durationMs))"
+                let label =
+                    step.finishedAt == nil
+                    ? "Thinking" : "Thought \(AidenAgentActivityPresentation.duration(step.durationMs))"
                 if row.text.isEmpty {
                     AidenActivityPhaseCard(label: label, active: active && step.finishedAt == nil)
                 } else {
@@ -520,11 +522,13 @@ struct AidenBrowserRecordingCardView: View {
                     .font(.footnote)
                     .foregroundStyle(.tertiary)
             } else if let failure = state.failure {
-                Text(verbatim: failure == .missing
-                    ? AidenBrowserRecordingLoad.missingMessage
-                    : AidenBrowserRecordingLoad.failedMessage)
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
+                Text(
+                    verbatim: failure == .missing
+                        ? AidenBrowserRecordingLoad.missingMessage
+                        : AidenBrowserRecordingLoad.failedMessage
+                )
+                .font(.footnote)
+                .foregroundStyle(palette.secondary)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -776,22 +780,26 @@ struct AidenVisualRowView: View {
             await runLiveVisual(holdsSlot: holdsLiveSlot, appearance: appearance)
         }
         .aidenOpenLinkConfirmation($pendingLink)
-        .fullScreenCover(isPresented: $isViewerPresented, onDismiss: {
-            guard opensGalleryAfterViewer else { return }
-            opensGalleryAfterViewer = false
-            if let snapshot {
-                gallerySelection = AidenAttachmentGallerySelection(id: snapshot.id)
+        .fullScreenCover(
+            isPresented: $isViewerPresented,
+            onDismiss: {
+                guard opensGalleryAfterViewer else { return }
+                opensGalleryAfterViewer = false
+                if let snapshot {
+                    gallerySelection = AidenAttachmentGallerySelection(id: snapshot.id)
+                }
+            },
+            content: {
+                if let loadDocument {
+                    AidenVisualViewer(
+                        title: visual.title,
+                        loadDocument: loadDocument,
+                        onAddToMessage: onAddToMessage,
+                        onViewImage: snapshot == nil ? nil : { opensGalleryAfterViewer = true }
+                    )
+                }
             }
-        }) {
-            if let loadDocument {
-                AidenVisualViewer(
-                    title: visual.title,
-                    loadDocument: loadDocument,
-                    onAddToMessage: onAddToMessage,
-                    onViewImage: snapshot == nil ? nil : { opensGalleryAfterViewer = true }
-                )
-            }
-        }
+        )
     }
 
     private var openInteractiveButton: some View {
@@ -814,7 +822,8 @@ struct AidenVisualRowView: View {
     private var liveCard: some View {
         let cornerRadius = AidenInlineCardDeckLayout.singleImageCornerRadius
         let heldHeight = live.isLive || live.hasBeenLive ? live.height : nil
-        return livePlaceholder
+        return
+            livePlaceholder
             .frame(height: heldHeight, alignment: .top)
             .clipped()
             .opacity(showsLivePage ? 0 : 1)
@@ -973,14 +982,18 @@ struct AidenVisualRowView: View {
         // squeezes it to nothing when the reply also carries image attachments,
         // leaving the space it should fill as a gap below them.
         .fixedSize(horizontal: false, vertical: true)
-        .clipShape(RoundedRectangle(cornerRadius: AidenInlineCardDeckLayout.singleImageCornerRadius, style: .continuous))
+        .clipShape(
+            RoundedRectangle(cornerRadius: AidenInlineCardDeckLayout.singleImageCornerRadius, style: .continuous)
+        )
         .contentShape(Rectangle())
         .onTapGesture { openSnapshot(attachment) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(visual.title)
-        .accessibilityHint(action == .openInteractive
-            ? Text("Double-tap to open the interactive visual")
-            : Text("Double-tap to open the image viewer"))
+        .accessibilityHint(
+            action == .openInteractive
+                ? Text("Double-tap to open the interactive visual")
+                : Text("Double-tap to open the image viewer")
+        )
         .accessibilityAddTraits([.isImage, .isButton])
         .accessibilityAction { openSnapshot(attachment) }
         .accessibilityActions {
@@ -1009,7 +1022,11 @@ struct AidenVisualRowView: View {
                 .foregroundStyle(snapshot == nil ? palette.foreground : palette.secondary)
                 .lineLimit(isDescriptionExpanded ? nil : Self.collapsedDescriptionLines)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { limitedDescriptionHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    limitedDescriptionHeight = $0
+                }
                 .background(alignment: .topLeading) {
                     // Measures the untruncated description at the same width.
                     Text(description)
@@ -1017,7 +1034,11 @@ struct AidenVisualRowView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .hidden()
                         .accessibilityHidden(true)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullDescriptionHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.size.height
+                        } action: {
+                            fullDescriptionHeight = $0
+                        }
                 }
             if isDescriptionExpanded || isTruncated {
                 Button(isDescriptionExpanded ? "Show less" : "Show more") {
@@ -1028,9 +1049,10 @@ struct AidenVisualRowView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.accent)
                 .buttonStyle(.plain)
-                .accessibilityLabel(isDescriptionExpanded
-                    ? "Show less of \(visual.title)"
-                    : "Show more of \(visual.title)")
+                .accessibilityLabel(
+                    isDescriptionExpanded
+                        ? "Show less of \(visual.title)"
+                        : "Show more of \(visual.title)")
             }
         }
     }
@@ -1066,10 +1088,11 @@ struct AidenReasoningCard: View {
                         if !liveLine.isEmpty {
                             Text(liveLine)
                                 .id(liveLine)
-                                .transition(.asymmetric(
-                                    insertion: .opacity.combined(with: .offset(y: 4)),
-                                    removal: .opacity
-                                ))
+                                .transition(
+                                    .asymmetric(
+                                        insertion: .opacity.combined(with: .offset(y: 4)),
+                                        removal: .opacity
+                                    ))
                         }
                     }
                     .font(.caption)
@@ -1146,10 +1169,11 @@ struct AidenToolActivityCard: View {
     @State private var isExpanded = false
 
     private var isComplete: Bool {
-        !tools.isEmpty && tools.allSatisfy { tool in
-            guard let status = tool.status?.lowercased() else { return false }
-            return ["completed", "complete", "succeeded", "success"].contains(status)
-        }
+        !tools.isEmpty
+            && tools.allSatisfy { tool in
+                guard let status = tool.status?.lowercased() else { return false }
+                return ["completed", "complete", "succeeded", "success"].contains(status)
+            }
     }
     private var hasIssue: Bool {
         tools.contains { tool in
@@ -1171,10 +1195,14 @@ struct AidenToolActivityCard: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: hasIssue ? "exclamationmark.circle.fill" : (isComplete ? "checkmark.circle.fill" : "wrench.and.screwdriver.fill"))
-                        .font(.system(size: glyphSize, weight: .semibold))
-                        .foregroundStyle(palette.secondary)
-                        .frame(width: glyphFrame, height: glyphFrame)
+                    Image(
+                        systemName: hasIssue
+                            ? "exclamationmark.circle.fill"
+                            : (isComplete ? "checkmark.circle.fill" : "wrench.and.screwdriver.fill")
+                    )
+                    .font(.system(size: glyphSize, weight: .semibold))
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: glyphFrame, height: glyphFrame)
                     Text(hasIssue ? "Tool issue" : (isComplete ? "Tools used" : "Using tools"))
                         .font(.caption.weight(.semibold))
                     Text(summary).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)

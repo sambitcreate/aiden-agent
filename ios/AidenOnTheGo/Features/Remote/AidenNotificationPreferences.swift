@@ -29,7 +29,8 @@ struct AidenNotificationPreferences: Codable, Equatable, Sendable {
         runFailed = try container.decodeIfPresent(Bool.self, forKey: .runFailed) ?? defaults.runFailed
         botNeedsMe = try container.decodeIfPresent(Bool.self, forKey: .botNeedsMe) ?? defaults.botNeedsMe
         showMessageText = try container.decodeIfPresent(Bool.self, forKey: .showMessageText) ?? defaults.showMessageText
-        replyTextOnLockScreen = try container.decodeIfPresent(Bool.self, forKey: .replyTextOnLockScreen)
+        replyTextOnLockScreen =
+            try container.decodeIfPresent(Bool.self, forKey: .replyTextOnLockScreen)
             ?? defaults.replyTextOnLockScreen
         quietInOpenChat = try container.decodeIfPresent(Bool.self, forKey: .quietInOpenChat) ?? defaults.quietInOpenChat
     }
@@ -37,7 +38,8 @@ struct AidenNotificationPreferences: Codable, Equatable, Sendable {
     /// Unreadable data falls back to the defaults.
     static func load(from defaults: UserDefaults) -> AidenNotificationPreferences {
         guard let data = defaults.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+            let decoded = try? JSONDecoder().decode(Self.self, from: data)
+        else { return Self() }
         return decoded
     }
 

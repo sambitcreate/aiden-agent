@@ -24,12 +24,18 @@ final class AidenNewChatLinkConsent {
         return true
     }
 
-    func invalidate() { pending = nil; active = nil }
+    func invalidate() {
+        pending = nil
+        active = nil
+    }
 
-    func perform<Result>(id: UUID, now: Date = Date(), isValid: () -> Bool,
-                         operation: (Target) async throws -> Result?) async rethrows -> Result? {
+    func perform<Result>(
+        id: UUID, now: Date = Date(), isValid: () -> Bool,
+        operation: (Target) async throws -> Result?
+    ) async rethrows -> Result? {
         guard let target = pending, target.id == id, active == nil,
-              (0..<60).contains(now.timeIntervalSince(target.createdAt)), isValid() else {
+            (0..<60).contains(now.timeIntervalSince(target.createdAt)), isValid()
+        else {
             if pending?.id == id { pending = nil }
             return nil
         }
@@ -57,7 +63,10 @@ final class AidenExternalNewChatQueue {
     func invalidate() { waiting = nil }
     func takeIfReady(_ ready: Bool, isValid: (Entry) -> Bool) -> Entry? {
         guard let entry = waiting else { return nil }
-        guard isValid(entry) else { waiting = nil; return nil }
+        guard isValid(entry) else {
+            waiting = nil
+            return nil
+        }
         guard ready else { return nil }
         waiting = nil
         return entry
@@ -72,8 +81,9 @@ extension AidenRemoteCoordinator {
     func acceptLink(_ request: AidenNavigationRequest) -> Bool {
         let instanceId = request.instanceId ?? defaultInstanceId
         guard installationStore.installations.contains(where: { $0.id == instanceId }),
-              let instanceId,
-              hosts.connection(for: instanceId)?.isRevoked != true else {
+            let instanceId,
+            hosts.connection(for: instanceId)?.isRevoked != true
+        else {
             presentedError = noLongerPairedMessage(for: instanceId)
             return false
         }
@@ -105,8 +115,9 @@ extension AidenRemoteCoordinator {
         startsVoice: Bool
     ) -> AidenNewChatLinkConsent.Target? {
         guard let instanceID = request.instanceId ?? defaultInstanceId,
-              isConnected(forLink: instanceID),
-              let installation = installationStore.installations.first(where: { $0.id == instanceID }) else {
+            isConnected(forLink: instanceID),
+            let installation = installationStore.installations.first(where: { $0.id == instanceID })
+        else {
             presentedError = String(localized: "Connect to Aiden Agent before opening this link.")
             return nil
         }
@@ -129,12 +140,16 @@ extension AidenRemoteCoordinator {
                 listed.map { AidenNoWorkspace.groupID(for: id, in: $0) }
                     ?? AidenIntentWorkspaceRecord.listedID(for: id, in: candidates)
             }
-        guard let workspace = selected.flatMap({ id in available.first { $0.id == id } })
-                ?? (request.workspaceId == nil ? available.first : nil) else {
-            presentedError = String(localized: "Open this installation and choose an available workspace before starting a chat.")
+        guard
+            let workspace = selected.flatMap({ id in available.first { $0.id == id } })
+                ?? (request.workspaceId == nil ? available.first : nil)
+        else {
+            presentedError = String(
+                localized: "Open this installation and choose an available workspace before starting a chat.")
             return nil
         }
-        return AidenNewChatLinkConsent.Target(instanceID: instanceID, deviceID: installation.deviceId,
+        return AidenNewChatLinkConsent.Target(
+            instanceID: instanceID, deviceID: installation.deviceId,
             pairedAt: installation.createdAt, installationName: installation.name, workspaceID: workspace.id,
             workspaceName: workspace.name, origin: try? requestContext(), startsVoice: startsVoice, createdAt: Date())
     }
@@ -145,21 +160,24 @@ extension AidenRemoteCoordinator {
         agreedTo target: AidenNewChatLinkConsent.Target,
         isForeground: @MainActor () -> Bool = { true }
     ) async throws -> AidenNavigationRequest? {
-        guard installationStore.installations.contains(where: {
-                  $0.id == target.instanceID && $0.deviceId == target.deviceID && $0.createdAt == target.pairedAt
-              }),
-              let connection = hosts.connection(for: target.instanceID),
-              connection.connectionState == .connected,
-              let workspace = connection.workspaces.first(where: { $0.id == target.workspaceID }),
-              !workspaceArchiveStore.isArchived(workspaceID: target.workspaceID, instanceID: target.instanceID),
-              connection.installation.hasNegotiatedAccess(to: .chatWrite),
-              let owner = try? ownerContext(for: target.instanceID) else { return nil }
+        guard
+            installationStore.installations.contains(where: {
+                $0.id == target.instanceID && $0.deviceId == target.deviceID && $0.createdAt == target.pairedAt
+            }),
+            let connection = hosts.connection(for: target.instanceID),
+            connection.connectionState == .connected,
+            let workspace = connection.workspaces.first(where: { $0.id == target.workspaceID }),
+            !workspaceArchiveStore.isArchived(workspaceID: target.workspaceID, instanceID: target.instanceID),
+            connection.installation.hasNegotiatedAccess(to: .chatWrite),
+            let owner = try? ownerContext(for: target.instanceID)
+        else { return nil }
         do {
             // A chat started under Chats can land in a fresh hidden workspace of its own.
             let chat = try await remoteClient(for: owner)
                 .createChat(workspaceId: target.workspaceID, noWorkspace: workspace.noWorkspace)
             guard isLive(owner), isForeground(), !chat.isBotChat,
-                  chat.workspaceId == target.workspaceID || workspace.noWorkspace else { return nil }
+                chat.workspaceId == target.workspaceID || workspace.noWorkspace
+            else { return nil }
             if !connection.workspaces.contains(where: { $0.id == chat.workspaceId }) {
                 try? await connection.refreshWorkspacesForPoll()
                 guard isLive(owner), isForeground() else { return nil }
@@ -168,7 +186,8 @@ extension AidenRemoteCoordinator {
                     return nil
                 }
             }
-            return AidenNavigationRequest(destination: .chat(chat.id), instanceId: target.instanceID,
+            return AidenNavigationRequest(
+                destination: .chat(chat.id), instanceId: target.instanceID,
                 workspaceId: nil, startsVoice: target.startsVoice)
         } catch {
             _ = await handleCredentialRevocation(error, context: owner)
@@ -250,13 +269,13 @@ struct ContentView: View {
             await scheduler.foregrounded()
         }
         #if DEBUG
-        // `-AidenDemoLiveVisual` opens its chat itself, for screenshots without taps.
-        .task {
-            guard AidenDemoLiveVisual.isRequested else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            open(AidenDemoLiveVisual.navigationRequest)
-        }
+            // `-AidenDemoLiveVisual` opens its chat itself, for screenshots without taps.
+            .task {
+                guard AidenDemoLiveVisual.isRequested else { return }
+                try? await Task.sleep(for: .seconds(1.5))
+                guard !Task.isCancelled else { return }
+                open(AidenDemoLiveVisual.navigationRequest)
+            }
         #endif
         .onOpenURL { url in
             foregroundIntents.discardActions()
@@ -266,7 +285,10 @@ struct ContentView: View {
             }
             if request.destination == .newChat {
                 if request == lastExternalNewChat,
-                   externalNewChats.waiting != nil || newChatConsent.pending != nil || newChatConsent.active != nil { return }
+                    externalNewChats.waiting != nil || newChatConsent.pending != nil || newChatConsent.active != nil
+                {
+                    return
+                }
                 externalNewChats.invalidate()
                 newChatConsent.invalidate()
                 showsNewChatConsent = false
@@ -284,7 +306,9 @@ struct ContentView: View {
             Button("Create Chat") { Task { await createNewChat(target) } }
             Button("Cancel", role: .cancel) { newChatConsent.invalidate() }
         } message: { target in
-            Text("Create a chat in \(target.workspaceName) on \(target.installationName)? Use the microphone button when you are ready to dictate.")
+            Text(
+                "Create a chat in \(target.workspaceName) on \(target.installationName)? Use the microphone button when you are ready to dictate."
+            )
         }
         // Taken here, where the link consent lives, so a newer tab request
         // always supersedes a waiting link before the shell shows the tab.
@@ -320,7 +344,9 @@ struct ContentView: View {
             // which the foreground pass found it too early for.
             Task { await consumeForegroundIntentIfReady() }
             let arrived = Set(connected).subtracting(previous)
-            Task { await AidenRemoteLiveActivityManager.shared.reconcileConnectedMachines(of: coordinator, only: arrived) }
+            Task {
+                await AidenRemoteLiveActivityManager.shared.reconcileConnectedMachines(of: coordinator, only: arrived)
+            }
         }
         .onChange(of: coordinator.installationStore.installations) {
             foregroundIntents.dropUnopenable(on: coordinator)
@@ -410,30 +436,48 @@ struct ContentView: View {
     private func receiveExternalNewChat(_ request: AidenNavigationRequest) {
         guard coordinator.acceptLink(request) else { return }
         guard coordinator.connectionState != .needsPairing,
-              let instanceID = request.instanceId ?? coordinator.defaultInstanceId,
-              let installation = coordinator.installationStore.installations.first(where: { $0.id == instanceID }),
-              let origin = try? coordinator.requestContext() else {
+            let instanceID = request.instanceId ?? coordinator.defaultInstanceId,
+            let installation = coordinator.installationStore.installations.first(where: { $0.id == instanceID }),
+            let origin = try? coordinator.requestContext()
+        else {
             coordinator.presentedError = String(localized: "Connect to Aiden Agent before opening this link.")
             return
         }
-        externalNewChats.receive(.init(request: request, origin: origin, instanceID: instanceID,
-            deviceID: installation.deviceId, pairedAt: installation.createdAt))
+        externalNewChats.receive(
+            .init(
+                request: request, origin: origin, instanceID: instanceID,
+                deviceID: installation.deviceId, pairedAt: installation.createdAt))
         consumeExternalNewChatIfReady()
         if externalNewChats.waiting != nil { connectScheduler?.connect(instanceId: instanceID) }
     }
 
     @MainActor
     private func consumeExternalNewChatIfReady() {
-        if foregroundIntents.pending != nil { externalNewChats.invalidate(); return }
-        if coordinator.connectionState == .needsPairing { externalNewChats.invalidate(); return }
-        let ready = coordinator.isConnected(forLink: externalNewChats.waiting?.instanceID) && scenePhase == .active && !sceneConnectionRefreshInProgress
-        guard let entry = externalNewChats.takeIfReady(ready, isValid: { entry in
-            entry.origin.map(coordinator.isCurrent) == true && coordinator.installationStore.installations.contains {
-                $0.id == entry.instanceID && $0.deviceId == entry.deviceID && $0.createdAt == entry.pairedAt
-            }
-        }) else { return }
-        proposeNewChat(.init(destination: .newChat, instanceId: entry.instanceID,
-            workspaceId: entry.request.workspaceId, startsVoice: false))
+        if foregroundIntents.pending != nil {
+            externalNewChats.invalidate()
+            return
+        }
+        if coordinator.connectionState == .needsPairing {
+            externalNewChats.invalidate()
+            return
+        }
+        let ready =
+            coordinator.isConnected(forLink: externalNewChats.waiting?.instanceID) && scenePhase == .active
+            && !sceneConnectionRefreshInProgress
+        guard
+            let entry = externalNewChats.takeIfReady(
+                ready,
+                isValid: { entry in
+                    entry.origin.map(coordinator.isCurrent) == true
+                        && coordinator.installationStore.installations.contains {
+                            $0.id == entry.instanceID && $0.deviceId == entry.deviceID && $0.createdAt == entry.pairedAt
+                        }
+                })
+        else { return }
+        proposeNewChat(
+            .init(
+                destination: .newChat, instanceId: entry.instanceID,
+                workspaceId: entry.request.workspaceId, startsVoice: false))
     }
 
     @MainActor
@@ -444,9 +488,11 @@ struct ContentView: View {
         // Its own task: taking an action restarts the `.task(id:)` this may be
         // running in, and a chat being created must not be cancelled with it.
         Task {
-            await foregroundIntents.openWaitingChats(coordinator: coordinator, connect: {
-                connectScheduler?.connect(instanceId: $0)
-            })
+            await foregroundIntents.openWaitingChats(
+                coordinator: coordinator,
+                connect: {
+                    connectScheduler?.connect(instanceId: $0)
+                })
         }
     }
 
@@ -460,13 +506,18 @@ struct ContentView: View {
     @MainActor
     private func createNewChat(_ target: AidenNewChatLinkConsent.Target) async {
         do {
-            let request: AidenNavigationRequest? = try await newChatConsent.perform(id: target.id, isValid: {
-                scenePhase == .active && target.origin.map(coordinator.isCurrent) == true
-                    && retainedNewChatTarget(target)
-            }) { target in
-                guard newChatConsent.active?.id == target.id, scenePhase == .active else { return nil }
-                return try await coordinator.createChat(agreedTo: target, isForeground: { scenePhase == .active })
-            }
+            let request: AidenNavigationRequest? = try await newChatConsent.perform(
+                id: target.id,
+                isValid: {
+                    scenePhase == .active && target.origin.map(coordinator.isCurrent) == true
+                        && retainedNewChatTarget(target)
+                },
+                operation: { target in
+                    guard newChatConsent.active?.id == target.id, scenePhase == .active else { return nil }
+                    return try await coordinator.createChat(
+                        agreedTo: target, isForeground: { scenePhase == .active })
+                }
+            )
             if let request { navigationRequest = request }
         } catch {
             // A mutation is never retried after an uncertain result.

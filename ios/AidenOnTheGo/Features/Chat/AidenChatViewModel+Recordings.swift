@@ -7,8 +7,9 @@ extension AidenChatViewModel {
     /// browser recording can be read and played on the phone.
     var supportsBrowserRecordings: Bool {
         guard !isReadOnlyFixture, !isRemoved,
-              coordinator.isLive(owner),
-              let server = ownerServer else { return false }
+            coordinator.isLive(owner),
+            let server = ownerServer
+        else { return false }
         return server.supportsChatBrowserRecordings
     }
 
@@ -17,7 +18,8 @@ extension AidenChatViewModel {
     /// matches its recap is played.
     func browserRecording(_ recording: AidenBrowserRecordingRecap) async -> AidenBrowserRecordingLoad {
         guard supportsBrowserRecordings, recording.playsOnPhone,
-              let context = liveOwner else { return .failed }
+            let context = liveOwner
+        else { return .failed }
         do {
             let video = try await coordinator.remoteClient(for: context).browserRecording(
                 chatId: chat.id,

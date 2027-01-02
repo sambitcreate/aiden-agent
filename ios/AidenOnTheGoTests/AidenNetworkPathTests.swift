@@ -116,7 +116,8 @@ final class AidenNetworkPathTests: XCTestCase {
 
         // The next online failure starts from the same first delay.
         sleeper.completesImmediately = true
-        let next = try await resumed.recoverAfterProbeFailure(onBackoff: { backoffs.value += 1 }, onWaiting: recorder.record)
+        let next = try await resumed.recoverAfterProbeFailure(
+            onBackoff: { backoffs.value += 1 }, onWaiting: recorder.record)
         XCTAssertEqual(next, .backoffElapsed)
         XCTAssertEqual(sleeper.requests, [1_000, 1_000])
     }
@@ -125,7 +126,8 @@ final class AidenNetworkPathTests: XCTestCase {
         let path = AidenNetworkAvailability(isNetworkAvailable: true)
         let sleeper = ManualSleeper()
         sleeper.completesImmediately = true
-        var recovery = AidenStreamNetworkRecovery(path: path, sleep: sleeper.sleep, delayMilliseconds: { 1_000 * ($0 + 1) })
+        var recovery = AidenStreamNetworkRecovery(
+            path: path, sleep: sleeper.sleep, delayMilliseconds: { 1_000 * ($0 + 1) })
         let recorder = WaitRecorder()
         for _ in 0..<3 {
             let outcome = try await recovery.recoverAfterProbeFailure(onBackoff: {}, onWaiting: recorder.record)
@@ -142,11 +144,15 @@ final class AidenNetworkPathTests: XCTestCase {
         let path = AidenNetworkAvailability(isNetworkAvailable: true)
         let sleeper = ManualSleeper()
         sleeper.completesImmediately = true
-        var recovery = AidenStreamNetworkRecovery(path: path, sleep: sleeper.sleep, delayMilliseconds: { 1_000 * ($0 + 1) })
+        var recovery = AidenStreamNetworkRecovery(
+            path: path, sleep: sleeper.sleep, delayMilliseconds: { 1_000 * ($0 + 1) })
         let recorder = WaitRecorder()
-        _ = try await recovery.recoverAfterProbeFailure(minimumDelayMilliseconds: 5_000, onBackoff: {}, onWaiting: recorder.record)
-        _ = try await recovery.recoverAfterProbeFailure(minimumDelayMilliseconds: 0, onBackoff: {}, onWaiting: recorder.record)
-        _ = try await recovery.recoverAfterProbeFailure(minimumDelayMilliseconds: 1_500, onBackoff: {}, onWaiting: recorder.record)
+        _ = try await recovery.recoverAfterProbeFailure(
+            minimumDelayMilliseconds: 5_000, onBackoff: {}, onWaiting: recorder.record)
+        _ = try await recovery.recoverAfterProbeFailure(
+            minimumDelayMilliseconds: 0, onBackoff: {}, onWaiting: recorder.record)
+        _ = try await recovery.recoverAfterProbeFailure(
+            minimumDelayMilliseconds: 1_500, onBackoff: {}, onWaiting: recorder.record)
         // A busy server's delay is waited out; a longer backoff is kept.
         XCTAssertEqual(sleeper.requests, [5_000, 2_000, 3_000])
     }
@@ -189,7 +195,8 @@ final class AidenNetworkPathTests: XCTestCase {
         sleeper.completesImmediately = true
         let recorder = WaitRecorder()
         let clock = Counter()
-        let recovery = AidenStreamNetworkRecovery(path: path, sleep: sleeper.sleep, nowMilliseconds: { Double(clock.value) })
+        let recovery = AidenStreamNetworkRecovery(
+            path: path, sleep: sleeper.sleep, nowMilliseconds: { Double(clock.value) })
         let task = Task { [recovery] in
             var recovery = recovery
             return try await recovery.recoverAfterProbeFailure(
@@ -238,7 +245,7 @@ final class AidenNetworkPathTests: XCTestCase {
         try await eventually { sleeper.requests == [5_000] }
         path.setAvailable(false)
         try await eventually { recorder.states == [true] }
-        continuousClock.value = 60_000 // simulated sleep, without advancing the sleeper
+        continuousClock.value = 60_000  // simulated sleep, without advancing the sleeper
         path.setAvailable(true)
         let outcome = try await task.value
         XCTAssertEqual(outcome, .networkReturned)
@@ -276,9 +283,17 @@ final class AidenNetworkPathTests: XCTestCase {
             let envelope = try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: Data(json.utf8))
             return AidenRemoteClientError.server(statusCode: status, body: envelope.error)
         }
-        let busy = try error(status: 429, json: #"{"error":{"code":"rate_limited","message":"Busy","requestId":"r","retryable":true,"details":{"retryAfterSeconds":5}}}"#)
+        let busy = try error(
+            status: 429,
+            json:
+                #"{"error":{"code":"rate_limited","message":"Busy","requestId":"r","retryable":true,"details":{"retryAfterSeconds":5}}}"#
+        )
         XCTAssertEqual(AidenStreamNetworkRecovery.serverRequestedDelayMilliseconds(after: busy), 5_000)
-        let unavailable = try error(status: 503, json: #"{"error":{"code":"internal_error","message":"Down","requestId":"r","retryable":true,"details":{"retryAfterSeconds":5}}}"#)
+        let unavailable = try error(
+            status: 503,
+            json:
+                #"{"error":{"code":"internal_error","message":"Down","requestId":"r","retryable":true,"details":{"retryAfterSeconds":5}}}"#
+        )
         XCTAssertEqual(AidenStreamNetworkRecovery.serverRequestedDelayMilliseconds(after: unavailable), 0)
         XCTAssertEqual(AidenStreamNetworkRecovery.serverRequestedDelayMilliseconds(after: URLError(.timedOut)), 0)
     }

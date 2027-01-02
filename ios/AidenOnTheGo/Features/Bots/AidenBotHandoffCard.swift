@@ -230,14 +230,20 @@ struct AidenBotAccessRequestCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("\(botName) wants to use \(request.label)", systemImage: request.target == .wholeMac ? "laptopcomputer" : "folder")
-                .font(.headline).foregroundStyle(palette.foreground)
-                .fixedSize(horizontal: false, vertical: true)
+            Label(
+                "\(botName) wants to use \(request.label)",
+                systemImage: request.target == .wholeMac ? "laptopcomputer" : "folder"
+            )
+            .font(.headline).foregroundStyle(palette.foreground)
+            .fixedSize(horizontal: false, vertical: true)
             if let place = request.place {
                 Text(verbatim: place).font(.footnote).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if showsApprovalCount, let count = request.approvalCount { Text("You’ve allowed this \(count) times in the last 2 weeks.").font(.footnote).foregroundStyle(palette.secondary) }
+            if showsApprovalCount, let count = request.approvalCount {
+                Text("You’ve allowed this \(count) times in the last 2 weeks.").font(.footnote).foregroundStyle(
+                    palette.secondary)
+            }
             Text(verbatim: request.why).font(.subheadline).foregroundStyle(palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
@@ -291,8 +297,12 @@ struct AidenBotPlanCard: View {
                         Text(verbatim: plan.why).font(.subheadline).foregroundStyle(palette.secondary)
                         if plan.status == .active {
                             TimelineView(.periodic(from: .now, by: 60)) { context in
-                                Text(plan.expiry.map { "Approved · ends in \(max(0, Int(ceil($0.timeIntervalSince(context.date) / 60)))) min" } ?? "Approved")
-                                    .font(.footnote).foregroundStyle(palette.secondary)
+                                Text(
+                                    plan.expiry.map {
+                                        "Approved · ends in \(max(0, Int(ceil($0.timeIntervalSince(context.date) / 60)))) min"
+                                    } ?? "Approved"
+                                )
+                                .font(.footnote).foregroundStyle(palette.secondary)
                             }
                         }
                         ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
@@ -300,8 +310,12 @@ struct AidenBotPlanCard: View {
                                 if plan.status == .pending {
                                     Text("\(index + 1).").accessibilityHidden(true)
                                 } else {
-                                    Image(systemName: step.status == .done ? "checkmark.circle" : step.status == .skipped ? "minus.circle" : "circle")
-                                        .accessibilityLabel(step.status == .done ? "Done" : step.status == .skipped ? "Skipped" : "Pending")
+                                    Image(
+                                        systemName: step.status == .done
+                                            ? "checkmark.circle" : step.status == .skipped ? "minus.circle" : "circle"
+                                    )
+                                    .accessibilityLabel(
+                                        step.status == .done ? "Done" : step.status == .skipped ? "Skipped" : "Pending")
                                 }
                                 Text(verbatim: step.text).fixedSize(horizontal: false, vertical: true)
                             }
@@ -325,7 +339,10 @@ struct AidenBotPlanCard: View {
                 }
                 .frame(maxHeight: dynamicTypeSize.isAccessibilitySize ? 180 : 240)
                 .accessibilityLabel("Plan review")
-                if let error { Text(error).font(.footnote).foregroundStyle(palette.danger).accessibilityIdentifier("bot_plan_error") }
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(palette.danger).accessibilityIdentifier(
+                        "bot_plan_error")
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { actions }
                     VStack(alignment: .leading, spacing: 8) { actions }

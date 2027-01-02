@@ -38,11 +38,12 @@ enum AidenProgressPresentation {
         current: AidenRemoteChatTaskProgress?
     ) -> Bool {
         guard let previous,
-              let current,
-              previous.isAvailable,
-              current.isAvailable,
-              remainingTaskCount(previous) > 0,
-              !visibleTasks(current).isEmpty else { return false }
+            let current,
+            previous.isAvailable,
+            current.isAvailable,
+            remainingTaskCount(previous) > 0,
+            !visibleTasks(current).isEmpty
+        else { return false }
         return remainingTaskCount(current) == 0
     }
 
@@ -122,11 +123,14 @@ struct AidenAgentNavigation: Equatable, Codable {
     }
 
     /// Reconcile the displayed roster; unrelated live turns must not reset history.
-    static func reconciledPath(_ path: [String], from previous: AidenRemoteChatAgentRoster?,
-                               to roster: AidenRemoteChatAgentRoster?) -> [String] {
+    static func reconciledPath(
+        _ path: [String], from previous: AidenRemoteChatAgentRoster?,
+        to roster: AidenRemoteChatAgentRoster?
+    ) -> [String] {
         guard let previous, let roster,
-              previous.chatId == roster.chatId, previous.epoch == roster.epoch,
-              previous.turnId == roster.turnId else { return [] }
+            previous.chatId == roster.chatId, previous.epoch == roster.epoch,
+            previous.turnId == roster.turnId
+        else { return [] }
         let ids = Set(roster.agents.map(\.agentId))
         let surviving = path.prefix { ids.contains($0) }
         return surviving.last.map { ancestorPath(for: $0, in: roster.agents) } ?? []
@@ -188,16 +192,18 @@ struct AidenChatProgressControls: View {
             if (canReadTasks && taskProgress?.isAvailable == true
                 && AidenProgressPresentation.showsTaskChip(taskProgress))
                 || (canReadTasks && showsUnavailableTaskChip)
-                || (canReadAgents && AidenProgressPresentation.showsAgentChip(agentRoster)) {
+                || (canReadAgents && AidenProgressPresentation.showsAgentChip(agentRoster))
+            {
                 HStack(spacing: 8) {
                     if canReadTasks, let statusLine = AidenRunStatusLine.text(taskProgress, isRunning: isRunning) {
                         // The task the run is on, as a line over the composer;
                         // Details opens the same sheet as the chip.
                         AidenRunStatusLineView(text: statusLine, isStale: taskIsStale, openDetails: openTasks)
                     } else if let taskProgress,
-                       canReadTasks,
-                       taskProgress.isAvailable,
-                       AidenProgressPresentation.showsTaskChip(taskProgress) {
+                        canReadTasks,
+                        taskProgress.isAvailable,
+                        AidenProgressPresentation.showsTaskChip(taskProgress)
+                    {
                         Button(action: openTasks) {
                             AidenProgressChipLabel(
                                 systemImage: "checklist",
@@ -248,10 +254,12 @@ struct AidenChatProgressControls: View {
             }
         }
         .onChange(of: taskProgress) { previous, current in
-            guard AidenProgressPresentation.transitionedToAllTasksCompleted(
-                previous: previous,
-                current: current
-            ) else { return }
+            guard
+                AidenProgressPresentation.transitionedToAllTasksCompleted(
+                    previous: previous,
+                    current: current
+                )
+            else { return }
             AccessibilityNotification.Announcement(
                 String(localized: "All tasks completed")
             ).post()
@@ -269,7 +277,10 @@ struct AidenChatProgressControls: View {
             let index = tasks.firstIndex(where: { $0.id == active.id }).map { $0 + 1 } ?? 1
             return String(localized: "Step \(index) of \(tasks.count) · \(active.activeForm ?? active.subject)")
         }
-        return String(localized: "Tasks \(AidenProgressPresentation.completedTaskCount(progress))/\(AidenProgressPresentation.visibleTasks(progress).count)")
+        return String(
+            localized:
+                "Tasks \(AidenProgressPresentation.completedTaskCount(progress))/\(AidenProgressPresentation.visibleTasks(progress).count)"
+        )
     }
 
     private func agentTitle(_ roster: AidenRemoteChatAgentRoster) -> String {
@@ -286,7 +297,10 @@ struct AidenChatProgressControls: View {
     }
 
     private func taskAccessibilityLabel(_ progress: AidenRemoteChatTaskProgress) -> String {
-        String(localized: "Task progress: \(AidenProgressPresentation.completedTaskCount(progress)) of \(AidenProgressPresentation.visibleTasks(progress).count) completed")
+        String(
+            localized:
+                "Task progress: \(AidenProgressPresentation.completedTaskCount(progress)) of \(AidenProgressPresentation.visibleTasks(progress).count) completed"
+        )
     }
 
     private func agentAccessibilityLabel(_ roster: AidenRemoteChatAgentRoster) -> String {
@@ -296,7 +310,10 @@ struct AidenChatProgressControls: View {
         if roster.agents.isEmpty, !roster.previousTurns.isEmpty {
             return String(localized: "Earlier delegated agents: \(roster.previousTurns.count) turns available")
         }
-        return String(localized: "Delegated agents: \(AidenProgressPresentation.activeAgentCount(roster)) active, \(roster.agents.count) total")
+        return String(
+            localized:
+                "Delegated agents: \(AidenProgressPresentation.activeAgentCount(roster)) active, \(roster.agents.count) total"
+        )
     }
 }
 
@@ -381,7 +398,10 @@ struct AidenChatProgressSheet: View {
         .onChange(of: model.agentRoster?.epoch) { _, _ in agentPath = [] }
         .onChange(of: model.chat.id) { _, _ in agentPath = [] }
         .onChange(of: model.canReadAgentRoster) { _, readable in
-            if !readable { agentPath = []; if kind == .agents { dismiss() } }
+            if !readable {
+                agentPath = []
+                if kind == .agents { dismiss() }
+            }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -438,7 +458,10 @@ struct AidenChatProgressSheet: View {
                     isScrolledAwayFromTaskLatest = false
                 }
                 .onChange(of: AidenChatScrollPolicy.taskListFollowKey(tasks)) { _, _ in
-                    guard AidenChatScrollPolicy.shouldPinTaskListAfterGrowth(wasFollowingLatest: !isScrolledAwayFromTaskLatest) else {
+                    guard
+                        AidenChatScrollPolicy.shouldPinTaskListAfterGrowth(
+                            wasFollowingLatest: !isScrolledAwayFromTaskLatest)
+                    else {
                         return
                     }
                     if let anchorID = AidenChatScrollPolicy.taskListAnchorID(tasks) {
@@ -479,7 +502,9 @@ struct AidenChatProgressSheet: View {
             }
         }
         return roster?.previousTurns.isEmpty == false
-            ? String(localized: "No delegated agents are available in this turn. Choose an earlier turn to inspect its roster.")
+            ? String(
+                localized:
+                    "No delegated agents are available in this turn. Choose an earlier turn to inspect its roster.")
             : String(localized: "No delegated agents are available for this chat.")
     }
 
@@ -490,27 +515,33 @@ struct AidenChatProgressSheet: View {
         } else {
             let roster = model.agentRoster(for: selectedTurnId)
             VStack(spacing: 0) {
-                Text(model.canInterruptAgents
-                    ? "Live status from the computer. You can stop a running agent; private child transcripts stay on the computer."
-                    : "Read-only status from the computer. Private child transcripts stay on the computer.")
-                    .font(.caption)
-                    .foregroundStyle(palette.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
-                    .padding(.top, 10)
+                Text(
+                    model.canInterruptAgents
+                        ? "Live status from the computer. You can stop a running agent; private child transcripts stay on the computer."
+                        : "Read-only status from the computer. Private child transcripts stay on the computer."
+                )
+                .font(.caption)
+                .foregroundStyle(palette.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
+                .padding(.top, 10)
                 if model.availableAgentTurnIds.count > 1 {
-                    Picker("Turn", selection: Binding(
-                        get: { selectedTurnId ?? model.currentAgentTurnId ?? "" },
-                        set: { value in
-                            agentPath = []
-                            selectedTurnId = value.isEmpty ? nil : value
-                            if !value.isEmpty {
-                                Task { await model.loadAgentRoster(turnId: value) }
+                    Picker(
+                        "Turn",
+                        selection: Binding(
+                            get: { selectedTurnId ?? model.currentAgentTurnId ?? "" },
+                            set: { value in
+                                agentPath = []
+                                selectedTurnId = value.isEmpty ? nil : value
+                                if !value.isEmpty {
+                                    Task { await model.loadAgentRoster(turnId: value) }
+                                }
                             }
-                        }
-                    )) {
+                        )
+                    ) {
                         Text("Most recent turn").tag(model.currentAgentTurnId ?? "")
-                        ForEach(model.availableAgentTurnIds.filter { $0 != model.currentAgentTurnId }, id: \.self) { turnId in
+                        ForEach(model.availableAgentTurnIds.filter { $0 != model.currentAgentTurnId }, id: \.self) {
+                            turnId in
                             Text(model.turnLabel(turnId)).tag(turnId)
                         }
                     }
@@ -525,7 +556,8 @@ struct AidenChatProgressSheet: View {
                             Section(group.title) {
                                 ForEach(group.agents) { agent in
                                     Button {
-                                        agentPath = AidenAgentNavigation.ancestorPath(for: agent.agentId, in: roster.agents)
+                                        agentPath = AidenAgentNavigation.ancestorPath(
+                                            for: agent.agentId, in: roster.agents)
                                     } label: {
                                         AidenAgentRosterRow(agent: agent)
                                     }
@@ -694,7 +726,9 @@ private struct AidenAgentDetailView: View {
         List {
             if let parent = agents.first(where: { $0.agentId == agent.parentAgentId }) {
                 Section {
-                    Button { openAgent(parent.agentId) } label: {
+                    Button {
+                        openAgent(parent.agentId)
+                    } label: {
                         Label("Started by \(parent.label)", systemImage: "arrow.turn.up.left")
                     }
                     .accessibilityLabel(Text("Open parent agent \(parent.label)"))
@@ -704,7 +738,9 @@ private struct AidenAgentDetailView: View {
             if !children.isEmpty {
                 Section("Sub-agents") {
                     ForEach(children) { child in
-                        Button { openAgent(child.agentId) } label: {
+                        Button {
+                            openAgent(child.agentId)
+                        } label: {
                             AidenAgentRosterRow(agent: child)
                         }
                         .accessibilityHint(Text("Sub-agent of \(agent.label)"))
@@ -727,7 +763,8 @@ private struct AidenAgentDetailView: View {
                         }
                     }
                     .disabled(!model.canInterrupt(agent))
-                    .accessibilityHint(Text("Asks the computer to stop this delegated agent. The rest of the run continues."))
+                    .accessibilityHint(
+                        Text("Asks the computer to stop this delegated agent. The rest of the run continues."))
                 } footer: {
                     Text("The computer stops only this agent. The main run and other agents keep going.")
                 }
@@ -761,8 +798,11 @@ private struct AidenAgentDetailView: View {
             }
             if let notices = agent.notices, !notices.isEmpty {
                 Section("Notices") {
-                    Text(notices.map { $0.rawValue.replacingOccurrences(of: "_", with: " ").capitalized }.joined(separator: " · "))
-                        .foregroundStyle(palette.warning)
+                    Text(
+                        notices.map { $0.rawValue.replacingOccurrences(of: "_", with: " ").capitalized }.joined(
+                            separator: " · ")
+                    )
+                    .foregroundStyle(palette.warning)
                 }
             }
             // Raw error/warning strings can carry private child-run text; like

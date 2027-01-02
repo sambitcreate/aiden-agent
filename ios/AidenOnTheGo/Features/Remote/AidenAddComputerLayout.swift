@@ -106,7 +106,8 @@ struct AidenNearbyComputerRow: View {
         .disabled(agent.endpoint == nil)
         .accessibilityLabel(Text(verbatim: agent.name))
         .accessibilityValue(
-            isSelected ? Text("Selected")
+            isSelected
+                ? Text("Selected")
                 : agent.endpoint.map { Text(verbatim: AidenPairingInputParser.compactDisplayAddress($0)) }
                     ?? Text("Finding its address")
         )

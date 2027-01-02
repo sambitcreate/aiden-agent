@@ -21,7 +21,8 @@ final class AidenToolStepGroupingTests: XCTestCase {
     private static func setAccessibilityAutomation(_ isEnabled: Bool) {
         typealias Setter = @convention(c) (Int32) -> Void
         guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
+            let symbol = dlsym(library, "_AXSSetAutomationEnabled")
+        else {
             XCTFail("_AXSSetAutomationEnabled is missing, so the accessibility tree can't be read")
             return
         }
@@ -31,10 +32,12 @@ final class AidenToolStepGroupingTests: XCTestCase {
     // MARK: - Grouping
 
     func testConsecutiveToolStepsCollapseToOneGroup() throws {
-        let rows = rows(text: "", steps: [
-            step(1, "read_file"), step(2, "read_file"), step(3, "run_command"),
-            step(4, "read_file"), step(5, "read_file"), step(6, "run_command"),
-        ])
+        let rows = rows(
+            text: "",
+            steps: [
+                step(1, "read_file"), step(2, "read_file"), step(3, "run_command"),
+                step(4, "read_file"), step(5, "read_file"), step(6, "run_command"),
+            ])
 
         let blocks = rows.groupedForDisplay(scope: "", active: true)
 
@@ -48,9 +51,11 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
     func testToolRowsOnlyWhitespaceApartJoinOneGroup() throws {
         // Two offsets with a blank line between them project to two tool rows.
-        let rows = rows(text: "\n", steps: [
-            step(1, "read_file", offset: 0), step(2, "read_file", offset: 1),
-        ])
+        let rows = rows(
+            text: "\n",
+            steps: [
+                step(1, "read_file", offset: 0), step(2, "read_file", offset: 1),
+            ])
         XCTAssertEqual(rows.filter { $0.kind == .tool }.count, 2, "The fixture should project to two tool rows")
 
         let blocks = rows.groupedForDisplay(scope: "", active: true)
@@ -61,10 +66,12 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 
     func testAssistantTextEndsAGroup() throws {
-        let rows = rows(text: "Looking.Found it.", steps: [
-            step(1, "read_file", offset: 0), step(2, "grep", offset: 0),
-            step(3, "read_file", offset: 8), step(4, "edit_file", offset: 8), step(5, "run_command", offset: 8),
-        ])
+        let rows = rows(
+            text: "Looking.Found it.",
+            steps: [
+                step(1, "read_file", offset: 0), step(2, "grep", offset: 0),
+                step(3, "read_file", offset: 8), step(4, "edit_file", offset: 8), step(5, "run_command", offset: 8),
+            ])
 
         let blocks = rows.groupedForDisplay(scope: "", active: true)
 
@@ -75,16 +82,19 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 
     func testALoneStepStaysAnOrdinaryRow() {
-        let blocks = rows(text: "Before.After.", steps: [step(1, "read_file", offset: 7)]).groupedForDisplay(scope: "", active: true)
+        let blocks = rows(text: "Before.After.", steps: [step(1, "read_file", offset: 7)]).groupedForDisplay(
+            scope: "", active: true)
 
         XCTAssertEqual(blocks.map(\.kindName), ["text", "row", "text"])
     }
 
     func testAnApprovalIsNeverFoldedIntoAGroup() throws {
-        let rows = rows(text: "", steps: [
-            step(1, "read_file"), step(2, "read_file"),
-            step(3, "run_command", status: .awaitingApproval, detail: "rm -rf build"),
-        ], running: true)
+        let rows = rows(
+            text: "",
+            steps: [
+                step(1, "read_file"), step(2, "read_file"),
+                step(3, "run_command", status: .awaitingApproval, detail: "rm -rf build"),
+            ], running: true)
 
         let blocks = rows.groupedForDisplay(scope: "", active: true)
 
@@ -95,11 +105,13 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 
     func testAnApprovalInTheMiddleSplitsTheRunAndKeepsEachSideGrouped() throws {
-        let rows = rows(text: "", steps: [
-            step(1, "read_file"), step(2, "read_file"),
-            step(3, "run_command", status: .awaitingApproval),
-            step(4, "grep"), step(5, "grep"),
-        ], running: true)
+        let rows = rows(
+            text: "",
+            steps: [
+                step(1, "read_file"), step(2, "read_file"),
+                step(3, "run_command", status: .awaitingApproval),
+                step(4, "grep"), step(5, "grep"),
+            ], running: true)
 
         let blocks = rows.groupedForDisplay(scope: "", active: true)
 
@@ -111,9 +123,13 @@ final class AidenToolStepGroupingTests: XCTestCase {
         // A waiting question never reaches `awaitingApproval`: it stays running (or pending)
         // until it is answered, and its recap only exists once it completes.
         for status in [AidenAgentStepStatus.running, .pending] {
-            let blocks = rows(text: "", steps: [
-                step(1, "read_file"), step(2, "read_file"), step(3, AidenQuestionnaireRecap.toolName, status: status),
-            ], running: true).groupedForDisplay(scope: "s", active: true)
+            let blocks = rows(
+                text: "",
+                steps: [
+                    step(1, "read_file"), step(2, "read_file"),
+                    step(3, AidenQuestionnaireRecap.toolName, status: status),
+                ], running: true
+            ).groupedForDisplay(scope: "s", active: true)
 
             XCTAssertEqual(blocks.map(\.kindName), ["group", "row"], "\(status)")
             XCTAssertEqual(blocks[0].group?.summary, "Explored 2 files", "\(status)")
@@ -133,13 +149,19 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 
     func testAStoppedStepIsNotCountedAsRun() throws {
-        let command = try XCTUnwrap(rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .cancelled)])
-            .groupedForDisplay(scope: "s", active: true).first?.group)
-        let edit = try XCTUnwrap(rows(text: "", steps: [step(1, "read_file"), step(2, "edit_file", status: .cancelled)])
-            .groupedForDisplay(scope: "s", active: true).first?.group)
-        let mixed = try XCTUnwrap(rows(text: "", steps: [
-            step(1, "run_command", status: .cancelled), step(2, "grep", status: .cancelled),
-        ]).groupedForDisplay(scope: "s", active: true).first?.group)
+        let command = try XCTUnwrap(
+            rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .cancelled)])
+                .groupedForDisplay(scope: "s", active: true).first?.group)
+        let edit = try XCTUnwrap(
+            rows(text: "", steps: [step(1, "read_file"), step(2, "edit_file", status: .cancelled)])
+                .groupedForDisplay(scope: "s", active: true).first?.group)
+        let mixed = try XCTUnwrap(
+            rows(
+                text: "",
+                steps: [
+                    step(1, "run_command", status: .cancelled), step(2, "grep", status: .cancelled),
+                ]
+            ).groupedForDisplay(scope: "s", active: true).first?.group)
 
         XCTAssertEqual(command.summary, "Explored 1 file, stopped 1 command")
         XCTAssertEqual(edit.summary, "Explored 1 file, stopped 1 file change")
@@ -148,7 +170,8 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 
     func testRowsThatAreNotToolStepsStayOutOfGroups() throws {
-        let questionnaire = AidenChronologicalRow(id: "questionnaire-q", kind: .questionnaire, text: "", steps: [step(9, "ask_user_question")])
+        let questionnaire = AidenChronologicalRow(
+            id: "questionnaire-q", kind: .questionnaire, text: "", steps: [step(9, "ask_user_question")])
         let reasoning = AidenChronologicalRow(id: "reasoning-t", kind: .reasoning, text: "Hm.", steps: [])
         let toolRows = rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")])
         let more = rows(text: "", steps: [step(3, "grep"), step(4, "grep")])
@@ -160,21 +183,28 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 
     func testAFailureGroupsAndABlockedStepDoesNot() throws {
-        let failed = rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .failed)]).groupedForDisplay(scope: "", active: true)
-        let denied = rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .blocked)]).groupedForDisplay(scope: "", active: true)
+        let failed = rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .failed)])
+            .groupedForDisplay(scope: "", active: true)
+        let denied = rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .blocked)])
+            .groupedForDisplay(scope: "", active: true)
 
         XCTAssertEqual(failed.first?.group?.hasFailure, true)
-        XCTAssertEqual(denied.first?.group?.hasFailure, false, "A denied command is the person's own call, not a failure")
+        XCTAssertEqual(
+            denied.first?.group?.hasFailure, false, "A denied command is the person's own call, not a failure")
         XCTAssertEqual(denied.first?.group?.summary, "Explored 1 file, skipped 1 command")
     }
 
     // MARK: - Identity
 
     func testAGroupKeepsItsIdentityWhenAStepIsAdded() throws {
-        let before = rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")], running: true).groupedForDisplay(scope: "run-a", active: true)
-        let after = rows(text: "", steps: [
-            step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .running),
-        ], running: true).groupedForDisplay(scope: "run-a", active: true)
+        let before = rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")], running: true)
+            .groupedForDisplay(scope: "run-a", active: true)
+        let after = rows(
+            text: "",
+            steps: [
+                step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .running),
+            ], running: true
+        ).groupedForDisplay(scope: "run-a", active: true)
 
         let group = try XCTUnwrap(after.first?.group)
         XCTAssertEqual(before.first?.id, after.first?.id)
@@ -199,8 +229,10 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
     func testAGroupKeepsItsIdentityWhenTheRunSettles() {
         // The live view and the settled message group the same timeline under its generation ID.
-        let live = rows(text: "", steps: [step(1, "read_file", status: .running), step(2, "grep", status: .running)], running: true)
-            .groupedForDisplay(scope: "stream-1", active: true)
+        let live = rows(
+            text: "", steps: [step(1, "read_file", status: .running), step(2, "grep", status: .running)], running: true
+        )
+        .groupedForDisplay(scope: "stream-1", active: true)
         let settled = rows(text: "Done.", steps: [step(1, "read_file"), step(2, "grep")])
             .groupedForDisplay(scope: "stream-1", active: true)
 
@@ -209,10 +241,13 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
     func testATokenInTheTextBelowChangesNoBlockAbove() throws {
         func blocks(_ text: String) -> [AidenChronologicalBlock] {
-            rows(text: text, steps: [
-                step(1, "read_file", offset: 0), step(2, "read_file", offset: 0),
-                step(3, "grep", offset: 9), step(4, "grep", offset: 9),
-            ], running: true).groupedForDisplay(scope: "s", active: true)
+            rows(
+                text: text,
+                steps: [
+                    step(1, "read_file", offset: 0), step(2, "read_file", offset: 0),
+                    step(3, "grep", offset: 9), step(4, "grep", offset: 9),
+                ], running: true
+            ).groupedForDisplay(scope: "s", active: true)
         }
         let early = blocks("Reading.\n\nMore")
         let later = blocks("Reading.\n\nMore of it, and a good deal more besides")
@@ -230,14 +265,19 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
     func testExpansionSurvivesAStreamingAppend() throws {
         let expansion = AidenToolStepGroupExpansion()
-        let before = try XCTUnwrap(rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")], running: true)
-            .groupedForDisplay(scope: "s", active: true).first?.group)
+        let before = try XCTUnwrap(
+            rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")], running: true)
+                .groupedForDisplay(scope: "s", active: true).first?.group)
         XCTAssertFalse(expansion.isExpanded(before))
 
         expansion.setExpanded(true, for: before.id)
-        let after = try XCTUnwrap(rows(text: "", steps: [
-            step(1, "read_file"), step(2, "read_file"), step(3, "grep", status: .running),
-        ], running: true).groupedForDisplay(scope: "s", active: true).first?.group)
+        let after = try XCTUnwrap(
+            rows(
+                text: "",
+                steps: [
+                    step(1, "read_file"), step(2, "read_file"), step(3, "grep", status: .running),
+                ], running: true
+            ).groupedForDisplay(scope: "s", active: true).first?.group)
 
         XCTAssertEqual(before.id, after.id)
         XCTAssertTrue(expansion.isExpanded(after), "The group the person opened closed when a step arrived")
@@ -245,8 +285,9 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
     func testAFailedGroupStartsExpanded() throws {
         let expansion = AidenToolStepGroupExpansion()
-        let group = try XCTUnwrap(rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .failed)])
-            .groupedForDisplay(scope: "s", active: true).first?.group)
+        let group = try XCTUnwrap(
+            rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .failed)])
+                .groupedForDisplay(scope: "s", active: true).first?.group)
 
         XCTAssertTrue(expansion.isExpanded(group))
     }
@@ -254,7 +295,8 @@ final class AidenToolStepGroupingTests: XCTestCase {
     func testAFailedGroupTheReaderClosedStaysClosedThroughLaterUpdates() throws {
         let expansion = AidenToolStepGroupExpansion()
         func group(_ steps: [AidenAgentStep]) throws -> AidenToolStepGroup {
-            try XCTUnwrap(rows(text: "", steps: steps, running: true).groupedForDisplay(scope: "s", active: true).first?.group)
+            try XCTUnwrap(
+                rows(text: "", steps: steps, running: true).groupedForDisplay(scope: "s", active: true).first?.group)
         }
         let failed = try group([step(1, "read_file"), step(2, "run_command", status: .failed)])
         XCTAssertTrue(expansion.isExpanded(failed))
@@ -273,7 +315,8 @@ final class AidenToolStepGroupingTests: XCTestCase {
     func testAGroupThatFailsLaterOpensUnlessTheReaderChoseOtherwise() throws {
         let expansion = AidenToolStepGroupExpansion()
         func group(_ steps: [AidenAgentStep]) throws -> AidenToolStepGroup {
-            try XCTUnwrap(rows(text: "", steps: steps, running: true).groupedForDisplay(scope: "s", active: true).first?.group)
+            try XCTUnwrap(
+                rows(text: "", steps: steps, running: true).groupedForDisplay(scope: "s", active: true).first?.group)
         }
         let healthy = try group([step(1, "read_file"), step(2, "read_file")])
         let failing = try group([step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .failed)])
@@ -286,22 +329,30 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
     func testAGroupTheReaderOpenedStaysOpenWhenAFailureLandsInIt() throws {
         let expansion = AidenToolStepGroupExpansion()
-        let healthy = try XCTUnwrap(rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")], running: true)
-            .groupedForDisplay(scope: "s", active: true).first?.group)
+        let healthy = try XCTUnwrap(
+            rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")], running: true)
+                .groupedForDisplay(scope: "s", active: true).first?.group)
         expansion.setExpanded(true, for: healthy.id)
-        let failing = try XCTUnwrap(rows(text: "", steps: [
-            step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .failed),
-        ], running: true).groupedForDisplay(scope: "s", active: true).first?.group)
+        let failing = try XCTUnwrap(
+            rows(
+                text: "",
+                steps: [
+                    step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .failed),
+                ], running: true
+            ).groupedForDisplay(scope: "s", active: true).first?.group)
 
         XCTAssertTrue(expansion.isExpanded(failing))
     }
 
     func testOpeningOneGroupLeavesTheOthersAlone() throws {
         let expansion = AidenToolStepGroupExpansion()
-        let blocks = rows(text: "A.B.", steps: [
-            step(1, "read_file", offset: 0), step(2, "read_file", offset: 0),
-            step(3, "grep", offset: 2), step(4, "grep", offset: 2),
-        ]).groupedForDisplay(scope: "s", active: true)
+        let blocks = rows(
+            text: "A.B.",
+            steps: [
+                step(1, "read_file", offset: 0), step(2, "read_file", offset: 0),
+                step(3, "grep", offset: 2), step(4, "grep", offset: 2),
+            ]
+        ).groupedForDisplay(scope: "s", active: true)
         let groups = blocks.compactMap(\.group)
         XCTAssertEqual(groups.count, 2)
 
@@ -314,21 +365,26 @@ final class AidenToolStepGroupingTests: XCTestCase {
     func testATapTellsTheScreenFirstAndThenFlipsTheGroup() throws {
         var events: [String] = []
         var expansion: AidenToolStepGroupExpansion!
-        let healthy = try XCTUnwrap(rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")])
-            .groupedForDisplay(scope: "s", active: true).first?.group)
-        expansion = AidenToolStepGroupExpansion(onToggle: { events.append("told, open: \(expansion.isExpanded(healthy))") })
+        let healthy = try XCTUnwrap(
+            rows(text: "", steps: [step(1, "read_file"), step(2, "read_file")])
+                .groupedForDisplay(scope: "s", active: true).first?.group)
+        expansion = AidenToolStepGroupExpansion(onToggle: {
+            events.append("told, open: \(expansion.isExpanded(healthy))")
+        })
 
         expansion.toggle(healthy)
         expansion.toggle(healthy)
 
-        XCTAssertEqual(events, ["told, open: false", "told, open: true"], "The screen must hear of a tap before the group changes")
+        XCTAssertEqual(
+            events, ["told, open: false", "told, open: true"], "The screen must hear of a tap before the group changes")
         XCTAssertFalse(expansion.isExpanded(healthy))
     }
 
     func testATapClosesAFailedGroupThatStartedOpen() throws {
         let expansion = AidenToolStepGroupExpansion()
-        let failed = try XCTUnwrap(rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .failed)])
-            .groupedForDisplay(scope: "s", active: true).first?.group)
+        let failed = try XCTUnwrap(
+            rows(text: "", steps: [step(1, "read_file"), step(2, "run_command", status: .failed)])
+                .groupedForDisplay(scope: "s", active: true).first?.group)
 
         expansion.toggle(failed)
 
@@ -337,10 +393,14 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
     func testARunningGroupShowsItsLatestStepAndStaysCollapsed() throws {
         let expansion = AidenToolStepGroupExpansion()
-        let group = try XCTUnwrap(rows(text: "", steps: [
-            step(1, "read_file", detail: "a.swift"), step(2, "read_file", detail: "b.swift"),
-            step(3, "run_command", status: .running, detail: "swift test"),
-        ], running: true).groupedForDisplay(scope: "s", active: true).first?.group)
+        let group = try XCTUnwrap(
+            rows(
+                text: "",
+                steps: [
+                    step(1, "read_file", detail: "a.swift"), step(2, "read_file", detail: "b.swift"),
+                    step(3, "run_command", status: .running, detail: "swift test"),
+                ], running: true
+            ).groupedForDisplay(scope: "s", active: true).first?.group)
 
         XCTAssertTrue(group.isRunning)
         XCTAssertFalse(expansion.isExpanded(group))
@@ -351,11 +411,15 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
     func testAStaleRunningStepInAReplyThatIsNoLongerActiveShowsNothingRunning() throws {
         // A cancelled or interrupted run can leave its last step "running" in a settled message.
-        let steps = [step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .running, detail: "swift test")]
-        let live = try XCTUnwrap(rows(text: "", steps: steps, running: true)
-            .groupedForDisplay(scope: "s", active: true).first?.group)
-        let settled = try XCTUnwrap(rows(text: "", steps: steps, running: true)
-            .groupedForDisplay(scope: "s", active: false).first?.group)
+        let steps = [
+            step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .running, detail: "swift test"),
+        ]
+        let live = try XCTUnwrap(
+            rows(text: "", steps: steps, running: true)
+                .groupedForDisplay(scope: "s", active: true).first?.group)
+        let settled = try XCTUnwrap(
+            rows(text: "", steps: steps, running: true)
+                .groupedForDisplay(scope: "s", active: false).first?.group)
 
         XCTAssertTrue(live.isRunning)
         XCTAssertEqual(live.runningLine, "Running swift test")
@@ -367,19 +431,26 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 
     func testASettledGroupHasNoRunningLine() throws {
-        let group = try XCTUnwrap(rows(text: "", steps: [step(1, "read_file"), step(2, "grep")])
-            .groupedForDisplay(scope: "s", active: true).first?.group)
+        let group = try XCTUnwrap(
+            rows(text: "", steps: [step(1, "read_file"), step(2, "grep")])
+                .groupedForDisplay(scope: "s", active: true).first?.group)
 
         XCTAssertNil(group.runningLine)
     }
 
     func testTheGroupsLabelStatesTheSummaryAndWhetherItIsOpen() throws {
-        let group = try XCTUnwrap(rows(text: "", steps: [
-            step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .failed),
-        ]).groupedForDisplay(scope: "s", active: true).first?.group)
+        let group = try XCTUnwrap(
+            rows(
+                text: "",
+                steps: [
+                    step(1, "read_file"), step(2, "read_file"), step(3, "run_command", status: .failed),
+                ]
+            ).groupedForDisplay(scope: "s", active: true).first?.group)
 
-        XCTAssertEqual(group.accessibilityLabel(isExpanded: false), "Explored 2 files, ran 1 command, 1 failed, collapsed")
-        XCTAssertEqual(group.accessibilityLabel(isExpanded: true), "Explored 2 files, ran 1 command, 1 failed, expanded")
+        XCTAssertEqual(
+            group.accessibilityLabel(isExpanded: false), "Explored 2 files, ran 1 command, 1 failed, collapsed")
+        XCTAssertEqual(
+            group.accessibilityLabel(isExpanded: true), "Explored 2 files, ran 1 command, 1 failed, expanded")
     }
 
     // MARK: - Cost
@@ -404,7 +475,8 @@ final class AidenToolStepGroupingTests: XCTestCase {
                 let start = ContinuousClock.now
                 blocks = rows.groupedForDisplay(scope: "s", active: true).count
                 let elapsed = ContinuousClock.now - start
-                fastest = min(fastest, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+                fastest = min(
+                    fastest, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
             }
             return (blocks, fastest)
         }
@@ -446,7 +518,8 @@ final class AidenToolStepGroupingTests: XCTestCase {
         let elements = accessibleElements(in: window)
         XCTAssertEqual(group.accessibilityLabel, "Explored 4 files, ran 2 commands, expanded")
         XCTAssertTrue(group.accessibilityTraits.contains(.button))
-        XCTAssertTrue(elements.contains { $0.accessibilityLabel?.contains("a0.swift") == true }, "The steps did not appear")
+        XCTAssertTrue(
+            elements.contains { $0.accessibilityLabel?.contains("a0.swift") == true }, "The steps did not appear")
         XCTAssertEqual(Set(elements.compactMap(\.accessibilityLabel).filter { $0.hasPrefix("Read ") }).count, 4)
     }
 
@@ -478,7 +551,9 @@ final class AidenToolStepGroupingTests: XCTestCase {
 
         XCTAssertTrue(
             runMainLoop(until: {
-                accessibleElements(in: window).contains { $0.accessibilityLabel == "Explored 4 files, ran 2 commands, expanded" }
+                accessibleElements(in: window).contains {
+                    $0.accessibilityLabel == "Explored 4 files, ran 2 commands, expanded"
+                }
             }),
             "Activating the group did not open it"
         )
@@ -551,7 +626,8 @@ final class AidenToolStepGroupingTests: XCTestCase {
         expansion: AidenToolStepGroupExpansion? = nil,
         textSize: DynamicTypeSize = .large
     ) -> some View {
-        let steps = (0..<4).map { step($0 + 1, "read_file", detail: "a\($0).swift") }
+        let steps =
+            (0..<4).map { step($0 + 1, "read_file", detail: "a\($0).swift") }
             + (4..<6).map { step($0 + 1, "run_command", detail: "swift test \($0)") }
         return ScrollView {
             AidenChronologicalTranscript(rows: rows(text: "", steps: steps), active: false, groupScope: "stream-1")
@@ -562,7 +638,8 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 
     private func rowStackHost(onGroupToggle: @escaping () -> Void) -> some View {
-        let steps = (0..<4).map { step($0 + 1, "read_file", detail: "a\($0).swift") }
+        let steps =
+            (0..<4).map { step($0 + 1, "read_file", detail: "a\($0).swift") }
             + (4..<6).map { step($0 + 1, "run_command", detail: "swift test \($0)") }
         let rows = rows(text: "", steps: steps)
         return ScrollView {
@@ -595,12 +672,17 @@ final class AidenToolStepGroupingTests: XCTestCase {
     /// SwiftUI builds a new window's accessibility tree some turns of the main
     /// loop after it shows, and later on a busy machine, so this runs the loop
     /// until the group is there.
-    private func groupElement(in window: UIWindow, file: StaticString = #filePath, line: UInt = #line) throws -> NSObject {
+    private func groupElement(in window: UIWindow, file: StaticString = #filePath, line: UInt = #line) throws
+        -> NSObject
+    {
         var group: NSObject?
-        _ = runMainLoop(until: {
-            group = accessibleElements(in: window).first { $0.accessibilityLabel?.hasPrefix("Explored 4 files") == true }
-            return group != nil
-        }, timeout: 10)
+        _ = runMainLoop(
+            until: {
+                group = accessibleElements(in: window).first {
+                    $0.accessibilityLabel?.hasPrefix("Explored 4 files") == true
+                }
+                return group != nil
+            }, timeout: 10)
         return try XCTUnwrap(group, "The group never appeared", file: file, line: line)
     }
 
@@ -633,20 +715,20 @@ final class AidenToolStepGroupingTests: XCTestCase {
     }
 }
 
-private extension AidenChronologicalBlock {
-    var kindName: String {
+extension AidenChronologicalBlock {
+    fileprivate var kindName: String {
         switch self {
         case .toolGroup: "group"
         case .row(let row): row.kind == .text ? "text" : "row"
         }
     }
 
-    var group: AidenToolStepGroup? {
+    fileprivate var group: AidenToolStepGroup? {
         if case .toolGroup(let group) = self { return group }
         return nil
     }
 
-    var row: AidenChronologicalRow? {
+    fileprivate var row: AidenChronologicalRow? {
         if case .row(let row) = self { return row }
         return nil
     }

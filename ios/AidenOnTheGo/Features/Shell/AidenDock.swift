@@ -33,9 +33,10 @@ enum AidenTabChrome: Equatable {
     static func keyboardTakesBottomEdge(keyboard: CGRect, screen: CGRect, window: CGRect) -> Bool {
         let visible = keyboard.intersection(screen)
         guard !visible.isNull,
-              visible.maxY >= screen.maxY - 1,
-              visible.width >= screen.width - 1,
-              visible.height >= minimumKeyboardHeight else { return false }
+            visible.maxY >= screen.maxY - 1,
+            visible.width >= screen.width - 1,
+            visible.height >= minimumKeyboardHeight
+        else { return false }
         let overWindow = visible.intersection(window)
         return !overWindow.isNull && overWindow.height > 0 && overWindow.maxY >= window.maxY - 1
     }
@@ -418,11 +419,13 @@ struct AidenDock: View, Equatable {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityIdentifier("aiden.dock")
-        .gesture(AidenDockHorizontalPanGesture(
-            onChanged: handlePanChanged,
-            onEnded: handlePanEnded,
-            onCancelled: cancelScrub
-        ))
+        .gesture(
+            AidenDockHorizontalPanGesture(
+                onChanged: handlePanChanged,
+                onEnded: handlePanEnded,
+                onCancelled: cancelScrub
+            )
+        )
         .background {
             // Resting calm pill + continuously interpolated lifted loupe behind
             // the buttons. Every fill, rim, and shadow scales smoothly with
@@ -630,7 +633,8 @@ struct AidenDock: View, Equatable {
         loupe.velocityX = reduceMotion ? 0 : velocityX
 
         if let nextHovered = AidenDockScrubbing.tab(atX: clampedX, frames: slotFrames),
-           nextHovered != loupe.hoveredTab {
+            nextHovered != loupe.hoveredTab
+        {
             loupe.hoveredTab = nextHovered
             onScrubHoverChanged?()
         }

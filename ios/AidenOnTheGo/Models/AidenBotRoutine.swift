@@ -18,7 +18,8 @@ enum AidenBotRoutineWire {
     static func isValidTime(_ value: String) -> Bool {
         let parts = value.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, parts.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isASCIIDigit) }),
-              let hour = Int(parts[0]), let minute = Int(parts[1]) else { return false }
+            let hour = Int(parts[0]), let minute = Int(parts[1])
+        else { return false }
         return (0...23).contains(hour) && (0...59).contains(minute)
     }
 
@@ -26,34 +27,38 @@ enum AidenBotRoutineWire {
     static func isValidDate(_ value: String) -> Bool {
         let parts = value.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
-              parts.allSatisfy({ $0.allSatisfy(\.isASCIIDigit) }),
-              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
-              (1...12).contains(month), day >= 1 else { return false }
+            parts.allSatisfy({ $0.allSatisfy(\.isASCIIDigit) }),
+            let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+            (1...12).contains(month), day >= 1
+        else { return false }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
         guard let date = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
-              let days = calendar.range(of: .day, in: .month, for: date) else { return false }
+            let days = calendar.range(of: .day, in: .month, for: date)
+        else { return false }
         return days.contains(day)
     }
 
     static func validateTimezone(_ value: String) throws {
         guard !value.isEmpty,
-              value.unicodeScalars.count <= maxTimezoneLength,
-              value.trimmingCharacters(in: .whitespacesAndNewlines) == value else {
+            value.unicodeScalars.count <= maxTimezoneLength,
+            value.trimmingCharacters(in: .whitespacesAndNewlines) == value
+        else {
             throw AidenBotContractError.invalidField("timezone")
         }
     }
 
     static func validateText(_ value: String, field: String, maxLength: Int) throws {
         guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              value.unicodeScalars.count <= maxLength else {
+            value.unicodeScalars.count <= maxLength
+        else {
             throw AidenBotContractError.invalidField(field)
         }
     }
 }
 
-private extension Character {
-    var isASCIIDigit: Bool { isASCII && isNumber }
+extension Character {
+    fileprivate var isASCIIDigit: Bool { isASCII && isNumber }
 }
 
 /// Frequency-first schedule. Weekdays use Sunday = 0.
@@ -66,8 +71,8 @@ enum AidenBotRoutineSchedule: Codable, Equatable, Sendable {
 
     var time: String {
         switch self {
-        case let .once(_, time), let .daily(time), let .weekdays(time),
-             let .weekly(_, time), let .monthly(_, time):
+        case .once(_, let time), .daily(let time), .weekdays(let time),
+            .weekly(_, let time), .monthly(_, let time):
             time
         }
     }
@@ -78,16 +83,17 @@ enum AidenBotRoutineSchedule: Codable, Equatable, Sendable {
             throw AidenBotContractError.invalidField("schedule.time")
         }
         switch self {
-        case let .once(date, _):
+        case .once(let date, _):
             guard AidenBotRoutineWire.isValidDate(date) else {
                 throw AidenBotContractError.invalidField("schedule.date")
             }
-        case let .weekly(days, _):
+        case .weekly(let days, _):
             guard (1...7).contains(days.count), days == Array(Set(days)).sorted(),
-                  days.allSatisfy({ (0...6).contains($0) }) else {
+                days.allSatisfy({ (0...6).contains($0) })
+            else {
                 throw AidenBotContractError.invalidField("schedule.days")
             }
-        case let .monthly(day, _):
+        case .monthly(let day, _):
             guard (1...28).contains(day) else {
                 throw AidenBotContractError.invalidField("schedule.day")
             }
@@ -132,21 +138,21 @@ enum AidenBotRoutineSchedule: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .once(date, time):
+        case .once(let date, let time):
             try values.encode("once", forKey: .kind)
             try values.encode(date, forKey: .date)
             try values.encode(time, forKey: .time)
-        case let .daily(time):
+        case .daily(let time):
             try values.encode("daily", forKey: .kind)
             try values.encode(time, forKey: .time)
-        case let .weekdays(time):
+        case .weekdays(let time):
             try values.encode("weekdays", forKey: .kind)
             try values.encode(time, forKey: .time)
-        case let .weekly(days, time):
+        case .weekly(let days, let time):
             try values.encode("weekly", forKey: .kind)
             try values.encode(days, forKey: .days)
             try values.encode(time, forKey: .time)
-        case let .monthly(day, time):
+        case .monthly(let day, let time):
             try values.encode("monthly", forKey: .kind)
             try values.encode(day, forKey: .day)
             try values.encode(time, forKey: .time)
@@ -181,13 +187,16 @@ struct AidenBotRoutine: Codable, Equatable, Identifiable, Sendable {
     let revision: String
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: [
-            "id", "botId", "name", "message", "schedule", "timezone", "label", "enabled",
-            "nextRunAt", "lastRunAt", "lastResult", "lastError", "updatedAt", "revision",
-        ])
+        try AidenBotWire.requireOnlyKeys(
+            decoder,
+            allowed: [
+                "id", "botId", "name", "message", "schedule", "timezone", "label", "enabled",
+                "nextRunAt", "lastRunAt", "lastResult", "lastError", "updatedAt", "revision",
+            ])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try AidenBotWire.identifier(values, forKey: .id, maxLength: 160)
-        botId = try AidenBotWire.identifier(values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
+        botId = try AidenBotWire.identifier(
+            values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
         name = try AidenBotWire.requiredString(values, forKey: .name, maxLength: AidenBotRoutineWire.maxNameLength)
         message = try AidenBotWire.requiredString(
             values,
@@ -196,7 +205,8 @@ struct AidenBotRoutine: Codable, Equatable, Identifiable, Sendable {
             allowEmpty: true
         )
         guard values.contains(.schedule) else { throw AidenBotContractError.invalidField("schedule") }
-        schedule = try values.decodeNil(forKey: .schedule)
+        schedule =
+            try values.decodeNil(forKey: .schedule)
             ? nil : try values.decode(AidenBotRoutineSchedule.self, forKey: .schedule)
         timezone = try values.decode(String.self, forKey: .timezone)
         try AidenBotRoutineWire.validateTimezone(timezone)
@@ -205,9 +215,11 @@ struct AidenBotRoutine: Codable, Equatable, Identifiable, Sendable {
         nextRunAt = try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .nextRunAt)
         lastRunAt = try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .lastRunAt)
         lastResult = try AidenBotWire.optional(AidenBotRoutineResult.self, from: values, forKey: .lastResult)
-        lastError = try AidenBotWire.optionalString(values, forKey: .lastError, maxLength: AidenBotRoutineWire.maxErrorLength)
+        lastError = try AidenBotWire.optionalString(
+            values, forKey: .lastError, maxLength: AidenBotRoutineWire.maxErrorLength)
         updatedAt = try values.decode(AidenRemoteTimestamp.self, forKey: .updatedAt)
-        revision = try AidenBotWire.requiredString(values, forKey: .revision, maxLength: AidenRemoteProtocol.maxIdentifierLength)
+        revision = try AidenBotWire.requiredString(
+            values, forKey: .revision, maxLength: AidenRemoteProtocol.maxIdentifierLength)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -216,7 +228,11 @@ struct AidenBotRoutine: Codable, Equatable, Identifiable, Sendable {
         try values.encode(botId, forKey: .botId)
         try values.encode(name, forKey: .name)
         try values.encode(message, forKey: .message)
-        if let schedule { try values.encode(schedule, forKey: .schedule) } else { try values.encodeNil(forKey: .schedule) }
+        if let schedule {
+            try values.encode(schedule, forKey: .schedule)
+        } else {
+            try values.encodeNil(forKey: .schedule)
+        }
         try values.encode(timezone, forKey: .timezone)
         try values.encode(label, forKey: .label)
         try values.encode(enabled, forKey: .enabled)
@@ -242,7 +258,8 @@ struct AidenBotRoutineList: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         routines = try values.decode([AidenBotRoutine].self, forKey: .routines)
         guard routines.count <= AidenBotRoutineWire.maxRoutines,
-              Set(routines.map(\.id)).count == routines.count else {
+            Set(routines.map(\.id)).count == routines.count
+        else {
             throw AidenBotContractError.invalidField("routines")
         }
     }
@@ -298,9 +315,12 @@ struct AidenBotRoutineUpdateRequest: Codable, Equatable, Sendable {
         guard name != nil || schedule != nil || message != nil || timezone != nil || enabled != nil else {
             throw AidenBotContractError.invalidCombination("empty routine update")
         }
-        if let name { try AidenBotRoutineWire.validateText(name, field: "name", maxLength: AidenBotRoutineWire.maxNameLength) }
+        if let name {
+            try AidenBotRoutineWire.validateText(name, field: "name", maxLength: AidenBotRoutineWire.maxNameLength)
+        }
         if let message {
-            try AidenBotRoutineWire.validateText(message, field: "message", maxLength: AidenBotRoutineWire.maxMessageLength)
+            try AidenBotRoutineWire.validateText(
+                message, field: "message", maxLength: AidenBotRoutineWire.maxMessageLength)
         }
         if let timezone { try AidenBotRoutineWire.validateTimezone(timezone) }
         self.name = name
@@ -423,7 +443,8 @@ struct AidenBotPreset: Codable, Equatable, Identifiable, Sendable {
         subtitle = try AidenBotWire.requiredString(values, forKey: .subtitle, maxLength: AidenBotWire.maxPurposeLength)
         avatar = try AidenBotAvatarRecipe.decodeRequest(from: values.superDecoder(forKey: .avatar))
         suggestedConnections = try values.decode([AidenBotConnectionChip].self, forKey: .suggestedConnections)
-        suggestedRoutine = try AidenBotWire.optional(AidenBotPresetRoutine.self, from: values, forKey: .suggestedRoutine)
+        suggestedRoutine = try AidenBotWire.optional(
+            AidenBotPresetRoutine.self, from: values, forKey: .suggestedRoutine)
         template = try AidenBotTemplateFields.decodeIfPresent(
             values, version: .version, instructions: .instructions, sample: .sample, existingBotId: .existingBotId
         )
@@ -462,7 +483,8 @@ struct AidenBotPresetList: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         presets = try values.decode([AidenBotPreset].self, forKey: .presets)
         guard presets.count <= AidenBotRoutineWire.maxPresets,
-              Set(presets.map(\.id)).count == presets.count else {
+            Set(presets.map(\.id)).count == presets.count
+        else {
             throw AidenBotContractError.invalidField("presets")
         }
     }
@@ -525,10 +547,11 @@ enum AidenBotProactiveWire {
         let scalars = Array(value.unicodeScalars)
         let dashes: Set<Int> = [8, 13, 18, 23]
         guard scalars.count == 36,
-              scalars.enumerated().allSatisfy({ index, scalar in
-                  if dashes.contains(index) { return scalar == "-" }
-                  return (48...57).contains(scalar.value) || (97...102).contains(scalar.value)
-              }) else {
+            scalars.enumerated().allSatisfy({ index, scalar in
+                if dashes.contains(index) { return scalar == "-" }
+                return (48...57).contains(scalar.value) || (97...102).contains(scalar.value)
+            })
+        else {
             throw AidenBotContractError.invalidField("proposalId")
         }
     }
@@ -625,7 +648,8 @@ struct AidenBotRoutineSuggestionList: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         suggestions = try values.decode([AidenBotRoutineSuggestion].self, forKey: .suggestions)
         guard suggestions.count <= AidenBotProactiveWire.maxSuggestions,
-              Set(suggestions.map(\.id)).count == suggestions.count else {
+            Set(suggestions.map(\.id)).count == suggestions.count
+        else {
             throw AidenBotContractError.invalidField("suggestions")
         }
     }
@@ -660,13 +684,16 @@ struct AidenBotRoutineNotification: Codable, Equatable, Identifiable, Sendable {
     let preview: String
 
     init(from decoder: Decoder) throws {
-        try AidenBotWire.requireOnlyKeys(decoder, allowed: [
-            "id", "kind", "botId", "botName", "routineId", "routineName", "status", "finishedAt", "preview",
-        ])
+        try AidenBotWire.requireOnlyKeys(
+            decoder,
+            allowed: [
+                "id", "kind", "botId", "botName", "routineId", "routineName", "status", "finishedAt", "preview",
+            ])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try AidenBotWire.identifier(values, forKey: .id, maxLength: AidenBotProactiveWire.maxRunIDLength)
         kind = try AidenBotWire.optional(AidenBotNotificationKind.self, from: values, forKey: .kind) ?? .routine
-        botId = try AidenBotWire.identifier(values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
+        botId = try AidenBotWire.identifier(
+            values, forKey: .botId, maxLength: AidenRemoteProtocol.maxBotIdentifierLength)
         botName = try AidenBotWire.requiredString(values, forKey: .botName, maxLength: AidenBotWire.maxNameLength)
         routineId = try AidenBotWire.optional(String.self, from: values, forKey: .routineId)
         if let routineId {
@@ -721,7 +748,8 @@ struct AidenBotRoutineNotificationFeed: Codable, Equatable, Sendable {
         notifications = try values.decode([AidenBotRoutineNotification].self, forKey: .notifications)
         now = try values.decode(AidenRemoteTimestamp.self, forKey: .now)
         guard notifications.count <= AidenBotProactiveWire.maxNotifications,
-              Set(notifications.map(\.id)).count == notifications.count else {
+            Set(notifications.map(\.id)).count == notifications.count
+        else {
             throw AidenBotContractError.invalidField("notifications")
         }
     }

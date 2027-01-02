@@ -12,28 +12,54 @@ struct AidenConnectionIssue: Equatable {
 
     static func classify(_ error: Error) -> Self {
         let url = error as? URLError
-        if error is AidenServerTrustError || [.serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .secureConnectionFailed].contains(url?.code) {
-            return Self(title: "Verify this computer", message: "The saved computer's secure identity could not be verified. Check it in Aiden Agent on that computer and pair again if its identity changed.", canRetry: false)
+        if error is AidenServerTrustError
+            || [
+                .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+                .serverCertificateNotYetValid, .secureConnectionFailed,
+            ].contains(url?.code)
+        {
+            return Self(
+                title: "Verify this computer",
+                message:
+                    "The saved computer's secure identity could not be verified. Check it in Aiden Agent on that computer and pair again if its identity changed.",
+                canRetry: false)
         }
         if url?.code == .notConnectedToInternet || url?.code == .dataNotAllowed {
-            return Self(title: "Waiting for network", message: "Connect this device to Wi-Fi or cellular data, then retry. Saved conversations remain available.", canRetry: true)
+            return Self(
+                title: "Waiting for network",
+                message:
+                    "Connect this device to Wi-Fi or cellular data, then retry. Saved conversations remain available.",
+                canRetry: true)
         }
         if error is AidenRemoteContractError || error is DecodingError {
-            return Self(title: "Update required", message: "The computer returned data this app cannot use. Update Aiden on both devices, then retry.", canRetry: true)
+            return Self(
+                title: "Update required",
+                message: "The computer returned data this app cannot use. Update Aiden on both devices, then retry.",
+                canRetry: true)
         }
         if let remote = error as? AidenRemoteClientError {
             switch remote {
             case .missingCredential, .missingTrustConfiguration:
-                return Self(title: "Pairing required", message: "Open Connections on the computer and pair this device again.", canRetry: false)
+                return Self(
+                    title: "Pairing required", message: "Open Connections on the computer and pair this device again.",
+                    canRetry: false)
             case .server(401, let body) where body.code.rawValue == "authentication_required":
                 // The computer forgot this device: retrying can't succeed.
-                return Self(title: "Pairing required", message: "Open Connections on the computer and pair this device again.", canRetry: false, pairAgain: true)
-            case .server(_, let body) where body.code.rawValue == "unsupported_protocol" || body.code.rawValue == "client_upgrade_required":
-                return Self(title: "Update required", message: "Update Aiden on both devices, then retry.", canRetry: true)
+                return Self(
+                    title: "Pairing required", message: "Open Connections on the computer and pair this device again.",
+                    canRetry: false, pairAgain: true)
+            case .server(_, let body)
+            where body.code.rawValue == "unsupported_protocol" || body.code.rawValue == "client_upgrade_required":
+                return Self(
+                    title: "Update required", message: "Update Aiden on both devices, then retry.", canRetry: true)
             default: break
             }
         }
-        return Self(title: "Computer unavailable", message: "Check that Aiden is running on the computer and that both devices can reach the same network or Tailscale. Retry when it is available.", canRetry: true)
+        return Self(
+            title: "Computer unavailable",
+            message:
+                "Check that Aiden is running on the computer and that both devices can reach the same network or Tailscale. Retry when it is available.",
+            canRetry: true)
     }
 }
 
@@ -68,7 +94,8 @@ struct AidenClientDeviceIdentity {
         _ value: String,
         stripsLocalSuffix: Bool
     ) -> String? {
-        var normalized = value
+        var normalized =
+            value
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
         if stripsLocalSuffix {
@@ -80,15 +107,18 @@ struct AidenClientDeviceIdentity {
         }
         normalized = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty,
-              !normalized.unicodeScalars.contains(where: { scalar in
-                  scalar.properties.generalCategory == .control
-                      || scalar.properties.generalCategory == .format
-              }) else { return nil }
+            !normalized.unicodeScalars.contains(where: { scalar in
+                scalar.properties.generalCategory == .control
+                    || scalar.properties.generalCategory == .format
+            })
+        else { return nil }
 
         let genericKey = normalized.lowercased().filter { $0.isLetter || $0.isNumber }
-        guard ![
-            "iphone", "ipad", "aidenonthego", "localhost", "localhostlocaldomain"
-        ].contains(genericKey), UUID(uuidString: normalized) == nil else { return nil }
+        guard
+            ![
+                "iphone", "ipad", "aidenonthego", "localhost", "localhostlocaldomain",
+            ].contains(genericKey), UUID(uuidString: normalized) == nil
+        else { return nil }
         return String(normalized.prefix(80))
     }
 }
@@ -287,12 +317,12 @@ final class AidenRemoteCoordinator {
         scheduledTaskCache: AidenScheduledTaskCache = .shared,
         workspaceEnvironmentCache: AidenWorkspaceEnvironmentCache = .shared,
         haptics: (any AidenHapticEmitting)? = nil,
-        machinePreferences: AidenMachinePreferencesStore = .shared,
+        machinePreferences: AidenMachinePreferencesStore? = nil,
         clientFactory: @escaping ClientFactory = { try AidenRemoteClient(installation: $0, credential: $1) },
         probeClientFactory: ClientFactory? = nil
     ) {
         self.installationStore = installationStore
-        self.machinePreferences = machinePreferences
+        self.machinePreferences = machinePreferences ?? .shared
         self.haptics = haptics ?? AidenHapticCenter()
         self.workspaceArchiveStore = workspaceArchiveStore ?? AidenWorkspaceArchiveStore()
         self.chatCache = chatCache
@@ -353,7 +383,8 @@ final class AidenRemoteCoordinator {
             return .cancelled
         } catch {
             connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
-            presentedError = credentialIssued
+            presentedError =
+                credentialIssued
                 ? Self.pendingCredentialRecoveryMessage
                 : error.localizedDescription
             return .failed
@@ -387,7 +418,8 @@ final class AidenRemoteCoordinator {
             return .cancelled
         } catch {
             connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
-            presentedError = credentialIssued
+            presentedError =
+                credentialIssued
                 ? Self.pendingCredentialRecoveryMessage
                 : error.localizedDescription
             return .failed
@@ -398,7 +430,8 @@ final class AidenRemoteCoordinator {
         payload: AidenRemotePairing.PairingPayload,
         exchange: AidenRemotePairing.PairingExchange
     ) async throws {
-        let temporaryName = exchange.displayName
+        let temporaryName =
+            exchange.displayName
             ?? payload.bootstrap.endpoint.host
             ?? String(localized: "Aiden Agent")
         let stagedInstallation = AidenInstallation(
@@ -420,7 +453,8 @@ final class AidenRemoteCoordinator {
         let previousDeviceId = installationStore.installations.first {
             $0.id == exchange.instanceId
         }?.deviceId
-        let knownWorkspaceIds = defaultInstanceId == exchange.instanceId
+        let knownWorkspaceIds =
+            defaultInstanceId == exchange.instanceId
             ? Set(workspaces.map(\.id))
             : []
         let installation = try installationStore.savePairing(
@@ -443,11 +477,12 @@ final class AidenRemoteCoordinator {
         connectionIssue = nil
         connectionState = .connected
         if let connection,
-           await connection.negotiateProgressCapabilitiesIfNeeded(
-               server: validatedServer,
-               client: stagedClient,
-               attempt: connectionGeneration
-           ) {
+            await connection.negotiateProgressCapabilitiesIfNeeded(
+                server: validatedServer,
+                client: stagedClient,
+                attempt: connectionGeneration
+            )
+        {
             await connection.negotiateAdvertisedCapabilitiesIfNeeded(
                 client: stagedClient,
                 attempt: connectionGeneration
@@ -459,8 +494,9 @@ final class AidenRemoteCoordinator {
         AidenHostConnection.capabilitiesAskedForAlone
     }
 
-    private static let pendingCredentialRecoveryMessage = String(localized:
-        "Aiden created a pending device credential, but this iPhone could not finish saving it. Revoke the pending device in Aiden Agent, then create a new pairing code."
+    private static let pendingCredentialRecoveryMessage = String(
+        localized:
+            "Aiden created a pending device credential, but this iPhone could not finish saving it. Revoke the pending device in Aiden Agent, then create a new pairing code."
     )
 
     func connectActiveInstallation() async {
@@ -575,7 +611,7 @@ final class AidenRemoteCoordinator {
             guard isCurrentContext(installationId: installationId, generation: generation) else { return }
             applyWorkspaceSnapshot(refreshed, instanceId: installationId)
             connectionIssue = nil
-        connectionState = .connected
+            connectionState = .connected
         } catch let error where aidenIsCancellation(error) {
             // A cancelled read (a view that went away) says nothing about the connection.
             return
@@ -645,12 +681,14 @@ final class AidenRemoteCoordinator {
         } catch {
             guard isCurrentContext(installationId: installationId, generation: generation) else { return .stale }
             if let canonical = try? await client.workspaces(),
-               isCurrentContext(installationId: installationId, generation: generation) {
+                isCurrentContext(installationId: installationId, generation: generation)
+            {
                 applyWorkspaceSnapshot(canonical, instanceId: installationId)
                 if let reconciled = canonical.first(where: { $0.id == workspace.id }),
-                   (name == nil || reconciled.name == name),
-                   (permission == nil || reconciled.permission == permission),
-                   (memoryEnabled == nil || reconciled.memoryEnabled == memoryEnabled) {
+                    name == nil || reconciled.name == name,
+                    permission == nil || reconciled.permission == permission,
+                    memoryEnabled == nil || reconciled.memoryEnabled == memoryEnabled
+                {
                     return .success(reconciled)
                 }
             } else {
@@ -703,7 +741,8 @@ final class AidenRemoteCoordinator {
         } catch {
             guard isCurrentContext(installationId: installationId, generation: generation) else { return .stale }
             if let canonical = try? await client.workspaces(),
-               isCurrentContext(installationId: installationId, generation: generation) {
+                isCurrentContext(installationId: installationId, generation: generation)
+            {
                 applyWorkspaceSnapshot(canonical, instanceId: installationId)
                 if !canonical.contains(where: { $0.id == workspace.id }) {
                     return .success(())
@@ -754,7 +793,8 @@ final class AidenRemoteCoordinator {
         } catch {
             guard isCurrentContext(installationId: installationId, generation: generation) else { return .stale }
             if let canonical = try? await client.workspaces(),
-               isCurrentContext(installationId: installationId, generation: generation) {
+                isCurrentContext(installationId: installationId, generation: generation)
+            {
                 applyWorkspaceSnapshot(canonical, instanceId: installationId)
                 if !canonical.contains(where: { $0.id == workspace.id }) {
                     pendingManagedWorktreeDeletionKeys[scope] = nil
@@ -786,15 +826,18 @@ final class AidenRemoteCoordinator {
     ) async -> AidenRemoteMutationOutcome<AidenWorkspace> {
         guard holds(context) else { return .stale }
         guard context.scope == .owner else {
-            return await updateWorkspaceOutcome(workspace, name: name, permission: permission, memoryEnabled: memoryEnabled)
+            return await updateWorkspaceOutcome(
+                workspace, name: name, permission: permission, memoryEnabled: memoryEnabled)
         }
-        guard let save = enqueueWorkspaceSave(
-            workspace,
-            name: name,
-            permission: permission,
-            memoryEnabled: memoryEnabled,
-            on: context
-        ) else { return .stale }
+        guard
+            let save = enqueueWorkspaceSave(
+                workspace,
+                name: name,
+                permission: permission,
+                memoryEnabled: memoryEnabled,
+                on: context
+            )
+        else { return .stale }
         return await save.value
     }
 
@@ -811,8 +854,9 @@ final class AidenRemoteCoordinator {
         on context: AidenRemoteRequestContext
     ) -> Task<AidenRemoteMutationOutcome<AidenWorkspace>, Never>? {
         guard context.scope == .owner, holds(context),
-              let connection = hosts.connection(for: context.instanceId),
-              connection.confirmedWorkspaces.contains(where: { $0.id == workspace.id }) else { return nil }
+            let connection = hosts.connection(for: context.instanceId),
+            connection.confirmedWorkspaces.contains(where: { $0.id == workspace.id })
+        else { return nil }
         let lane = workspaceSaveLane(context, workspaceId: workspace.id)
         guard !lane.removed else { return nil }
         let version = connection.addWorkspaceEdit(
@@ -859,7 +903,8 @@ final class AidenRemoteCoordinator {
         return task
     }
 
-    private func workspaceSaveLane(_ context: AidenRemoteRequestContext, workspaceId: String) -> AidenWorkspaceSaveLane {
+    private func workspaceSaveLane(_ context: AidenRemoteRequestContext, workspaceId: String) -> AidenWorkspaceSaveLane
+    {
         let key = Self.workspaceSaveLaneKey(context, workspaceId: workspaceId)
         if let lane = workspaceSaveLanes[key] { return lane }
         let lane = AidenWorkspaceSaveLane(workspaceId: workspaceId)
@@ -873,8 +918,10 @@ final class AidenRemoteCoordinator {
     private func pruneWorkspaceSaveLanes(of connection: AidenHostConnection) {
         let prefix = "\(connection.instanceId.utf8.count):\(connection.instanceId):"
         let listed = Set(connection.confirmedWorkspaces.map(\.id))
-        for (key, lane) in workspaceSaveLanes where key.hasPrefix(prefix)
-            && !listed.contains(lane.workspaceId) && lane.isIdle {
+        for (key, lane) in workspaceSaveLanes
+        where key.hasPrefix(prefix)
+            && !listed.contains(lane.workspaceId) && lane.isIdle
+        {
             workspaceSaveLanes[key] = nil
         }
     }
@@ -911,7 +958,8 @@ final class AidenRemoteCoordinator {
         // writing it over that change.
         let revision: String
         if let confirmed = connection.confirmedWorkspaces.first(where: { $0.id == save.workspaceId }),
-           confirmed.revision == save.baseRevision || lane.ownRevisions.contains(confirmed.revision) {
+            confirmed.revision == save.baseRevision || lane.ownRevisions.contains(confirmed.revision)
+        {
             revision = confirmed.revision
         } else {
             revision = save.baseRevision
@@ -920,7 +968,8 @@ final class AidenRemoteCoordinator {
             let updated = try await client.updateWorkspace(
                 id: save.workspaceId,
                 revision: revision,
-                patch: AidenWorkspacePatch(name: save.name, permission: save.permission, memoryEnabled: save.memoryEnabled)
+                patch: AidenWorkspacePatch(
+                    name: save.name, permission: save.permission, memoryEnabled: save.memoryEnabled)
             )
             lane.ownRevisions.append(updated.revision)
             guard holds(context) else { return .stale }
@@ -935,9 +984,10 @@ final class AidenRemoteCoordinator {
             if let canonical = try? await client.workspaces(), holds(context) {
                 connection.applyWorkspaceSnapshot(canonical)
                 if let reconciled = canonical.first(where: { $0.id == save.workspaceId }),
-                   save.name == nil || reconciled.name == save.name,
-                   save.permission == nil || reconciled.permission == save.permission,
-                   save.memoryEnabled == nil || reconciled.memoryEnabled == save.memoryEnabled {
+                    save.name == nil || reconciled.name == save.name,
+                    save.permission == nil || reconciled.permission == save.permission,
+                    save.memoryEnabled == nil || reconciled.memoryEnabled == save.memoryEnabled
+                {
                     lane.ownRevisions.append(reconciled.revision)
                     settle(reconciled, superseding: revision)
                     return .success(reconciled)
@@ -949,11 +999,12 @@ final class AidenRemoteCoordinator {
                     String(localized: "Couldn’t save this workspace on \(machineName(of: context.instanceId))."),
                     error
                 )
-                workspaceSaveNotices[AidenHostObjectID(
-                    instanceId: context.instanceId,
-                    deviceId: context.deviceId,
-                    objectId: save.workspaceId
-                )] = notice
+                workspaceSaveNotices[
+                    AidenHostObjectID(
+                        instanceId: context.instanceId,
+                        deviceId: context.deviceId,
+                        objectId: save.workspaceId
+                    )] = notice
                 haptics.play(.error)
                 // The sheet has closed, so VoiceOver hears the notice it left.
                 UIAccessibility.post(notification: .announcement, argument: notice)
@@ -1013,13 +1064,15 @@ final class AidenRemoteCoordinator {
         on context: AidenRemoteRequestContext
     ) -> Task<AidenRemoteMutationOutcome<Void>, Never>? {
         guard context.scope == .owner, holds(context),
-              let connection = hosts.connection(for: context.instanceId) else { return nil }
+            let connection = hosts.connection(for: context.instanceId)
+        else { return nil }
         let lane = workspaceSaveLane(context, workspaceId: workspace.id)
         if let removal = lane.removal { return removal }
         guard !lane.removed else { return nil }
         let previous = lane.tail
         lane.waiting = nil
-        let pending = AidenHostObjectID(instanceId: context.instanceId, deviceId: context.deviceId, objectId: workspace.id)
+        let pending = AidenHostObjectID(
+            instanceId: context.instanceId, deviceId: context.deviceId, objectId: workspace.id)
         workspacesBeingRemoved.insert(pending)
         workspaceSaveNotices[pending] = nil
         connection.hideWorkspace(workspace.id)
@@ -1059,9 +1112,11 @@ final class AidenRemoteCoordinator {
     ) async -> AidenRemoteMutationOutcome<Void> {
         guard !Task.isCancelled else { return holds(context) ? .cancelled : .stale }
         guard holds(context),
-              let connection = hosts.connection(for: context.instanceId),
-              let client = try? remoteClient(for: context) else { return .stale }
-        let revision = connection.confirmedWorkspaces
+            let connection = hosts.connection(for: context.instanceId),
+            let client = try? remoteClient(for: context)
+        else { return .stale }
+        let revision =
+            connection.confirmedWorkspaces
             .first { $0.id == workspace.id && lane.ownRevisions.contains($0.revision) }?
             .revision ?? workspace.revision
         let scope = "\(context.instanceId):\(workspace.id)"
@@ -1087,9 +1142,11 @@ final class AidenRemoteCoordinator {
             // workspaces' unanswered edits stay on top.
             let canonical = try? await client.workspaces()
             guard holds(context) else { return .stale }
-            connection.applyWorkspaceSnapshot(canonical ?? connection.confirmedWorkspaces.filter {
-                !($0.id == workspace.id && $0.revision == revision)
-            })
+            connection.applyWorkspaceSnapshot(
+                canonical
+                    ?? connection.confirmedWorkspaces.filter {
+                        !($0.id == workspace.id && $0.revision == revision)
+                    })
             return .success(())
         } catch let error where aidenIsCancellation(error) {
             return holds(context) ? .cancelled : .stale
@@ -1111,11 +1168,12 @@ final class AidenRemoteCoordinator {
                     String(localized: "Couldn’t remove this workspace from \(machineName(of: context.instanceId))."),
                     error
                 )
-                workspaceSaveNotices[AidenHostObjectID(
-                    instanceId: context.instanceId,
-                    deviceId: context.deviceId,
-                    objectId: workspace.id
-                )] = notice
+                workspaceSaveNotices[
+                    AidenHostObjectID(
+                        instanceId: context.instanceId,
+                        deviceId: context.deviceId,
+                        objectId: workspace.id
+                    )] = notice
                 haptics.play(.error)
                 // The person has left the workspace, so VoiceOver hears the
                 // notice it shows again with.
@@ -1240,8 +1298,9 @@ final class AidenRemoteCoordinator {
 
     func requestContext(for instanceId: String? = nil) throws -> AidenRemoteRequestContext {
         guard let defaultInstanceId,
-              instanceId == nil || instanceId == defaultInstanceId,
-              let connection = syncSelectedConnection() else {
+            instanceId == nil || instanceId == defaultInstanceId,
+            let connection = syncSelectedConnection()
+        else {
             throw AidenRemoteClientError.installationChanged
         }
         return try connection.requestContext()
@@ -1335,8 +1394,9 @@ final class AidenRemoteCoordinator {
         context: AidenRemoteRequestContext
     ) async -> Bool {
         guard let clientError = error as? AidenRemoteClientError,
-              clientError.isCredentialRevoked,
-              let connection = hosts.connection(for: context.instanceId) else { return false }
+            clientError.isCredentialRevoked,
+            let connection = hosts.connection(for: context.instanceId)
+        else { return false }
         guard isCurrent(context) || isLive(context) else {
             return connection.isRevoked && isRetained(context)
         }
@@ -1427,7 +1487,8 @@ final class AidenRemoteCoordinator {
         AidenHostRegistry(
             credential: { instanceId in
                 guard let saved = store.installations.first(where: { $0.id == instanceId }),
-                      let credential = try store.credential(for: saved) else {
+                    let credential = try store.credential(for: saved)
+                else {
                     throw AidenRemoteClientError.missingCredential
                 }
                 return credential
@@ -1521,7 +1582,8 @@ final class AidenRemoteCoordinator {
 
     private func handleConnectionError(_ error: Error, installationId: String) async {
         guard installationId == defaultInstanceId,
-              let connection = syncSelectedConnection() else { return }
+            let connection = syncSelectedConnection()
+        else { return }
         await connection.handleConnectionError(error)
     }
 
@@ -1743,7 +1805,8 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
         guard hostConnectionIsSelected(connection) else { return .notSelected }
         let installationId = connection.instanceId
         let previousInstallationId = defaultInstanceId
-        let knownWorkspaceIds = previousInstallationId == installationId
+        let knownWorkspaceIds =
+            previousInstallationId == installationId
             ? Set(workspaces.map(\.id))
             : []
         connection.purgeStarted()
@@ -1797,8 +1860,9 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
     /// Pairing shows only when no machine remains to fall back on.
     func hostConnectionNeedsPairing(_ connection: AidenHostConnection) {
         guard hostConnectionIsSelected(connection),
-              let next = machine(after: connection),
-              (try? installationStore.setActive(next.instanceId)) != nil else { return }
+            let next = machine(after: connection),
+            (try? installationStore.setActive(next.instanceId)) != nil
+        else { return }
         syncSelectedConnection()
         advanceActivationGeneration()
         settleArrivingMachine()

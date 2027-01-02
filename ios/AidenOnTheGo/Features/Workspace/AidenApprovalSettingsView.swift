@@ -28,7 +28,9 @@ struct AidenApprovalSettingsView: View {
                         } header: {
                             Text(AidenApprovalSettingsCopy.groupTitle(.mac))
                         } footer: {
-                            Text("Commands, file changes and Computer Use you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them.")
+                            Text(
+                                "Commands, file changes and Computer Use you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them."
+                            )
                         }
                     }
                 }
@@ -79,10 +81,14 @@ struct AidenApprovalSettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(AidenApprovalSettingsCopy.title(option))
                                     .foregroundStyle(palette.foreground)
-                                Text(disabled ? AidenApprovalSettingsCopy.autoUnavailable : AidenApprovalSettingsCopy.help(option))
-                                    .font(.footnote)
-                                    .foregroundStyle(palette.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(
+                                    disabled
+                                        ? AidenApprovalSettingsCopy.autoUnavailable
+                                        : AidenApprovalSettingsCopy.help(option)
+                                )
+                                .font(.footnote)
+                                .foregroundStyle(palette.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 0)
                         }

@@ -28,7 +28,8 @@ final class AidenMachinePreferencesTests: XCTestCase {
     func testStorageKeyRoundTripsIDsThatContainColons() {
         let id = AidenHostObjectID(instanceId: "a:b", deviceId: "d", objectId: "bot:1:2")
         XCTAssertEqual(AidenHostObjectID(storageKey: id.storageKey), id)
-        XCTAssertNotEqual(id.storageKey, AidenHostObjectID(instanceId: "a", deviceId: "b:d", objectId: "bot:1:2").storageKey)
+        XCTAssertNotEqual(
+            id.storageKey, AidenHostObjectID(instanceId: "a", deviceId: "b:d", objectId: "bot:1:2").storageKey)
     }
 
     func testStorageKeyCountsUTF8BytesNotCharacters() {
@@ -40,21 +41,21 @@ final class AidenMachinePreferencesTests: XCTestCase {
     func testMalformedStorageKeysReturnNil() {
         let malformed = [
             "",
-            "1:a1:b",                // two segments
-            "1:a1:b1:c1:d",          // four segments
-            "1:a1:b1:cX",            // trailing bytes
-            "9:a1:b1:c",             // length runs past the end
-            "x:a1:b1:c",             // non-numeric length
-            "-1:a1:b1:c",            // negative length
-            "1a1:b1:c",              // missing colon
-            "1:a1:b1:",              // truncated payload
-            "9223372036854775808:a1:b1:c",   // Int.max + 1
-            "9223372036854775807:a1:b1:c",   // Int.max, far past the end
+            "1:a1:b",  // two segments
+            "1:a1:b1:c1:d",  // four segments
+            "1:a1:b1:cX",  // trailing bytes
+            "9:a1:b1:c",  // length runs past the end
+            "x:a1:b1:c",  // non-numeric length
+            "-1:a1:b1:c",  // negative length
+            "1a1:b1:c",  // missing colon
+            "1:a1:b1:",  // truncated payload
+            "9223372036854775808:a1:b1:c",  // Int.max + 1
+            "9223372036854775807:a1:b1:c",  // Int.max, far past the end
             "99999999999999999999:a1:b1:c",  // many digits, overflows Int
-            "01:a1:b1:c",            // non-canonical leading zero
-            "1:a01:b1:c",            // non-canonical leading zero later on
-            "00:1:b1:c",             // two zeros
-            "1:é1:b1:c",             // length 1 splits a two-byte character
+            "01:a1:b1:c",  // non-canonical leading zero
+            "1:a01:b1:c",  // non-canonical leading zero later on
+            "00:1:b1:c",  // two zeros
+            "1:é1:b1:c",  // length 1 splits a two-byte character
         ]
         for key in malformed {
             XCTAssertNil(AidenHostObjectID(storageKey: key), key)
@@ -159,9 +160,11 @@ final class AidenMachinePreferencesTests: XCTestCase {
             ("house", .imac),
             ("gamecontroller", .imac),
         ]
-        storeLegacy("{" + legacy.enumerated().map { index, entry in
-            #""m\#(index)":{"symbol":"\#(entry.0)","color":"blue","isHidden":false}"#
-        }.joined(separator: ",") + "}")
+        storeLegacy(
+            "{"
+                + legacy.enumerated().map { index, entry in
+                    #""m\#(index)":{"symbol":"\#(entry.0)","color":"blue","isHidden":false}"#
+                }.joined(separator: ",") + "}")
         let store = makeStore()
         for (index, entry) in legacy.enumerated() {
             XCTAssertEqual(store.saved(for: "m\(index)")?.kind, entry.1, entry.0)
@@ -174,9 +177,11 @@ final class AidenMachinePreferencesTests: XCTestCase {
             ("orange", .orange), ("red", .orange), ("pink", .pink), ("purple", .purple),
             ("slate", .spaceBlack), ("chartreuse", .silver),
         ]
-        storeLegacy("{" + legacy.enumerated().map { index, entry in
-            #""m\#(index)":{"symbol":"desktopcomputer","color":"\#(entry.0)"}"#
-        }.joined(separator: ",") + "}")
+        storeLegacy(
+            "{"
+                + legacy.enumerated().map { index, entry in
+                    #""m\#(index)":{"symbol":"desktopcomputer","color":"\#(entry.0)"}"#
+                }.joined(separator: ",") + "}")
         let store = makeStore()
         for (index, entry) in legacy.enumerated() {
             XCTAssertEqual(store.saved(for: "m\(index)")?.finish, entry.1, entry.0)
@@ -184,8 +189,9 @@ final class AidenMachinePreferencesTests: XCTestCase {
     }
 
     func testAnOldEntryKeepsItsNameAndHidingAndSavesBackInTheNewWords() throws {
-        storeLegacy(#"{"studio":{"nameOverride":"Desk","symbol":"laptopcomputer","color":"teal","isHidden":true},"#
-            + #""odd":{"symbol":42,"color":null}}"#)
+        storeLegacy(
+            #"{"studio":{"nameOverride":"Desk","symbol":"laptopcomputer","color":"teal","isHidden":true},"#
+                + #""odd":{"symbol":42,"color":null}}"#)
         let store = makeStore()
         let studio = try XCTUnwrap(store.saved(for: "studio"))
         XCTAssertEqual(studio.nameOverride, "Desk")
@@ -207,7 +213,8 @@ final class AidenMachinePreferencesTests: XCTestCase {
 
     func testEveryKindAndFinishHasItsOwnName() {
         let kinds = AidenMachineKind.allCases.map(\.title)
-        XCTAssertEqual(kinds, ["iMac", "MacBook", "Mac mini", "Mac Studio", "Linux Mini PC", "Linux Workstation", "Linux Desktop"])
+        XCTAssertEqual(
+            kinds, ["iMac", "MacBook", "Mac mini", "Mac Studio", "Linux Mini PC", "Linux Workstation", "Linux Desktop"])
         let finishes = AidenMachineFinish.allCases.map(\.title)
         XCTAssertEqual(Set(finishes).count, finishes.count)
         XCTAssertFalse(finishes.contains(where: \.isEmpty))

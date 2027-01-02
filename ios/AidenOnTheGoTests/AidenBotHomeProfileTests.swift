@@ -14,10 +14,11 @@ final class AidenBotHomeProfileTests: XCTestCase {
     @MainActor
     func testFilesShowSkeletonRowsNotASpinnerWhileTheFirstReadIsOnTheWay() throws {
         for reduceMotion in [false, true] {
-            let host = UIHostingController(rootView: List {
-                Section("Files") { AidenBotFilesLoadingRows() }
-            }
-            .environment(\.aidenReduceMotion, reduceMotion))
+            let host = UIHostingController(
+                rootView: List {
+                    Section("Files") { AidenBotFilesLoadingRows() }
+                }
+                .environment(\.aidenReduceMotion, reduceMotion))
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -28,7 +29,8 @@ final class AidenBotHomeProfileTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
 
             let views = descendants(of: host.view)
-            XCTAssertFalse(views.contains { $0 is UIActivityIndicatorView }, "no spinner (Reduce Motion \(reduceMotion))")
+            XCTAssertFalse(
+                views.contains { $0 is UIActivityIndicatorView }, "no spinner (Reduce Motion \(reduceMotion))")
             // The rows stand where the files will be: several list rows, not one centred control.
             let rows = views.filter { String(describing: type(of: $0)).contains("ListCollectionViewCell") }
             XCTAssertGreaterThanOrEqual(rows.count, 3, "skeleton rows (Reduce Motion \(reduceMotion))")
@@ -119,7 +121,7 @@ final class AidenBotHomeProfileTests: XCTestCase {
                 preview: "Told them: every Sunday 8:41",
                 state: "running",
                 updatedAt: "2026-08-18T21:00:00.000Z"
-            ),
+            )
         ]
 
         let rows = aidenBotHomeRows(bots: bots, conversations: conversations, query: "")
@@ -134,21 +136,25 @@ final class AidenBotHomeProfileTests: XCTestCase {
     /// G2: an interrupted turn and a Bot the person paused read differently.
     func testHomeRowSubtitleReportsAnInterruptedTurnAPauseOrAMissingModel() throws {
         let bots = [
-            try summary(id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "interrupted"),
+            try summary(
+                id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T18:00:00.000Z",
+                sessionState: "interrupted"),
             try summary(id: "paused", name: "Paused", updatedAt: "2026-08-18T17:45:00.000Z", sessionState: "paused"),
             try summary(id: "fresh", name: "Fresh", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "needs_model"),
             try summary(id: "working", name: "Working", updatedAt: "2026-08-18T17:00:00.000Z", sessionState: "running"),
         ]
         let conversations = [
-            try conversation(botID: "interrupted", preview: "Your first meeting is", updatedAt: "2026-08-18T18:00:00.000Z"),
+            try conversation(
+                botID: "interrupted", preview: "Your first meeting is", updatedAt: "2026-08-18T18:00:00.000Z"),
             try conversation(botID: "paused", preview: "Paid the bill", updatedAt: "2026-08-18T17:45:00.000Z"),
         ]
 
-        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
-            bots: bots,
-            conversations: conversations,
-            query: ""
-        ).map { ($0.id, $0) })
+        let rows = Dictionary(
+            uniqueKeysWithValues: aidenBotHomeRows(
+                bots: bots,
+                conversations: conversations,
+                query: ""
+            ).map { ($0.id, $0) })
 
         XCTAssertEqual(rows["interrupted"]?.preview, "Interrupted — tap to resume")
         XCTAssertEqual(rows["paused"]?.preview, "Paused")
@@ -163,17 +169,20 @@ final class AidenBotHomeProfileTests: XCTestCase {
     /// over its last message, and stops showing the working dot.
     func testHomeRowSaysWaitingForYouWhenTheMacSaysTheBotNeedsThePerson() throws {
         let bots = [
-            try summary(id: "waiting", name: "Waiting", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running", needsYou: true),
+            try summary(
+                id: "waiting", name: "Waiting", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running",
+                needsYou: true),
             try summary(id: "busy", name: "Busy", updatedAt: "2026-08-18T17:00:00.000Z", sessionState: "running"),
         ]
         let conversations = [
-            try conversation(botID: "waiting", preview: "Booking the flight", updatedAt: "2026-08-18T18:00:00.000Z"),
+            try conversation(botID: "waiting", preview: "Booking the flight", updatedAt: "2026-08-18T18:00:00.000Z")
         ]
-        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
-            bots: bots,
-            conversations: conversations,
-            query: ""
-        ).map { ($0.id, $0) })
+        let rows = Dictionary(
+            uniqueKeysWithValues: aidenBotHomeRows(
+                bots: bots,
+                conversations: conversations,
+                query: ""
+            ).map { ($0.id, $0) })
         XCTAssertEqual(rows["waiting"]?.preview, "Waiting for you")
         XCTAssertEqual(rows["waiting"]?.isWorking, false)
         XCTAssertEqual(rows["busy"]?.isWorking, true)
@@ -184,20 +193,31 @@ final class AidenBotHomeProfileTests: XCTestCase {
     /// says the Bot waits on the person, as on Android.
     func testHomeRowKeepsTheApprovalLineWhenTheBotAlsoNeedsThePerson() throws {
         let bots = [
-            try summary(id: "answerable", name: "A", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running", needsYou: true),
-            try summary(id: "mac-only", name: "B", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running", needsYou: true),
+            try summary(
+                id: "answerable", name: "A", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running",
+                needsYou: true),
+            try summary(
+                id: "mac-only", name: "B", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running",
+                needsYou: true),
             try summary(id: "plain", name: "C", updatedAt: "2026-08-18T17:00:00.000Z", sessionState: "running"),
         ]
         let conversations = [
-            try conversation(botID: "answerable", preview: "Booking", state: "waiting_for_approval", canRespond: true, updatedAt: "2026-08-18T18:00:00.000Z"),
-            try conversation(botID: "mac-only", preview: "Booking", state: "waiting_for_approval", updatedAt: "2026-08-18T17:30:00.000Z"),
-            try conversation(botID: "plain", preview: "Booking", state: "waiting_for_approval", canRespond: true, updatedAt: "2026-08-18T17:00:00.000Z"),
+            try conversation(
+                botID: "answerable", preview: "Booking", state: "waiting_for_approval", canRespond: true,
+                updatedAt: "2026-08-18T18:00:00.000Z"),
+            try conversation(
+                botID: "mac-only", preview: "Booking", state: "waiting_for_approval",
+                updatedAt: "2026-08-18T17:30:00.000Z"),
+            try conversation(
+                botID: "plain", preview: "Booking", state: "waiting_for_approval", canRespond: true,
+                updatedAt: "2026-08-18T17:00:00.000Z"),
         ]
-        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
-            bots: bots,
-            conversations: conversations,
-            query: ""
-        ).map { ($0.id, $0) })
+        let rows = Dictionary(
+            uniqueKeysWithValues: aidenBotHomeRows(
+                bots: bots,
+                conversations: conversations,
+                query: ""
+            ).map { ($0.id, $0) })
         XCTAssertEqual(rows["answerable"]?.preview, "Needs your OK")
         XCTAssertEqual(rows["mac-only"]?.preview, "Waiting for your OK on your Mac")
         XCTAssertEqual(rows["plain"]?.preview, "Needs your OK")
@@ -208,22 +228,33 @@ final class AidenBotHomeProfileTests: XCTestCase {
     /// outranks a running turn; anything else rests as Idle.
     func testTileStatusPrefersPausedThenNeedsYouThenWorking() throws {
         let bots = [
-            try summary(id: "paused", name: "Paused", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "paused", needsYou: true),
-            try summary(id: "asks", name: "Asks", updatedAt: "2026-08-18T17:50:00.000Z", sessionState: "running", needsYou: true),
-            try summary(id: "approval", name: "Approval", updatedAt: "2026-08-18T17:40:00.000Z", sessionState: "running"),
-            try summary(id: "no-model", name: "No model", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "needs_model"),
+            try summary(
+                id: "paused", name: "Paused", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "paused",
+                needsYou: true),
+            try summary(
+                id: "asks", name: "Asks", updatedAt: "2026-08-18T17:50:00.000Z", sessionState: "running", needsYou: true
+            ),
+            try summary(
+                id: "approval", name: "Approval", updatedAt: "2026-08-18T17:40:00.000Z", sessionState: "running"),
+            try summary(
+                id: "no-model", name: "No model", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "needs_model"),
             try summary(id: "running", name: "Running", updatedAt: "2026-08-18T17:20:00.000Z", sessionState: "running"),
-            try summary(id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T17:10:00.000Z", sessionState: "interrupted"),
+            try summary(
+                id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T17:10:00.000Z",
+                sessionState: "interrupted"),
             try summary(id: "quiet", name: "Quiet", updatedAt: "2026-08-18T17:00:00.000Z"),
         ]
         let conversations = [
-            try conversation(botID: "approval", preview: "Booking", state: "waiting_for_approval", canRespond: true, updatedAt: "2026-08-18T17:40:00.000Z"),
+            try conversation(
+                botID: "approval", preview: "Booking", state: "waiting_for_approval", canRespond: true,
+                updatedAt: "2026-08-18T17:40:00.000Z")
         ]
-        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
-            bots: bots,
-            conversations: conversations,
-            query: ""
-        ).map { ($0.id, $0) })
+        let rows = Dictionary(
+            uniqueKeysWithValues: aidenBotHomeRows(
+                bots: bots,
+                conversations: conversations,
+                query: ""
+            ).map { ($0.id, $0) })
 
         XCTAssertEqual(rows["paused"]?.tileStatus, .paused)
         XCTAssertEqual(rows["asks"]?.tileStatus, .needsYou)
@@ -242,26 +273,44 @@ final class AidenBotHomeProfileTests: XCTestCase {
     func testTileStatusReadsDoneAndFailedFromRecency() throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-08-18T18:00:00Z"))
         let bots = [
-            try summary(id: "done", name: "Done", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z"),
-            try summary(id: "failed", name: "Failed", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "failed"),
-            try summary(id: "stopped", name: "Stopped", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "stopped"),
-            try summary(id: "older-host", name: "Older host", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle"),
-            try summary(id: "future-end", name: "Future end", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "timed_out"),
-            try summary(id: "running", name: "Running", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running", lastActiveAt: "2026-08-18T17:59:00.000Z", lastTurnEnd: "failed"),
-            try summary(id: "asks", name: "Asks", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", needsYou: true, lastActiveAt: "2026-08-18T17:59:00.000Z"),
-            try summary(id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "interrupted", lastActiveAt: "2026-08-18T17:59:00.000Z"),
+            try summary(
+                id: "done", name: "Done", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle",
+                lastActiveAt: "2026-08-18T17:35:00.000Z"),
+            try summary(
+                id: "failed", name: "Failed", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle",
+                lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "failed"),
+            try summary(
+                id: "stopped", name: "Stopped", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle",
+                lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "stopped"),
+            try summary(
+                id: "older-host", name: "Older host", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle"),
+            try summary(
+                id: "future-end", name: "Future end", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle",
+                lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "timed_out"),
+            try summary(
+                id: "running", name: "Running", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running",
+                lastActiveAt: "2026-08-18T17:59:00.000Z", lastTurnEnd: "failed"),
+            try summary(
+                id: "asks", name: "Asks", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", needsYou: true,
+                lastActiveAt: "2026-08-18T17:59:00.000Z"),
+            try summary(
+                id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T17:30:00.000Z",
+                sessionState: "interrupted", lastActiveAt: "2026-08-18T17:59:00.000Z"),
         ]
-        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(bots: bots, conversations: [], query: "").map { ($0.id, $0) })
+        let rows = Dictionary(
+            uniqueKeysWithValues: aidenBotHomeRows(bots: bots, conversations: [], query: "").map { ($0.id, $0) })
 
         XCTAssertEqual(rows["done"]?.tileStatus(now: now), .done)
         XCTAssertEqual(rows["failed"]?.tileStatus(now: now), .failed)
         XCTAssertEqual(rows["stopped"]?.tileStatus(now: now), .idle)
         XCTAssertEqual(rows["older-host"]?.tileStatus(now: now), .idle, "no recency means no Done")
-        XCTAssertEqual(rows["future-end"]?.tileStatus(now: now), .idle, "an ending this phone doesn't know is still not clean")
+        XCTAssertEqual(
+            rows["future-end"]?.tileStatus(now: now), .idle, "an ending this phone doesn't know is still not clean")
         XCTAssertEqual(rows["running"]?.tileStatus(now: now), .working)
         XCTAssertEqual(rows["asks"]?.tileStatus(now: now), .needsYou)
         XCTAssertEqual(rows["interrupted"]?.tileStatus(now: now), .idle)
-        XCTAssertEqual(rows["done"]?.tileStatus(now: now.addingTimeInterval(24 * 3_600)), .idle, "Done fades after a day")
+        XCTAssertEqual(
+            rows["done"]?.tileStatus(now: now.addingTimeInterval(24 * 3_600)), .idle, "Done fades after a day")
         XCTAssertEqual(AidenBotTileStatus.done.tone, .success)
         XCTAssertEqual(AidenBotTileStatus.failed.tone, .danger)
         XCTAssertEqual(rows["failed"]?.tileAccessibilityLabel(now: now).contains("Failed"), true)
@@ -271,18 +320,23 @@ final class AidenBotHomeProfileTests: XCTestCase {
     /// says what it's for, and VoiceOver reads name, chip and summary.
     func testTileSummaryFallsBackToPurposeOnlyBeforeTheFirstMessage() throws {
         let bots = [
-            try summary(id: "talked", name: "Meal Planner", purpose: "Plans meals", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running"),
-            try summary(id: "new", name: "Researcher", purpose: "Digs into topics", updatedAt: "2026-08-18T17:00:00.000Z"),
+            try summary(
+                id: "talked", name: "Meal Planner", purpose: "Plans meals", updatedAt: "2026-08-18T18:00:00.000Z",
+                sessionState: "running"),
+            try summary(
+                id: "new", name: "Researcher", purpose: "Digs into topics", updatedAt: "2026-08-18T17:00:00.000Z"),
             try summary(id: "blank", name: "Blank", updatedAt: "2026-08-18T17:00:00.000Z"),
         ]
         let conversations = [
-            try conversation(botID: "talked", preview: "Planned 5 dinners", state: "running", updatedAt: "2026-08-18T18:00:00.000Z"),
+            try conversation(
+                botID: "talked", preview: "Planned 5 dinners", state: "running", updatedAt: "2026-08-18T18:00:00.000Z")
         ]
-        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
-            bots: bots,
-            conversations: conversations,
-            query: ""
-        ).map { ($0.id, $0) })
+        let rows = Dictionary(
+            uniqueKeysWithValues: aidenBotHomeRows(
+                bots: bots,
+                conversations: conversations,
+                query: ""
+            ).map { ($0.id, $0) })
 
         XCTAssertEqual(rows["talked"]?.tileSummary, "Planned 5 dinners")
         XCTAssertEqual(rows["new"]?.tileSummary, "Digs into topics")
@@ -298,7 +352,7 @@ final class AidenBotHomeProfileTests: XCTestCase {
             try summary(id: "notes", name: "Notes", updatedAt: "2026-08-18T18:00:00.000Z"),
         ]
         let conversations = [
-            try conversation(botID: "inbox", preview: "Sent to alex@example.com", updatedAt: "2026-08-18T19:00:00.000Z"),
+            try conversation(botID: "inbox", preview: "Sent to alex@example.com", updatedAt: "2026-08-18T19:00:00.000Z")
         ]
 
         XCTAssertEqual(aidenBotHomeRows(bots: bots, conversations: conversations, query: " meal ").map(\.id), ["chef"])
@@ -338,9 +392,12 @@ final class AidenBotHomeProfileTests: XCTestCase {
     func testDeleteIsOfferedOnlyWhenTheHostAdvertisesIt() {
         XCTAssertFalse(AidenBotDeletion.isAvailable(hostFeatures: nil, canWriteBots: true, isConnected: true))
         XCTAssertFalse(AidenBotDeletion.isAvailable(hostFeatures: ["tts-v1"], canWriteBots: true, isConnected: true))
-        XCTAssertTrue(AidenBotDeletion.isAvailable(hostFeatures: ["bot-delete-v1"], canWriteBots: true, isConnected: true))
-        XCTAssertFalse(AidenBotDeletion.isAvailable(hostFeatures: ["bot-delete-v1"], canWriteBots: false, isConnected: true))
-        XCTAssertFalse(AidenBotDeletion.isAvailable(hostFeatures: ["bot-delete-v1"], canWriteBots: true, isConnected: false))
+        XCTAssertTrue(
+            AidenBotDeletion.isAvailable(hostFeatures: ["bot-delete-v1"], canWriteBots: true, isConnected: true))
+        XCTAssertFalse(
+            AidenBotDeletion.isAvailable(hostFeatures: ["bot-delete-v1"], canWriteBots: false, isConnected: true))
+        XCTAssertFalse(
+            AidenBotDeletion.isAvailable(hostFeatures: ["bot-delete-v1"], canWriteBots: true, isConnected: false))
     }
 
     // MARK: Character
@@ -373,7 +430,7 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(draft.color, .coral)
 
         let patch = try XCTUnwrap(try draft.identityPatch(comparedTo: detail))
-        guard case let .recipe(recipe)? = patch.avatar else { return XCTFail("Expected a recipe avatar") }
+        guard case .recipe(let recipe)? = patch.avatar else { return XCTFail("Expected a recipe avatar") }
         XCTAssertEqual(recipe.shape, .drop)
         XCTAssertEqual(recipe.color, .coral)
     }
@@ -438,7 +495,8 @@ final class AidenBotHomeProfileTests: XCTestCase {
             "memory": group(notes, limit: 2_200),
             "updatedAt": NSNull(),
         ]
-        return try AidenRemoteJSONDecoder.decode(AidenBotMemory.self, from: JSONSerialization.data(withJSONObject: object))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotMemory.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     func testMemoryRowCountReadsQuietly() throws {
@@ -474,13 +532,15 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: catalog))
         XCTAssertEqual(draft.visionModelID, "vision_model_fixture")
 
-        XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: catalog))
+        XCTAssertTrue(
+            draft.selectModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: catalog))
         XCTAssertNil(draft.visionModelID)
 
         XCTAssertFalse(draft.selectModel(providerID: "provider_fixture", modelID: "missing", catalog: catalog))
         XCTAssertEqual(draft.customAccess.modelID, "vision_model_fixture", "an unknown model changes nothing")
-        XCTAssertFalse(draft.selectVisionModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: catalog),
-                       "a text-only model can't read photos")
+        XCTAssertFalse(
+            draft.selectVisionModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: catalog),
+            "a text-only model can't read photos")
 
         draft.name = "Seer"
         let request = try draft.createRequest(catalog: catalog)
@@ -502,7 +562,8 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(draft, beforePrimary, "the checked primary model is a no-op")
 
         let beforePhotos = draft
-        XCTAssertTrue(draft.selectVisionModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: catalog))
+        XCTAssertTrue(
+            draft.selectVisionModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: catalog))
         XCTAssertEqual(draft, beforePhotos, "the checked photo model is a no-op")
     }
 
@@ -513,7 +574,9 @@ final class AidenBotHomeProfileTests: XCTestCase {
             ["vision_model_fixture"]
         )
         XCTAssertEqual(
-            aidenBotModelListSections(catalog: catalog, imagesOnly: false, query: "VISION").flatMap { $0.models.map(\.id) },
+            aidenBotModelListSections(catalog: catalog, imagesOnly: false, query: "VISION").flatMap {
+                $0.models.map(\.id)
+            },
             ["vision_model_fixture"]
         )
         XCTAssertTrue(aidenBotModelListSections(catalog: catalog, imagesOnly: false, query: "zzz").isEmpty)
@@ -530,12 +593,16 @@ final class AidenBotHomeProfileTests: XCTestCase {
                 "id": "second_vision", "label": "Second Vision",
                 "available": secondVisionAvailable, "supportsImages": true,
             ])
-            models.append(["id": "offline_vision", "label": "Offline Vision", "available": false, "supportsImages": true])
+            models.append([
+                "id": "offline_vision", "label": "Offline Vision", "available": false, "supportsImages": true,
+            ])
             first["models"] = models
             providers[0] = first
             providers.append([
                 "id": "offline_provider", "label": "Offline Provider", "available": false,
-                "models": [["id": "offline_model", "label": "Offline Model", "available": true, "supportsImages": true]],
+                "models": [
+                    ["id": "offline_model", "label": "Offline Model", "available": true, "supportsImages": true]
+                ],
             ])
         }
     }
@@ -574,12 +641,16 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: catalog))
         let before = draft
 
-        XCTAssertFalse(draft.selectModel(providerID: "provider_fixture", modelID: "offline_vision", catalog: catalog),
-                       "an unavailable model")
-        XCTAssertFalse(draft.selectModel(providerID: "offline_provider", modelID: "offline_model", catalog: catalog),
-                       "an available model of an unavailable provider")
-        XCTAssertFalse(draft.selectVisionModel(providerID: "provider_fixture", modelID: "offline_vision", catalog: catalog))
-        XCTAssertFalse(draft.selectVisionModel(providerID: "offline_provider", modelID: "offline_model", catalog: catalog))
+        XCTAssertFalse(
+            draft.selectModel(providerID: "provider_fixture", modelID: "offline_vision", catalog: catalog),
+            "an unavailable model")
+        XCTAssertFalse(
+            draft.selectModel(providerID: "offline_provider", modelID: "offline_model", catalog: catalog),
+            "an available model of an unavailable provider")
+        XCTAssertFalse(
+            draft.selectVisionModel(providerID: "provider_fixture", modelID: "offline_vision", catalog: catalog))
+        XCTAssertFalse(
+            draft.selectVisionModel(providerID: "offline_provider", modelID: "offline_model", catalog: catalog))
         XCTAssertEqual(draft, before, "refused picks change nothing")
     }
 
@@ -587,14 +658,16 @@ final class AidenBotHomeProfileTests: XCTestCase {
         let catalog = try extendedCatalog()
         var draft = try XCTUnwrap(AidenBotEditorDraft(catalog: catalog, defaultAccess: .recommended))
         XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: catalog))
-        XCTAssertTrue(draft.selectVisionModel(providerID: "provider_fixture", modelID: "second_vision", catalog: catalog))
+        XCTAssertTrue(
+            draft.selectVisionModel(providerID: "provider_fixture", modelID: "second_vision", catalog: catalog))
 
         // Picking the text-only model again keeps the manually chosen photo model.
         XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: catalog))
         XCTAssertEqual(draft.visionModelID, "second_vision")
 
         // An image-reading primary model clears it; going back to text-only re-suggests the first.
-        XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: catalog))
+        XCTAssertTrue(
+            draft.selectModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: catalog))
         XCTAssertNil(draft.visionModelID)
         XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: catalog))
         XCTAssertEqual(draft.visionModelID, "vision_model_fixture")
@@ -602,9 +675,12 @@ final class AidenBotHomeProfileTests: XCTestCase {
 
     func testAPhotoModelThatIsNoLongerUsableIsReplacedWithTheFirstUsableOne() throws {
         var draft = try XCTUnwrap(AidenBotEditorDraft(catalog: try extendedCatalog(), defaultAccess: .recommended))
-        XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: try extendedCatalog()))
-        XCTAssertTrue(draft.selectVisionModel(providerID: "provider_fixture", modelID: "second_vision",
-                                              catalog: try extendedCatalog()))
+        XCTAssertTrue(
+            draft.selectModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: try extendedCatalog()))
+        XCTAssertTrue(
+            draft.selectVisionModel(
+                providerID: "provider_fixture", modelID: "second_vision",
+                catalog: try extendedCatalog()))
 
         // Second Vision's service signs it out before the Bot's model is picked again.
         let catalog = try extendedCatalog(secondVisionAvailable: false)
@@ -640,7 +716,8 @@ final class AidenBotHomeProfileTests: XCTestCase {
         var draft = try XCTUnwrap(AidenBotEditorDraft(catalog: catalog, defaultAccess: .recommended))
         XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "model_fixture", catalog: catalog))
         XCTAssertEqual(draft.photoModelNeed(catalog: catalog), .choose)
-        XCTAssertTrue(draft.selectModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: catalog))
+        XCTAssertTrue(
+            draft.selectModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: catalog))
         XCTAssertEqual(draft.photoModelNeed(catalog: catalog), .none)
 
         // With an image reader set up, a text-only Bot still can't be saved without a photo model.
@@ -651,9 +728,9 @@ final class AidenBotHomeProfileTests: XCTestCase {
     }
 }
 
-private extension AidenBotCreateFlow {
+extension AidenBotCreateFlow {
     /// The failure Bots home shows while the tests' usual pairing (Mac A, this phone) is in use.
-    var failure: Failure? { self.failure(instanceId: "mac_a", deviceId: "device_1") }
+    fileprivate var failure: Failure? { self.failure(instanceId: "mac_a", deviceId: "device_1") }
 }
 
 /// R15: New Bot, Profile and Advanced apply at once, never wait on the
@@ -688,7 +765,8 @@ final class AidenBotInstantEditTests: XCTestCase {
         var access = try XCTUnwrap(object["access"] as? [String: Any])
         access["botId"] = id
         object["access"] = access
-        return try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: object))
+        return try AidenRemoteJSONDecoder.decode(
+            AidenBotDetail.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     /// The fixture catalog, or the same catalog at another revision (the Mac changed something unrelated).
@@ -704,7 +782,8 @@ final class AidenBotInstantEditTests: XCTestCase {
     private func conflict() throws -> Error {
         let body = try AidenRemoteJSONDecoder.decode(
             AidenRemoteErrorEnvelope.Body.self,
-            from: Data(#"{"code":"revision_conflict","message":"changed","requestId":"req_test_1","retryable":false}"#.utf8)
+            from: Data(
+                #"{"code":"revision_conflict","message":"changed","requestId":"req_test_1","retryable":false}"#.utf8)
         )
         return AidenRemoteClientError.server(statusCode: 409, body: body)
     }
@@ -729,7 +808,12 @@ final class AidenBotInstantEditTests: XCTestCase {
         let second = Task { await saver.save(two) }
         let outcomes = [await first.value, await second.value]
         XCTAssertEqual(sent.map(\.1), ["bot_revision_7", "rev_8"], "the second waits and goes on the first's revision")
-        XCTAssertEqual(outcomes, [.saved(try detail(revision: "rev_8", name: "Scout II")), .saved(try detail(revision: "rev_9", name: "Scout III"))])
+        XCTAssertEqual(
+            outcomes,
+            [
+                .saved(try detail(revision: "rev_8", name: "Scout II")),
+                .saved(try detail(revision: "rev_9", name: "Scout III")),
+            ])
     }
 
     func testAProfileEditTheMacSavedThoughItsAnswerWasLostCountsAsSaved() async throws {
@@ -745,7 +829,10 @@ final class AidenBotInstantEditTests: XCTestCase {
     func testARefusedProfileEditRollsBackToWhatTheMacHolds() async throws {
         var sent = 0
         let saver = AidenBotIdentitySaver(
-            send: { _, _ in sent += 1; throw try self.conflict() },
+            send: { _, _ in
+                sent += 1
+                throw try self.conflict()
+            },
             refresh: { try self.detail(revision: "bot_revision_9", name: "Scout (Mac)") }
         )
         saver.adopt(try detail())
@@ -764,9 +851,15 @@ final class AidenBotInstantEditTests: XCTestCase {
         var sent = 0
         var asked: [Duration] = []
         let saver = AidenBotIdentitySaver(
-            send: { _, _ in sent += 1; return try self.detail(revision: "bot_revision_8") },
+            send: { _, _ in
+                sent += 1
+                return try self.detail(revision: "bot_revision_8")
+            },
             refresh: { throw Refused() },
-            waitForConnection: { hold in asked.append(hold); return false }
+            waitForConnection: { hold in
+                asked.append(hold)
+                return false
+            }
         )
         saver.adopt(try detail())
         let outcome = await saver.save(try AidenBotIdentityPatch(name: "Scout II"))
@@ -799,10 +892,11 @@ final class AidenBotInstantEditTests: XCTestCase {
         var revisions: [String] = []
         let outcome = await aidenBotAdvancedSave(
             draft: draft, baseline: baseline, catalog: try catalog(),
-            operations: try operations(identity: { revision, patch in
-                revisions.append(revision)
-                return try self.detail(revision: "bot_revision_8", name: patch.name ?? "")
-            }, readBot: { throw Refused() })
+            operations: try operations(
+                identity: { revision, patch in
+                    revisions.append(revision)
+                    return try self.detail(revision: "bot_revision_8", name: patch.name ?? "")
+                }, readBot: { throw Refused() })
         )
         XCTAssertEqual(revisions, ["bot_revision_7"])
         XCTAssertEqual(outcome, .saved(try detail(revision: "bot_revision_8", name: "Scout II")))
@@ -838,10 +932,12 @@ final class AidenBotInstantEditTests: XCTestCase {
         var sent = 0
         let offline = await aidenBotAdvancedSave(
             draft: draft, baseline: baseline, catalog: try catalog(),
-            operations: try operations(connected: false, identity: { _, _ in
-                sent += 1
-                return try self.detail()
-            }, readBot: { try self.detail() })
+            operations: try operations(
+                connected: false,
+                identity: { _, _ in
+                    sent += 1
+                    return try self.detail()
+                }, readBot: { try self.detail() })
         )
         XCTAssertEqual(offline, .failed(AidenBotAdvancedCopy.unreachable))
         XCTAssertEqual(sent, 0)
@@ -903,14 +999,16 @@ final class AidenBotInstantEditTests: XCTestCase {
 
     /// A store on its own folder; a second store on the same folder is the next launch.
     private func createRoot() -> URL {
-        let root = FileManager.default.temporaryDirectory.appending(path: "bot-create-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let root = FileManager.default.temporaryDirectory.appending(
+            path: "bot-create-\(UUID().uuidString)", directoryHint: .isDirectory)
         roots.append(root)
         return root
     }
 
     /// A New Bot flow that keeps what waits under `root` (a fresh folder by default).
     @MainActor
-    private func createFlow(_ root: URL? = nil, now: @escaping @Sendable () -> Date = { Date() }) -> AidenBotCreateFlow {
+    private func createFlow(_ root: URL? = nil, now: @escaping @Sendable () -> Date = { Date() }) -> AidenBotCreateFlow
+    {
         AidenBotCreateFlow(store: AidenBotOutboxStore(root: root ?? createRoot(), now: now), now: now)
     }
 
@@ -988,7 +1086,9 @@ final class AidenBotInstantEditTests: XCTestCase {
         func serverError(_ status: Int, _ code: String) throws -> AidenRemoteClientError {
             let body = try AidenRemoteJSONDecoder.decode(
                 AidenRemoteErrorEnvelope.Body.self,
-                from: Data(#"{"code":"\#(code)","message":"This Bot request cannot be safely repeated.","requestId":"req_create_replay","retryable":false}"#.utf8)
+                from: Data(
+                    #"{"code":"\#(code)","message":"This Bot request cannot be safely repeated.","requestId":"req_create_replay","retryable":false}"#
+                        .utf8)
             )
             return .server(statusCode: status, body: body)
         }
@@ -1010,9 +1110,12 @@ final class AidenBotInstantEditTests: XCTestCase {
         ]
 
         await flow.submit(input, operations: try createOperations(mac)) { _ in created += 1 }
-        await flow.submit(try XCTUnwrap(flow.failure).input, operations: try createOperations(mac)) { _ in created += 1 }
-        await flow.submit(try XCTUnwrap(flow.failure).input, operations: try createOperations(mac)) { _ in created += 1 }
-        await flow.submit(try XCTUnwrap(flow.failure).input, operations: try createOperations(mac)) { _ in created += 1 }
+        await flow.submit(try XCTUnwrap(flow.failure).input, operations: try createOperations(mac)) { _ in created += 1
+        }
+        await flow.submit(try XCTUnwrap(flow.failure).input, operations: try createOperations(mac)) { _ in created += 1
+        }
+        await flow.submit(try XCTUnwrap(flow.failure).input, operations: try createOperations(mac)) { _ in created += 1
+        }
         let settledFailure = try XCTUnwrap(flow.failure)
         await flow.submit(settledFailure.input, operations: try createOperations(mac)) { _ in created += 1 }
 
@@ -1020,7 +1123,9 @@ final class AidenBotInstantEditTests: XCTestCase {
         XCTAssertEqual(mac.creates[0].key, mac.creates[1].key, "Lost response keeps key")
         XCTAssertEqual(mac.creates[1].key, mac.creates[2].key, "409 idempotency_in_flight keeps key")
         XCTAssertEqual(mac.creates[2].key, mac.creates[3].key, "Undecodable 409 keeps key")
-        XCTAssertNotEqual(mac.creates[3].key, mac.creates[4].key, "Replayed 409 internal_error releases settled key so fresh attempt mints a new key")
+        XCTAssertNotEqual(
+            mac.creates[3].key, mac.creates[4].key,
+            "Replayed 409 internal_error releases settled key so fresh attempt mints a new key")
         XCTAssertEqual(created, 1)
     }
 
@@ -1031,21 +1136,31 @@ final class AidenBotInstantEditTests: XCTestCase {
         var created = 0
 
         // The Create answer is lost; while the person is away the Mac's catalog moves on.
-        await flow.submit(input, operations: try createOperations(mac, catalogRevision: "catalog_rev_4")) { _ in created += 1 }
+        await flow.submit(input, operations: try createOperations(mac, catalogRevision: "catalog_rev_4")) { _ in
+            created += 1
+        }
         let failure = try XCTUnwrap(flow.failure)
-        await flow.submit(failure.input, operations: try createOperations(mac, catalogRevision: "catalog_rev_5")) { _ in created += 1 }
+        await flow.submit(failure.input, operations: try createOperations(mac, catalogRevision: "catalog_rev_5")) { _ in
+            created += 1
+        }
 
         XCTAssertEqual(mac.creates.count, 2)
-        XCTAssertEqual(mac.creates[1].request, mac.creates[0].request, "Try Again sends the frozen body, not one built from the new catalog")
+        XCTAssertEqual(
+            mac.creates[1].request, mac.creates[0].request,
+            "Try Again sends the frozen body, not one built from the new catalog")
         XCTAssertEqual(mac.creates[1].key, mac.creates[0].key, "the Mac may have made the Bot: same Idempotency-Key")
         XCTAssertEqual(created, 1, "one Bot")
 
         // Lost again, then the person renames it: that is a new ask, on a new key.
         mac.createErrors = [URLError(.networkConnectionLost)]
-        await flow.submit(input, operations: try createOperations(mac, catalogRevision: "catalog_rev_5")) { _ in created += 1 }
+        await flow.submit(input, operations: try createOperations(mac, catalogRevision: "catalog_rev_5")) { _ in
+            created += 1
+        }
         var renamed = try XCTUnwrap(flow.failure).input
         renamed.name = "Weekly Planner"
-        await flow.submit(renamed, operations: try createOperations(mac, catalogRevision: "catalog_rev_5")) { _ in created += 1 }
+        await flow.submit(renamed, operations: try createOperations(mac, catalogRevision: "catalog_rev_5")) { _ in
+            created += 1
+        }
         XCTAssertEqual(mac.creates.count, 4)
         XCTAssertNotEqual(mac.creates[3].key, mac.creates[2].key)
         XCTAssertEqual(mac.creates[3].request.name, "Weekly Planner")
@@ -1103,7 +1218,8 @@ final class AidenBotInstantEditTests: XCTestCase {
         // Try Again: the same request on the same key, so the Mac makes one Bot.
         mac.holds = false
         var created: [String] = []
-        await relaunched.submit(failure.input, operations: try createOperations(mac, catalogRevision: "catalog_rev_9")) { created.append($0.id) }
+        await relaunched.submit(failure.input, operations: try createOperations(mac, catalogRevision: "catalog_rev_9"))
+        { created.append($0.id) }
         XCTAssertEqual(mac.creates.count, 2)
         XCTAssertEqual(mac.creates[1].key, mac.creates[0].key)
         XCTAssertEqual(mac.creates[1].request, mac.creates[0].request)
@@ -1201,9 +1317,11 @@ final class AidenBotInstantEditTests: XCTestCase {
         macAInUse = false
         files.letGo()
         await look.value
-        await holder.value
+        _ = await holder.value
 
-        XCTAssertNil(relaunched.failure(instanceId: "mac_b", deviceId: "device_1"), "Mac B's Bots home never shows Mac A's create")
+        XCTAssertNil(
+            relaunched.failure(instanceId: "mac_b", deviceId: "device_1"),
+            "Mac B's Bots home never shows Mac A's create")
         XCTAssertNil(relaunched.failure, "nor is it published for Mac A while Mac B is in use")
         XCTAssertEqual(macB.creates.count, 0, "nothing of Mac A's reaches Mac B")
 
@@ -1236,7 +1354,8 @@ final class AidenBotInstantEditTests: XCTestCase {
 
         // Try Again, or Create in the New Bot it reopened, while Mac B is in use: nothing reaches B.
         XCTAssertEqual(flow.retry(failure, instanceId: "mac_b", deviceId: "device_1"), .none)
-        await flow.submit(failure.input, operations: try createOperations(macB, instanceId: "mac_b"), retrying: failure) { _ in }
+        await flow.submit(failure.input, operations: try createOperations(macB, instanceId: "mac_b"), retrying: failure)
+        { _ in }
         XCTAssertEqual(macB.creates.count, 0, "Mac A's answers never become a Bot on Mac B")
         XCTAssertNil(flow.pending)
         XCTAssertEqual(flow.failure, failure, "they wait for Mac A")
@@ -1257,7 +1376,8 @@ final class AidenBotInstantEditTests: XCTestCase {
         var onDisk: [AidenBotPendingCreate.Frozen?] = []
         // What a launch after the phone died right then would find, read as each request leaves.
         mac.onCreate = {
-            onDisk.append(await AidenBotOutboxStore(root: root).pendingCreate(instanceId: "mac_a", deviceId: "device_1")?.frozen)
+            onDisk.append(
+                await AidenBotOutboxStore(root: root).pendingCreate(instanceId: "mac_a", deviceId: "device_1")?.frozen)
         }
 
         // Create, Try Again after its answer was lost, and a relaunch's Try Again.
@@ -1280,7 +1400,7 @@ final class AidenBotInstantEditTests: XCTestCase {
 
         // A phone that can't write it sends nothing, and says so.
         let blocked = createRoot()
-        try Data().write(to: blocked) // a file where the store's folder belongs
+        try Data().write(to: blocked)  // a file where the store's folder belongs
         let refused = CreateMac()
         let cannotKeep = createFlow(blocked)
         await cannotKeep.submit(input, operations: try createOperations(refused)) { _ in }
@@ -1329,15 +1449,18 @@ final class AidenBotInstantEditTests: XCTestCase {
         await flow.restore(instanceId: "mac_b", deviceId: "device_1")
         let failure = try XCTUnwrap(flow.failure(instanceId: "mac_b", deviceId: "device_1"))
         XCTAssertEqual(flow.retry(failure, instanceId: "mac_b", deviceId: "device_1"), .send(input))
-        await flow.submit(input, operations: try createOperations(macB, instanceId: "mac_b"), retrying: failure) { _ in }
+        await flow.submit(input, operations: try createOperations(macB, instanceId: "mac_b"), retrying: failure) { _ in
+        }
         XCTAssertEqual(macB.creates.count, 1, "one Bot is made at a time: nothing goes out yet")
-        XCTAssertEqual(flow.failure(instanceId: "mac_b", deviceId: "device_1"), failure, "its answers wait as they were")
+        XCTAssertEqual(
+            flow.failure(instanceId: "mac_b", deviceId: "device_1"), failure, "its answers wait as they were")
 
         // Once Mac A's Bot lands, Try Again sends Mac B's on the key Mac B may hold.
         macA.hold?.resume()
         await making.value
         XCTAssertEqual(flow.retry(failure, instanceId: "mac_b", deviceId: "device_1"), .send(input))
-        await flow.submit(input, operations: try createOperations(macB, instanceId: "mac_b"), retrying: failure) { _ in }
+        await flow.submit(input, operations: try createOperations(macB, instanceId: "mac_b"), retrying: failure) { _ in
+        }
         XCTAssertEqual(macB.creates.count, 2)
         XCTAssertEqual(macB.creates[1].key, macB.creates[0].key)
         XCTAssertEqual(macA.creates.count, 1)
@@ -1407,7 +1530,8 @@ final class AidenBotInstantEditTests: XCTestCase {
         let madeRoot = createRoot()
         let mac = CreateMac()
         mac.chatErrors = [URLError(.timedOut)]
-        await createFlow(madeRoot, now: { start }).submit(input, operations: try createOperations(mac, durable: false)) { _ in }
+        await createFlow(madeRoot, now: { start }).submit(input, operations: try createOperations(mac, durable: false))
+        { _ in }
         let soon = createFlow(madeRoot, now: { start })
         await soon.restore(instanceId: "mac_a", deviceId: "device_1")
         XCTAssertNotNil(soon.failure, "within the day Try Again finishes it")
@@ -1417,7 +1541,9 @@ final class AidenBotInstantEditTests: XCTestCase {
 
         // Never made: it comes back however long it waited.
         let unmadeRoot = createRoot()
-        await createFlow(unmadeRoot, now: { start }).submit(input, operations: try createOperations(mac, connected: false)) { _ in }
+        await createFlow(unmadeRoot, now: { start }).submit(
+            input, operations: try createOperations(mac, connected: false)
+        ) { _ in }
         let unmade = createFlow(unmadeRoot, now: dayLater)
         await unmade.restore(instanceId: "mac_a", deviceId: "device_1")
         XCTAssertEqual(unmade.failure?.input, input)
@@ -1459,9 +1585,11 @@ final class AidenBotInstantEditTests: XCTestCase {
     @MainActor
     func testTryAgainPastTheMacsKeyWindowLooksForTheBotAndOtherwiseReopensNewBot() async throws {
         let start = Date()
-        let olderTwin = AidenBotSummary(detail: try detail(
-            id: "bot_older_01", name: "Planner", purpose: "Plans my week", createdAt: start.addingTimeInterval(-3_600)
-        ))
+        let olderTwin = AidenBotSummary(
+            detail: try detail(
+                id: "bot_older_01", name: "Planner", purpose: "Plans my week",
+                createdAt: start.addingTimeInterval(-3_600)
+            ))
 
         for listShowsIt in [true, false] {
             let root = createRoot()
@@ -1481,9 +1609,11 @@ final class AidenBotInstantEditTests: XCTestCase {
             // ...but it stays open past the window before Try Again.
             clock.advance(2 * 60 * 60)
             // The Mac's clock may run a little behind the phone's.
-            let made = AidenBotSummary(detail: try detail(
-                id: "bot_new_01", name: "Planner", purpose: "Plans my week", createdAt: start.addingTimeInterval(-60)
-            ))
+            let made = AidenBotSummary(
+                detail: try detail(
+                    id: "bot_new_01", name: "Planner", purpose: "Plans my week",
+                    createdAt: start.addingTimeInterval(-60)
+                ))
             let bots = listShowsIt ? [olderTwin, made] : [olderTwin]
             let retry = relaunched.retry(failure, instanceId: "mac_a", deviceId: "device_1", bots: bots)
             XCTAssertNil(relaunched.failure)
@@ -1492,7 +1622,9 @@ final class AidenBotInstantEditTests: XCTestCase {
             if listShowsIt {
                 XCTAssertEqual(retry, .settled, "the Mac made it: the failure goes quietly")
                 let deadline = Date().addingTimeInterval(5)
-                while await AidenBotOutboxStore(root: root).pendingCreate(instanceId: "mac_a", deviceId: "device_1") != nil {
+                while await AidenBotOutboxStore(root: root).pendingCreate(instanceId: "mac_a", deviceId: "device_1")
+                    != nil
+                {
                     guard Date() < deadline else { return XCTFail("the settled create still waits on disk") }
                     try await Task.sleep(for: .milliseconds(5))
                 }
@@ -1501,11 +1633,15 @@ final class AidenBotInstantEditTests: XCTestCase {
                 XCTAssertNil(after.failure, "and nothing waits for a later launch")
             } else {
                 // A Bot of the same name made before it went out is not it: New Bot reopens with the answers.
-                guard case let .reopen(reopened) = retry else { return XCTFail("expected New Bot to reopen, got \(retry)") }
+                guard case .reopen(let reopened) = retry else {
+                    return XCTFail("expected New Bot to reopen, got \(retry)")
+                }
                 XCTAssertEqual(reopened.input, input)
                 XCTAssertFalse(reopened.replays)
                 // Create there is the person's new request, on a new key.
-                await relaunched.submit(reopened.input, operations: try createOperations(mac), retrying: reopened) { _ in }
+                await relaunched.submit(reopened.input, operations: try createOperations(mac), retrying: reopened) {
+                    _ in
+                }
                 XCTAssertEqual(mac.creates.count, 2)
                 XCTAssertNotEqual(mac.creates[1].key, first.key)
             }

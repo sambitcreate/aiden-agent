@@ -9,7 +9,8 @@ enum AidenMessageActionContent {
     ) -> String? {
         guard !message.text.isEmpty else { return nil }
         guard message.role == .assistant else { return message.text }
-        let text = presentationStyle == .botMessages
+        let text =
+            presentationStyle == .botMessages
             ? AidenBotReplyProjection.resolve(
                 text: message.text,
                 timeline: message.timeline,
@@ -109,7 +110,8 @@ struct AidenMarkdownView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 let chunks = AidenMarkdownContentCache.shared.chunks(for: content, streaming: isStreaming)
-                let fading = isStreaming && !reduceMotion && !lowPowerMode
+                let fading =
+                    isStreaming && !reduceMotion && !lowPowerMode
                     ? AidenMarkdownChunkReveal.newChunkIndices(
                         chunks,
                         previouslyRenderedUTF8Count: renderedLength.record(content)
@@ -121,23 +123,23 @@ struct AidenMarkdownView: View {
                             .equatable()
                     }
                 }
-                    .markdownTheme(.aidenChat(colorScheme: colorScheme, palette: palette))
-                    .markdownImageProvider(AidenMarkdownNoNetworkImageProvider())
-                    .markdownTextStyle {
-                        ForegroundColor(.primary)
-                        BackgroundColor(nil)
-                    }
-                    .markdownTextStyle(\.code) {
-                        FontFamilyVariant(.monospaced)
-                        FontSize(.em(0.88))
-                        BackgroundColor(Color(.tertiarySystemGroupedBackground))
-                    }
-                    .markdownBlockStyle(\.paragraph) { configuration in
-                        configuration.label
-                            .fixedSize(horizontal: false, vertical: true)
-                            .relativeLineSpacing(.em(0.18))
-                            .markdownMargin(top: 0, bottom: AidenMarkdownChunkSpacing.paragraphBottom)
-                    }
+                .markdownTheme(.aidenChat(colorScheme: colorScheme, palette: palette))
+                .markdownImageProvider(AidenMarkdownNoNetworkImageProvider())
+                .markdownTextStyle {
+                    ForegroundColor(.primary)
+                    BackgroundColor(nil)
+                }
+                .markdownTextStyle(\.code) {
+                    FontFamilyVariant(.monospaced)
+                    FontSize(.em(0.88))
+                    BackgroundColor(Color(.tertiarySystemGroupedBackground))
+                }
+                .markdownBlockStyle(\.paragraph) { configuration in
+                    configuration.label
+                        .fixedSize(horizontal: false, vertical: true)
+                        .relativeLineSpacing(.em(0.18))
+                        .markdownMargin(top: 0, bottom: AidenMarkdownChunkSpacing.paragraphBottom)
+                }
             }
         }
         .textSelection(.enabled)
@@ -187,12 +189,12 @@ private struct AidenMarkdownChunkView: View, Equatable {
                 MarkdownUI.Markdown(chunk.content)
             }
         }
-            .padding(.top, chunk.leadingGap)
-            .opacity(isRevealed ? 1 : 0)
-            .onAppear {
-                guard !isRevealed else { return }
-                withAnimation(.easeOut(duration: AidenMarkdownView.chunkFadeDuration)) { isRevealed = true }
-            }
+        .padding(.top, chunk.leadingGap)
+        .opacity(isRevealed ? 1 : 0)
+        .onAppear {
+            guard !isRevealed else { return }
+            withAnimation(.easeOut(duration: AidenMarkdownView.chunkFadeDuration)) { isRevealed = true }
+        }
     }
 }
 
@@ -246,10 +248,11 @@ enum AidenMarkdownMetrics {
     /// Looked up per render, so each text size is worked out once.
     private static let bodySizes: [DynamicTypeSize: CGFloat] = {
         let metrics = UIFontMetrics(forTextStyle: .body)
-        return Dictionary(uniqueKeysWithValues: DynamicTypeSize.allCases.map { size in
-            let traits = UITraitCollection(preferredContentSizeCategory: contentSizeCategory(for: size))
-            return (size, metrics.scaledValue(for: baseBodySize, compatibleWith: traits))
-        })
+        return Dictionary(
+            uniqueKeysWithValues: DynamicTypeSize.allCases.map { size in
+                let traits = UITraitCollection(preferredContentSizeCategory: contentSizeCategory(for: size))
+                return (size, metrics.scaledValue(for: baseBodySize, compatibleWith: traits))
+            })
     }()
 
     static func bodySize(for size: DynamicTypeSize) -> CGFloat {
@@ -294,9 +297,9 @@ final class AidenCodeCopyController {
 
     private(set) var isConfirming = false
 
-    @ObservationIgnored private let write: @MainActor (String) -> Void
-    @ObservationIgnored private let announce: @MainActor (String) -> Void
-    @ObservationIgnored private let sleep: @MainActor (Duration) async throws -> Void
+    @ObservationIgnored private nonisolated(unsafe) let write: @MainActor (String) -> Void
+    @ObservationIgnored private nonisolated(unsafe) let announce: @MainActor (String) -> Void
+    @ObservationIgnored private nonisolated(unsafe) let sleep: @MainActor (Duration) async throws -> Void
     @ObservationIgnored private var timer: Task<Void, Never>?
 
     nonisolated init(
@@ -372,7 +375,9 @@ struct AidenCodeBlockView: View {
     /// Anything that is not a plain language name (`{.numberLines}`) is dropped.
     static func languageName(fromFenceInfo info: String?) -> String? {
         guard let word = info?.split(whereSeparator: \.isWhitespace).first else { return nil }
-        guard word.allSatisfy({ $0.isLetter || $0.isNumber || "+#-_.".contains($0) }), word.first != "." else { return nil }
+        guard word.allSatisfy({ $0.isLetter || $0.isNumber || "+#-_.".contains($0) }), word.first != "." else {
+            return nil
+        }
         return String(word)
     }
 

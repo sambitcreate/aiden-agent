@@ -4,7 +4,9 @@ import XCTest
 
 private struct ClassificationUnexpectedError: Error {}
 
-private func classificationServerError(_ status: Int, _ code: String, retryable: Bool = false) throws -> AidenRemoteClientError {
+private func classificationServerError(_ status: Int, _ code: String, retryable: Bool = false) throws
+    -> AidenRemoteClientError
+{
     let body = try AidenRemoteJSONDecoder.decode(
         AidenRemoteErrorEnvelope.Body.self,
         from: Data(#"{"code":"\#(code)","message":"Refused.","requestId":"req_cls_1","retryable":\#(retryable)}"#.utf8)
@@ -29,7 +31,9 @@ private actor ClassificationOpenWorkHost: AidenBotOpenWorkTransport {
         writes.append(mutation)
         return try reply.get()
     }
-    func botOpenWorkEvidence(botId: String, itemId: String, kind: AidenOpenWorkEvidenceKind) async throws -> AidenOpenWorkEvidence {
+    func botOpenWorkEvidence(botId: String, itemId: String, kind: AidenOpenWorkEvidenceKind) async throws
+        -> AidenOpenWorkEvidence
+    {
         throw URLError(.resourceUnavailable)
     }
 }
@@ -50,16 +54,22 @@ private actor ClassificationWatchHost: AidenBotWatchTransport {
         saves.append((id, request))
         return try saveResult.get()
     }
-    func setBotWatchEnabled(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatch {
+    func setBotWatchEnabled(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatch
+    {
         throw URLError(.networkConnectionLost)
     }
-    func removeBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatchRemoval {
+    func removeBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatchRemoval
+    {
         throw URLError(.networkConnectionLost)
     }
     func testBotWatch(botId: String, request: AidenBotWatchTestRequest) async throws -> AidenBotWatchTestResult {
         throw URLError(.networkConnectionLost)
     }
-    func runBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatchRunResult {
+    func runBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatchRunResult
+    {
         throw URLError(.networkConnectionLost)
     }
 }
@@ -69,7 +79,10 @@ private actor ClassificationRoutineModelsHost: AidenBotRoutineModelsTransport {
     let catalog: AidenRoutineModelCatalog
     var saves: [AidenRoutineModelSave] = []
     var saveResult: Result<AidenRoutineModelResult, Error>
-    init(settings: AidenRoutineModelSettings, catalog: AidenRoutineModelCatalog, saveResult: Result<AidenRoutineModelResult, Error>) {
+    init(
+        settings: AidenRoutineModelSettings, catalog: AidenRoutineModelCatalog,
+        saveResult: Result<AidenRoutineModelResult, Error>
+    ) {
         self.settings = settings
         self.catalog = catalog
         self.saveResult = saveResult
@@ -110,7 +123,9 @@ private actor ClassificationPeersHost: AidenBotPeersTransport {
         stops.append(request)
         throw error
     }
-    func botPeerEvidence(botId: String, exchangeId: String, kind: AidenOpenWorkEvidenceKind) async throws -> AidenPeerEvidence {
+    func botPeerEvidence(botId: String, exchangeId: String, kind: AidenOpenWorkEvidenceKind) async throws
+        -> AidenPeerEvidence
+    {
         throw URLError(.resourceUnavailable)
     }
 }
@@ -141,7 +156,10 @@ private actor ClassificationResumeHost: AidenBotResumeTransport {
 final class AidenRemoteFailureClassificationTests: XCTestCase {
     func testTier1StrictBeforeEffectRefusalSitesAgreeOnAmbiguityAnd409InFlight() throws {
         let strictBeforeEffectSites: [(String, (Error) -> Bool)] = [
-            ("beforeEffectRefusal", { AidenRemoteFailureClassification.isAmbiguous($0, policy: .beforeEffectRefusal()) }),
+            (
+                "beforeEffectRefusal",
+                { AidenRemoteFailureClassification.isAmbiguous($0, policy: .beforeEffectRefusal()) }
+            ),
             ("aidenBotResumeFailureIsAmbiguous", aidenBotResumeFailureIsAmbiguous),
             ("aidenPeerFailureIsAmbiguous", aidenPeerFailureIsAmbiguous),
         ]
@@ -202,7 +220,10 @@ final class AidenRemoteFailureClassificationTests: XCTestCase {
         )
 
         let durableBotLedgerSites: [(String, @MainActor (Error) -> Bool)] = [
-            ("durableBotLedgerBeforeEffectRefusal", { AidenRemoteFailureClassification.isAmbiguous($0, policy: .durableBotLedgerBeforeEffectRefusal) }),
+            (
+                "durableBotLedgerBeforeEffectRefusal",
+                { AidenRemoteFailureClassification.isAmbiguous($0, policy: .durableBotLedgerBeforeEffectRefusal) }
+            ),
             ("AidenBotSessionModel.messageFailureIsAmbiguous", { AidenBotSessionModel.messageFailureIsAmbiguous($0) }),
             ("aidenBotSessionFailureIsAmbiguous", { aidenBotSessionFailureIsAmbiguous($0) }),
             ("aidenBotEditorCreateFailureIsAmbiguous", { aidenBotEditorCreateFailureIsAmbiguous($0) }),
@@ -266,8 +287,14 @@ final class AidenRemoteFailureClassificationTests: XCTestCase {
     func testTier2CachedRejectionLedgerSitesAgreeAndNeverDropKeysOnCancellationInFlightOrTransientStatus() throws {
         let gitModel = AidenWorkspaceGitModel()
         let tier2Sites: [(String, @MainActor (Error) -> Bool)] = [
-            ("cachedRejectionLedger", { AidenRemoteFailureClassification.isAmbiguous($0, policy: .cachedRejectionLedger) }),
-            ("AidenRemoteCoordinator.isAmbiguousMutationError", { AidenRemoteCoordinator.isAmbiguousMutationError($0) }),
+            (
+                "cachedRejectionLedger",
+                { AidenRemoteFailureClassification.isAmbiguous($0, policy: .cachedRejectionLedger) }
+            ),
+            (
+                "AidenRemoteCoordinator.isAmbiguousMutationError",
+                { AidenRemoteCoordinator.isAmbiguousMutationError($0) }
+            ),
             ("AidenScheduledTasksModel.isAmbiguous", { AidenScheduledTasksModel.isAmbiguous($0) }),
             ("AidenWorkspaceGitModel.shouldRetainForReconciliation", { gitModel.shouldRetainForReconciliation($0) }),
             ("AidenChatForkAttempt.outcomeIsUnknown", { AidenChatForkAttempt.outcomeIsUnknown(after: $0) }),
@@ -362,8 +389,10 @@ final class AidenRemoteFailureClassificationTests: XCTestCase {
         let botID = "bot_watch_409"
         let sourceID = "22222222-2222-4222-8222-222222222222"
         let templates: [[String: Any]] = [
-            ["id": "mail_messages", "kind": "email", "title": "Mail", "description": "Watch mail.",
-             "available": true, "intervals": [15, 30, 60]],
+            [
+                "id": "mail_messages", "kind": "email", "title": "Mail", "description": "Watch mail.",
+                "available": true, "intervals": [15, 30, 60],
+            ]
         ]
         let list = try classificationDecode(
             AidenBotWatchList.self,
@@ -371,9 +400,15 @@ final class AidenRemoteFailureClassificationTests: XCTestCase {
         )
         let sources = try classificationDecode(
             AidenBotWatchSources.self,
-            ["choices": [["id": sourceID, "templateId": "mail_messages", "providerLabel": "Mail",
-                          "accountLabel": "Work", "resourceLabel": "Inbox", "available": true]],
-             "unavailableReasons": []]
+            [
+                "choices": [
+                    [
+                        "id": sourceID, "templateId": "mail_messages", "providerLabel": "Mail",
+                        "accountLabel": "Work", "resourceLabel": "Inbox", "available": true,
+                    ]
+                ],
+                "unavailableReasons": [],
+            ]
         )
         let host = ClassificationWatchHost(
             list: list,
@@ -410,10 +445,13 @@ final class AidenRemoteFailureClassificationTests: XCTestCase {
         )
         let model = AidenBotRoutineModelsModel(botID: settings.botId, routineID: settings.routineId, transport: host)
         await model.load()
-        model.select(AidenRoutineModelChoice(providerId: "provider_1", modelId: "model_a", thinkingLevel: .high), fallback: false)
+        model.select(
+            AidenRoutineModelChoice(providerId: "provider_1", modelId: "model_a", thinkingLevel: .high), fallback: false
+        )
         await model.save()
 
-        let frozen = try XCTUnwrap(model.pending, "409 idempotency_in_flight must retain pending routine model mutation")
+        let frozen = try XCTUnwrap(
+            model.pending, "409 idempotency_in_flight must retain pending routine model mutation")
         await model.retry()
         let saves = await host.saves
         XCTAssertEqual(saves.count, 2)
@@ -433,14 +471,16 @@ final class AidenRemoteFailureClassificationTests: XCTestCase {
         let peerDetail = try classificationDecode(AidenPeerExchangeDetail.self, rawDetail)
         let inFlight = try classificationServerError(409, "idempotency_in_flight")
 
-        let peersHost = ClassificationPeersHost(settings: peerSettings, catalog: peerCatalog, detail: peerDetail, error: inFlight)
+        let peersHost = ClassificationPeersHost(
+            settings: peerSettings, catalog: peerCatalog, detail: peerDetail, error: inFlight)
         let peersModel = AidenBotPeersModel(botID: peerSettings.botId, transport: peersHost)
         await peersModel.load()
         peersModel.draft = "Updated routing"
         await peersModel.describe()
         XCTAssertNotNil(peersModel.pending)
 
-        let exchangeModel = AidenBotPeerExchangeModel(botID: peerSettings.botId, exchangeID: peerDetail.id, transport: peersHost)
+        let exchangeModel = AidenBotPeerExchangeModel(
+            botID: peerSettings.botId, exchangeID: peerDetail.id, transport: peersHost)
         await exchangeModel.load()
         await exchangeModel.stop()
         XCTAssertNotNil(exchangeModel.pending)

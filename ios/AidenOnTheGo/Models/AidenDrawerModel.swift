@@ -50,7 +50,8 @@ final class AidenDrawerPinsStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.key),
-           let saved = try? JSONDecoder().decode([AidenDrawerPin].self, from: data) {
+            let saved = try? JSONDecoder().decode([AidenDrawerPin].self, from: data)
+        {
             var seen = Set<AidenDrawerPin>()
             pins = saved.filter { seen.insert($0).inserted }
         } else {
@@ -107,10 +108,10 @@ enum AidenDrawerPinned {
     ) -> [AidenDrawerPinnedItem] {
         pins.compactMap { pin in
             guard !hiddenMachines.contains(pin.id.instanceId),
-                  let snapshot = snapshots.first(where: {
-                      $0.instanceId == pin.id.instanceId && $0.deviceId == pin.id.deviceId
-                  }),
-                  !snapshot.isBlocked
+                let snapshot = snapshots.first(where: {
+                    $0.instanceId == pin.id.instanceId && $0.deviceId == pin.id.deviceId
+                }),
+                !snapshot.isBlocked
             else { return nil }
             switch pin.kind {
             case .bot:

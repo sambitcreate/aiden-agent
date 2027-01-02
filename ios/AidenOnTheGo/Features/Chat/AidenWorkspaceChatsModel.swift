@@ -85,11 +85,17 @@ final class AidenWorkspaceChatsModel {
         guard let context = try? requestContext() else { return }
         let instanceId = context.instanceId
         let metadataWriteToken = cache.reserveChatWrite()
-        if chats.isEmpty, let cached = await cache.admittedWorkspaceChats(instanceId: instanceId, workspaceId: workspaceId) {
+        if chats.isEmpty,
+            let cached = await cache.admittedWorkspaceChats(instanceId: instanceId, workspaceId: workspaceId)
+        {
             guard coordinator.holds(context) else { return }
             var presented: [AidenChat] = []
             for row in AidenChat.regularWorkspaceChats(from: cached) {
-                if let current = await cache.presentedWorkspaceChat(instanceId: instanceId, workspaceId: workspaceId, chatId: row.id) { presented.append(current) }
+                if let current = await cache.presentedWorkspaceChat(
+                    instanceId: instanceId, workspaceId: workspaceId, chatId: row.id)
+                {
+                    presented.append(current)
+                }
             }
             guard coordinator.holds(context) else { return }
             chats = Self.sorted(presented)
@@ -102,7 +108,9 @@ final class AidenWorkspaceChatsModel {
             // Commit before publishing: a held list response may have lost to a
             // detail owner, another list, or removal while HTTP was in flight.
             do {
-                try await cache.saveChats(AidenChat.regularWorkspaceChats(from: remote), instanceId: instanceId, workspaceId: workspaceId, writeToken: metadataWriteToken, isAuthoritativeFetch: true)
+                try await cache.saveChats(
+                    AidenChat.regularWorkspaceChats(from: remote), instanceId: instanceId, workspaceId: workspaceId,
+                    writeToken: metadataWriteToken, isAuthoritativeFetch: true)
             } catch {
                 // Admission precedes IO; preserve the in-memory winner on disk failure.
             }
@@ -110,11 +118,15 @@ final class AidenWorkspaceChatsModel {
             guard coordinator.holds(context) else { return }
             var presented: [AidenChat] = []
             for row in AidenChat.regularWorkspaceChats(from: admitted ?? []) {
-                if let current = await cache.presentedWorkspaceChat(instanceId: instanceId, workspaceId: workspaceId, chatId: row.id) { presented.append(current) }
+                if let current = await cache.presentedWorkspaceChat(
+                    instanceId: instanceId, workspaceId: workspaceId, chatId: row.id)
+                {
+                    presented.append(current)
+                }
             }
             guard coordinator.holds(context) else { return }
             chats = Self.sorted(presented)
-        } catch where Task.isCancelled || error is CancellationError {
+        } catch  where Task.isCancelled || error is CancellationError {
             // The read was called off, not refused. Nothing was kept, so the
             // next appearance or refresh reads it again. No caller cancels the
             // shared read, so a `URLError.cancelled` here is the session
@@ -140,7 +152,9 @@ final class AidenWorkspaceChatsModel {
                 presentedError = String(localized: "Aiden returned a conversation that is unavailable in Workspaces.")
                 return nil
             }
-            guard let admitted = await persist(chat: chat, instanceId: instanceId, context: context), coordinator.holds(context) else { return nil }
+            guard let admitted = await persist(chat: chat, instanceId: instanceId, context: context),
+                coordinator.holds(context)
+            else { return nil }
             onChatUpdated(admitted)
             coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "chat-create:\(chat.id):\(chat.revision)")
             return admitted
@@ -157,11 +171,15 @@ final class AidenWorkspaceChatsModel {
     private func refreshRenameSnapshot(chatId: String, context: AidenRemoteRequestContext) async throws -> AidenChat {
         let token = cache.reserveChatWrite()
         let remote = try await coordinator.remoteClient(for: context).chat(id: chatId)
-        guard coordinator.holds(context), remote.id == chatId, remote.workspaceId == workspaceId, !remote.isBotChat else { throw CancellationError() }
-        guard try await cache.saveFetchedChat(remote, instanceId: context.instanceId, writeToken: token) else { throw CancellationError() }
+        guard coordinator.holds(context), remote.id == chatId, remote.workspaceId == workspaceId, !remote.isBotChat
+        else { throw CancellationError() }
+        guard try await cache.saveFetchedChat(remote, instanceId: context.instanceId, writeToken: token) else {
+            throw CancellationError()
+        }
         guard coordinator.holds(context),
-              let current = await cache.admittedChat(instanceId: context.instanceId, chatId: chatId),
-              !(await cache.needsRenameRefresh(instanceId: context.instanceId, chatId: chatId)) else { throw CancellationError() }
+            let current = await cache.admittedChat(instanceId: context.instanceId, chatId: chatId),
+            !(await cache.needsRenameRefresh(instanceId: context.instanceId, chatId: chatId))
+        else { throw CancellationError() }
         return current
     }
 
@@ -180,7 +198,9 @@ final class AidenWorkspaceChatsModel {
         upsert(optimistic)
         let optimisticGeneration = presentationGenerations[chat.id] ?? 0
         let rollBackTitle = { [self] in
-            guard coordinator.holds(context), optimisticGeneration == (presentationGenerations[chat.id] ?? 0) else { return }
+            guard coordinator.holds(context), optimisticGeneration == (presentationGenerations[chat.id] ?? 0) else {
+                return
+            }
             upsert(chat)
         }
         do {
@@ -188,7 +208,9 @@ final class AidenWorkspaceChatsModel {
             let pendingRename = await cache.needsRenameRefresh(instanceId: instanceId, chatId: chat.id)
             if pendingRename || chat.localTitleOverride != nil {
                 canonical = try await refreshRenameSnapshot(chatId: chat.id, context: context)
-            } else { canonical = chat }
+            } else {
+                canonical = chat
+            }
             guard coordinator.holds(context) else { return }
             let origin = cache.reserveChatWrite()
             let generation = presentationGenerations[chat.id] ?? 0
@@ -201,7 +223,10 @@ final class AidenWorkspaceChatsModel {
                 return
             }
             let receiptCutoff = cache.reserveChatWrite()
-            guard let admitted = await cache.acceptRename(updated, instanceId: instanceId, origin: origin, cutoff: receiptCutoff) else {
+            guard
+                let admitted = await cache.acceptRename(
+                    updated, instanceId: instanceId, origin: origin, cutoff: receiptCutoff)
+            else {
                 if coordinator.holds(context), generation == (presentationGenerations[chat.id] ?? 0) {
                     chats.removeAll { $0.id == chat.id }
                     presentationGenerations[chat.id, default: 0] &+= 1
@@ -210,22 +235,43 @@ final class AidenWorkspaceChatsModel {
                 return
             }
             guard coordinator.holds(context) else { return }
-            guard await cache.reconcileWorkspaceChat(admitted, instanceId: instanceId, authority: origin, cutoff: receiptCutoff) else { return }
+            guard
+                await cache.reconcileWorkspaceChat(
+                    admitted, instanceId: instanceId, authority: origin, cutoff: receiptCutoff)
+            else { return }
             let publicationGeneration = presentationGenerations[chat.id] ?? 0
-            guard let presentation = await cache.presentedWorkspaceChat(instanceId: instanceId, workspaceId: workspaceId, chatId: chat.id) else { return }
-            guard coordinator.holds(context), publicationGeneration == (presentationGenerations[chat.id] ?? 0), cache.isChatWriteRetained(origin, instanceId: instanceId, chatId: chat.id) else { return }
+            guard
+                let presentation = await cache.presentedWorkspaceChat(
+                    instanceId: instanceId, workspaceId: workspaceId, chatId: chat.id)
+            else { return }
+            guard coordinator.holds(context), publicationGeneration == (presentationGenerations[chat.id] ?? 0),
+                cache.isChatWriteRetained(origin, instanceId: instanceId, chatId: chat.id)
+            else { return }
             upsert(presentation)
             onChatUpdated(presentation)
-            coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "chat-rename:\(updated.id):\(updated.revision)")
+            coordinator.haptics.play(
+                .success, scope: hapticScope, dedupeKey: "chat-rename:\(updated.id):\(updated.revision)")
             // A failed read must not roll back a successful mutation or replay PATCH.
             let refreshGeneration = presentationGenerations[chat.id] ?? 0
             do {
                 let refreshed = try await refreshRenameSnapshot(chatId: chat.id, context: context)
-                guard coordinator.holds(context), refreshGeneration == (presentationGenerations[chat.id] ?? 0) else { return }
-                guard await cache.reconcileWorkspaceChat(refreshed, instanceId: instanceId, authority: origin, cutoff: receiptCutoff) else { return }
-                guard coordinator.holds(context), refreshGeneration == (presentationGenerations[chat.id] ?? 0), cache.isChatWriteRetained(origin, instanceId: instanceId, chatId: chat.id) else { return }
-                guard let presentation = await cache.presentedWorkspaceChat(instanceId: instanceId, workspaceId: workspaceId, chatId: chat.id) else { return }
-                guard coordinator.holds(context), refreshGeneration == (presentationGenerations[chat.id] ?? 0), cache.isChatWriteRetained(origin, instanceId: instanceId, chatId: chat.id) else { return }
+                guard coordinator.holds(context), refreshGeneration == (presentationGenerations[chat.id] ?? 0) else {
+                    return
+                }
+                guard
+                    await cache.reconcileWorkspaceChat(
+                        refreshed, instanceId: instanceId, authority: origin, cutoff: receiptCutoff)
+                else { return }
+                guard coordinator.holds(context), refreshGeneration == (presentationGenerations[chat.id] ?? 0),
+                    cache.isChatWriteRetained(origin, instanceId: instanceId, chatId: chat.id)
+                else { return }
+                guard
+                    let presentation = await cache.presentedWorkspaceChat(
+                        instanceId: instanceId, workspaceId: workspaceId, chatId: chat.id)
+                else { return }
+                guard coordinator.holds(context), refreshGeneration == (presentationGenerations[chat.id] ?? 0),
+                    cache.isChatWriteRetained(origin, instanceId: instanceId, chatId: chat.id)
+                else { return }
                 upsert(presentation)
                 onChatUpdated(presentation)
             } catch {
@@ -258,13 +304,16 @@ final class AidenWorkspaceChatsModel {
             let pendingRename = await cache.needsRenameRefresh(instanceId: instanceId, chatId: chat.id)
             if pendingRename || chat.localTitleOverride != nil {
                 canonical = try await refreshRenameSnapshot(chatId: chat.id, context: context)
-            } else { canonical = chat }
+            } else {
+                canonical = chat
+            }
             guard coordinator.holds(context) else { return }
             try await coordinator.remoteClient(for: context).removeChat(id: chat.id, revision: canonical.revision)
             guard coordinator.holds(context) else { return }
             await cache.removeChat(instanceId: instanceId, chatId: chat.id)
             await AidenChatDraftStore.shared.remove(instanceId: instanceId, chatId: chat.id)
-            try? await cache.saveChats(chats, instanceId: instanceId, workspaceId: workspaceId, writeToken: metadataWriteToken)
+            _ = try? await cache.saveChats(
+                chats, instanceId: instanceId, workspaceId: workspaceId, writeToken: metadataWriteToken)
             onChatRemoved(chat.id)
             coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "chat-remove:\(chat.id):\(chat.revision)")
         } catch let error where aidenIsCancellation(error) {
@@ -296,7 +345,8 @@ final class AidenWorkspaceChatsModel {
             guard try await cache.saveChat(chat, instanceId: instanceId, writeToken: writeToken) else {
                 // The winner is admitted in memory even if its disk write failed.
                 guard let current = await cache.admittedChat(instanceId: instanceId, chatId: chat.id),
-                      current.workspaceId == workspaceId, !current.isBotChat else {
+                    current.workspaceId == workspaceId, !current.isBotChat
+                else {
                     if coordinator.holds(context), generation == (presentationGenerations[chat.id] ?? 0) {
                         presentationGenerations[chat.id, default: 0] &+= 1
                         chats.removeAll { $0.id == chat.id }
@@ -306,8 +356,11 @@ final class AidenWorkspaceChatsModel {
                 }
                 // The winner may be detail-only (or its file write failed), so
                 // keep the created row in the durable list for a cold reopen.
-                await cache.admitCreatedWorkspaceChat(chatId: chat.id, instanceId: instanceId, workspaceId: workspaceId, writeToken: writeToken)
-                guard generation == (presentationGenerations[chat.id] ?? 0) else { return chats.first { $0.id == chat.id } }
+                await cache.admitCreatedWorkspaceChat(
+                    chatId: chat.id, instanceId: instanceId, workspaceId: workspaceId, writeToken: writeToken)
+                guard generation == (presentationGenerations[chat.id] ?? 0) else {
+                    return chats.first { $0.id == chat.id }
+                }
                 upsert(current)
                 return current
             }
@@ -315,7 +368,8 @@ final class AidenWorkspaceChatsModel {
             // Disk failure remains best-effort; a normal fence rejection above
             // instead means another owner invalidated this snapshot. The detail
             // was admitted in memory, so still keep its list row durable.
-            await cache.admitCreatedWorkspaceChat(chatId: chat.id, instanceId: instanceId, workspaceId: workspaceId, writeToken: writeToken)
+            await cache.admitCreatedWorkspaceChat(
+                chatId: chat.id, instanceId: instanceId, workspaceId: workspaceId, writeToken: writeToken)
             guard generation == (presentationGenerations[chat.id] ?? 0) else { return chats.first { $0.id == chat.id } }
             upsert(chat)
             return chat

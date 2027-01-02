@@ -48,7 +48,9 @@ struct AgentRunLiveActivityWidget: Widget {
         .supplementalActivityFamilies([.small])
     }
 
-    private static func presentation(_ context: ActivityViewContext<AgentRunActivityAttributes>) -> AgentRunTextPresentation {
+    private static func presentation(_ context: ActivityViewContext<AgentRunActivityAttributes>)
+        -> AgentRunTextPresentation
+    {
         AgentRunTextPresentation.make(
             state: context.state,
             systemMarkedStale: context.isStale,

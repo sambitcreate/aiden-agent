@@ -21,7 +21,8 @@ final class AidenChatMarkdownTests: XCTestCase {
     private static func setAccessibilityAutomation(_ isEnabled: Bool) {
         typealias Setter = @convention(c) (Int32) -> Void
         guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
+            let symbol = dlsym(library, "_AXSSetAutomationEnabled")
+        else {
             XCTFail("_AXSSetAutomationEnabled is missing, so the accessibility tree can't be read")
             return
         }
@@ -128,7 +129,8 @@ final class AidenChatMarkdownTests: XCTestCase {
         // Wait for the token to be drawn rather than for a fixed time: a slow runner can take
         // longer than a moment to redraw, and the press would then copy the old source.
         XCTAssertTrue(
-            runMainLoop(until: { self.accessibleElements(in: window).contains { $0.accessibilityLabel == "one\ntwo" } }),
+            runMainLoop(until: { self.accessibleElements(in: window).contains { $0.accessibilityLabel == "one\ntwo" } }
+            ),
             "The next token was never drawn"
         )
         // The element read before the token is the one pressed after it, as a finger that went down earlier would.
@@ -151,7 +153,9 @@ final class AidenChatMarkdownTests: XCTestCase {
 
     func testOnlyABlockStillBeingWrittenIsReadAsOpenCode() {
         XCTAssertNil(AidenStreamingMarkdownTail.openCodeBlock(in: "```sh\nls\n```"), "A closed block")
-        XCTAssertNil(AidenStreamingMarkdownTail.openCodeBlock(in: "```sh\nls\n```\n\nAfter"), "A closed block with text after it")
+        XCTAssertNil(
+            AidenStreamingMarkdownTail.openCodeBlock(in: "```sh\nls\n```\n\nAfter"), "A closed block with text after it"
+        )
         XCTAssertNil(AidenStreamingMarkdownTail.openCodeBlock(in: "Text first\n```sh\nls"), "Text before the fence")
         XCTAssertNil(AidenStreamingMarkdownTail.openCodeBlock(in: "    indented()"), "An indented block")
         XCTAssertNil(AidenStreamingMarkdownTail.openCodeBlock(in: ""))
@@ -161,8 +165,11 @@ final class AidenChatMarkdownTests: XCTestCase {
         let cache = AidenMarkdownContentCache()
         let markdown = "```sh\nfirst\n```\n\nText.\n\n```py\nprint("
         let streaming = cache.chunks(for: markdown, streaming: true)
-        XCTAssertEqual(streaming.map { $0.openCode?.code }, [nil, nil, "print("], "Only the open tail, never a sealed chunk")
-        XCTAssertEqual(cache.chunks(for: markdown, streaming: false).compactMap(\.openCode).count, 0, "A settled reply uses the ordinary block")
+        XCTAssertEqual(
+            streaming.map { $0.openCode?.code }, [nil, nil, "print("], "Only the open tail, never a sealed chunk")
+        XCTAssertEqual(
+            cache.chunks(for: markdown, streaming: false).compactMap(\.openCode).count, 0,
+            "A settled reply uses the ordinary block")
     }
 
     func testTheLanguageNamesTheButtonAndFenceOptionsAreDropped() {
@@ -222,7 +229,8 @@ final class AidenChatMarkdownTests: XCTestCase {
     func testOnlyAClosedSmallSvgFenceOffersView() {
         XCTAssertTrue(AidenSVGPreview.offersView(language: "svg", source: "<svg/>", isOpen: false))
         XCTAssertTrue(AidenSVGPreview.offersView(language: "SVG", source: "<svg/>", isOpen: false))
-        XCTAssertFalse(AidenSVGPreview.offersView(language: "svg", source: "<svg/>", isOpen: true), "Still being written")
+        XCTAssertFalse(
+            AidenSVGPreview.offersView(language: "svg", source: "<svg/>", isOpen: true), "Still being written")
         XCTAssertFalse(AidenSVGPreview.offersView(language: "xml", source: "<svg/>", isOpen: false))
         XCTAssertFalse(AidenSVGPreview.offersView(language: nil, source: "<svg/>", isOpen: false))
         XCTAssertFalse(AidenSVGPreview.offersView(language: "svg", source: " \n\t ", isOpen: false))
@@ -231,7 +239,8 @@ final class AidenChatMarkdownTests: XCTestCase {
         let atCap = "<svg>" + String(repeating: "a", count: cap - 11) + "</svg>"
         XCTAssertEqual(atCap.utf8.count, cap)
         XCTAssertTrue(AidenSVGPreview.offersView(language: "svg", source: atCap, isOpen: false), "Exactly 1 MiB")
-        XCTAssertFalse(AidenSVGPreview.offersView(language: "svg", source: atCap + "a", isOpen: false), "1 MiB and a byte")
+        XCTAssertFalse(
+            AidenSVGPreview.offersView(language: "svg", source: atCap + "a", isOpen: false), "1 MiB and a byte")
         // The cap counts bytes, not characters.
         let wide = "<svg>" + String(repeating: "é", count: cap / 2) + "</svg>"
         XCTAssertLessThan(wide.count, cap)
@@ -239,7 +248,8 @@ final class AidenChatMarkdownTests: XCTestCase {
     }
 
     func testAnSvgDocumentDrawsAsAnImageAndMalformedSourceDoesNot() throws {
-        let source = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>"
+        let source =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>"
         let page = try XCTUnwrap(AidenSVGPreview.document(for: "\n  \(source)\n"))
         XCTAssertTrue(page.contains("data:image/svg+xml;base64,"))
         XCTAssertTrue(page.contains(Data(source.utf8).base64EncodedString()), "The trimmed source is what draws")
@@ -302,8 +312,9 @@ final class AidenChatMarkdownTests: XCTestCase {
 
     private static func drawnSVG(in page: String) -> String? {
         guard let start = page.range(of: "base64,")?.upperBound,
-              let end = page[start...].firstIndex(of: "\""),
-              let data = Data(base64Encoded: String(page[start..<end])) else { return nil }
+            let end = page[start...].firstIndex(of: "\""),
+            let data = Data(base64Encoded: String(page[start..<end]))
+        else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -326,7 +337,8 @@ final class AidenChatMarkdownTests: XCTestCase {
     func testCopyConfirmationEndsWithinTwoSeconds() async throws {
         let timer = ManualTimer()
         var written: [String] = []
-        let copy = AidenCodeCopyController(write: { written.append($0) }, announce: { _ in }, sleep: { try await timer.sleep($0) })
+        let copy = AidenCodeCopyController(
+            write: { written.append($0) }, announce: { _ in }, sleep: { try await timer.sleep($0) })
 
         copy.copy("echo hi")
         XCTAssertEqual(written, ["echo hi"])
@@ -344,7 +356,8 @@ final class AidenChatMarkdownTests: XCTestCase {
     func testTheConfirmationIsAnnouncedOnceAndNamesWhatWasCopied() async {
         let timer = ManualTimer()
         var announced: [String] = []
-        let copy = AidenCodeCopyController(write: { _ in }, announce: { announced.append($0) }, sleep: { try await timer.sleep($0) })
+        let copy = AidenCodeCopyController(
+            write: { _ in }, announce: { announced.append($0) }, sleep: { try await timer.sleep($0) })
 
         copy.copy("a")
         XCTAssertEqual(announced, ["Copied code"])
@@ -420,7 +433,8 @@ final class AidenChatMarkdownTests: XCTestCase {
 
     func testBodySizeGrowsWithDynamicType() {
         XCTAssertEqual(AidenMarkdownMetrics.bodySize(for: .large), 16)
-        XCTAssertGreaterThan(AidenMarkdownMetrics.bodySize(for: .accessibility3), AidenMarkdownMetrics.bodySize(for: .large))
+        XCTAssertGreaterThan(
+            AidenMarkdownMetrics.bodySize(for: .accessibility3), AidenMarkdownMetrics.bodySize(for: .large))
         XCTAssertLessThan(AidenMarkdownMetrics.bodySize(for: .xSmall), 16)
 
         let ascending: [DynamicTypeSize] = [
@@ -441,10 +455,13 @@ final class AidenChatMarkdownTests: XCTestCase {
         let markdown = String(repeating: sentence, count: 8)
         for size in [DynamicTypeSize.large, .xxxLarge, .accessibility3, .accessibility5] {
             let reply = try renderedHeight(of: AidenMarkdownView(content: markdown).dynamicTypeSize(size))
-            let body = try renderedHeight(of: Text(verbatim: markdown).font(.body).dynamicTypeSize(size)
-                .frame(maxWidth: .infinity, alignment: .leading))
-            XCTAssertLessThanOrEqual(reply, body * 1.4, "Reply text is far taller than body text at \(size): \(reply) against \(body)")
-            XCTAssertGreaterThanOrEqual(reply, body * 0.65, "Reply text is far shorter than body text at \(size): \(reply) against \(body)")
+            let body = try renderedHeight(
+                of: Text(verbatim: markdown).font(.body).dynamicTypeSize(size)
+                    .frame(maxWidth: .infinity, alignment: .leading))
+            XCTAssertLessThanOrEqual(
+                reply, body * 1.4, "Reply text is far taller than body text at \(size): \(reply) against \(body)")
+            XCTAssertGreaterThanOrEqual(
+                reply, body * 0.65, "Reply text is far shorter than body text at \(size): \(reply) against \(body)")
         }
     }
 
@@ -453,16 +470,19 @@ final class AidenChatMarkdownTests: XCTestCase {
         let normal = try renderedHeight(of: AidenMarkdownView(content: markdown).dynamicTypeSize(.large))
         let large = try renderedHeight(of: AidenMarkdownView(content: markdown).dynamicTypeSize(.accessibility3))
         XCTAssertGreaterThan(large, normal * 1.8)
-        let bodyNormal = try renderedHeight(of: Text(verbatim: markdown).font(.body).dynamicTypeSize(.large)
-            .frame(maxWidth: .infinity, alignment: .leading))
-        let bodyLarge = try renderedHeight(of: Text(verbatim: markdown).font(.body).dynamicTypeSize(.accessibility3)
-            .frame(maxWidth: .infinity, alignment: .leading))
+        let bodyNormal = try renderedHeight(
+            of: Text(verbatim: markdown).font(.body).dynamicTypeSize(.large)
+                .frame(maxWidth: .infinity, alignment: .leading))
+        let bodyLarge = try renderedHeight(
+            of: Text(verbatim: markdown).font(.body).dynamicTypeSize(.accessibility3)
+                .frame(maxWidth: .infinity, alignment: .leading))
         XCTAssertLessThan(large / normal, bodyLarge / bodyNormal * 1.3, "Reply text grows faster than body text")
     }
 
     func testSettledChunksRedrawWhenTheTextSizeChanges() throws {
         // Two paragraphs: the first is sealed, so it is drawn through the cached, equatable chunk.
-        let markdown = "First paragraph of the reply, long enough to wrap onto a second line when it grows.\n\nSecond paragraph, still streaming in."
+        let markdown =
+            "First paragraph of the reply, long enough to wrap onto a second line when it grows.\n\nSecond paragraph, still streaming in."
         let host = Host(AidenMarkdownView(content: markdown, isStreaming: true).dynamicTypeSize(.large))
         let window = try show(host)
         defer { close(window) }
@@ -579,6 +599,7 @@ final class AidenChatMarkdownTests: XCTestCase {
         let element: NSObject
 
         @discardableResult
+        @MainActor
         func activate() -> Bool { element.accessibilityActivate() }
     }
 

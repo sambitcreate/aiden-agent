@@ -99,8 +99,10 @@ struct AidenBotSemanticAvatarView: View {
         Group {
             if let liveState = state, !systemReduceMotion, !appReduceMotion, !lowPowerMode {
                 // A new identity per state, so its clock starts on the frame the state does.
-                AidenBotAnimatedSprite(shape: presentation.shape, color: presentation.color, size: size, state: liveState)
-                    .id(liveState)
+                AidenBotAnimatedSprite(
+                    shape: presentation.shape, color: presentation.color, size: size, state: liveState
+                )
+                .id(liveState)
             } else {
                 // Reduce Motion, Low Power, and every resting avatar: the still pose.
                 AidenBotSpriteCanvas(

@@ -9,9 +9,10 @@ extension AidenChatViewModel {
     /// menu, as it does with an older Mac.
     var agentSlider: AidenAgentSlider? {
         guard !chat.isBotChat, let slider = catalog?.agentSlider,
-              let server = ownerServer,
-              server.serverCapabilities?.contains(.chatAgentSlider) == true,
-              server.capabilities.contains(.chatAgentSlider) else { return nil }
+            let server = ownerServer,
+            server.serverCapabilities?.contains(.chatAgentSlider) == true,
+            server.capabilities.contains(.chatAgentSlider)
+        else { return nil }
         return slider
     }
 
@@ -30,9 +31,10 @@ extension AidenChatViewModel {
     /// that can't run does nothing.
     func selectAgentSliderStop(id: String) {
         guard let state = agentSliderState,
-              let selection = state.views.first(where: { $0.id == id })?.turnSelection,
-              let providerId = selection.providerId,
-              let modelId = selection.modelId else { return }
+            let selection = state.views.first(where: { $0.id == id })?.turnSelection,
+            let providerId = selection.providerId,
+            let modelId = selection.modelId
+        else { return }
         agentSliderChosenStopId = id
         selectModel(providerId: providerId, modelId: modelId, thinkingLevel: selection.thinkingLevel)
     }
@@ -40,8 +42,8 @@ extension AidenChatViewModel {
     /// One step left (-1) or right (+1), skipping stops that can't run.
     func stepAgentSlider(_ direction: Int) {
         guard direction == 1 || direction == -1,
-              let state = agentSliderState,
-              let index = AidenAgentSliderResolver.step(state.views, from: state.position, direction: direction)
+            let state = agentSliderState,
+            let index = AidenAgentSliderResolver.step(state.views, from: state.position, direction: direction)
         else { return }
         selectAgentSliderStop(id: state.views[index].id)
     }

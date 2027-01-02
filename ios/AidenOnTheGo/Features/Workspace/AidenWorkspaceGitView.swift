@@ -67,12 +67,17 @@ struct AidenWorkspaceGitView: View {
 
     var body: some View {
         confirmations
-            .alert("Git", isPresented: Binding(
-                get: { model.errorMessage != nil && unavailableReason == nil },
-                set: { if !$0 { model.errorMessage = nil } }
-            )) {
+            .alert(
+                "Git",
+                isPresented: Binding(
+                    get: { model.errorMessage != nil && unavailableReason == nil },
+                    set: { if !$0 { model.errorMessage = nil } }
+                )
+            ) {
                 Button("OK", role: .cancel) { model.errorMessage = nil }
-            } message: { Text(model.errorMessage ?? "The Git operation failed.") }
+            } message: {
+                Text(model.errorMessage ?? "The Git operation failed.")
+            }
     }
 
     private var review: some View {
@@ -111,10 +116,12 @@ struct AidenWorkspaceGitView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { moreMenu }
         }
-        .sheet(item: Binding(
-            get: { isShowingComparison ? nil : model.selectedDiff },
-            set: { if $0 == nil { model.dismissDiff() } }
-        )) { diff in diffSheet(diff) }
+        .sheet(
+            item: Binding(
+                get: { isShowingComparison ? nil : model.selectedDiff },
+                set: { if $0 == nil { model.dismissDiff() } }
+            )
+        ) { diff in diffSheet(diff) }
         .sheet(isPresented: $isShowingComparison) { comparisonSheet }
         // A comparison diff still on its way when Compare closes must not
         // open over the review as if it were a working-tree diff.
@@ -253,17 +260,22 @@ struct AidenWorkspaceGitView: View {
 
     private var confirmations: some View {
         alerts
-            .confirmationDialog("Commit the reviewed snapshot?", isPresented: $isConfirmingCommit, titleVisibility: .visible) {
+            .confirmationDialog(
+                "Commit the reviewed snapshot?", isPresented: $isConfirmingCommit, titleVisibility: .visible
+            ) {
                 Button("Commit Changes") { Task { await commit() } }
                     .disabled(!model.canCommitReviewedChanges)
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Aiden Agent will create a Git commit from the exact reviewed snapshot.")
             }
-            .confirmationDialog("Check out \(checkoutBranch ?? "this branch")?", isPresented: Binding(
-                get: { checkoutBranch != nil },
-                set: { if !$0 { checkoutBranch = nil } }
-            ), titleVisibility: .visible) {
+            .confirmationDialog(
+                "Check out \(checkoutBranch ?? "this branch")?",
+                isPresented: Binding(
+                    get: { checkoutBranch != nil },
+                    set: { if !$0 { checkoutBranch = nil } }
+                ), titleVisibility: .visible
+            ) {
                 Button("Check Out Branch") {
                     let branch = checkoutBranch
                     checkoutBranch = nil
@@ -280,23 +292,26 @@ struct AidenWorkspaceGitView: View {
                     }
                 }
                 Button("Cancel", role: .cancel) { checkoutBranch = nil }
-            } message: { Text("Aiden Agent will switch the workspace to this branch.") }
-            .confirmationDialog("Push the reviewed commit?", isPresented: $isConfirmingPush, titleVisibility: .visible) {
-                Button("Push to \(model.pushCapability?.remote ?? "remote")") {
-                    Task {
-                        await withRemoteContext { client, context in
-                            await model.push(
-                                client: client,
-                                workspaceId: workspace.id,
-                                isCurrent: { coordinator.holds(context) }
-                            )
-                        }
+            } message: {
+                Text("Aiden Agent will switch the workspace to this branch.")
+            }
+            .confirmationDialog("Push the reviewed commit?", isPresented: $isConfirmingPush, titleVisibility: .visible)
+        {
+            Button("Push to \(model.pushCapability?.remote ?? "remote")") {
+                Task {
+                    await withRemoteContext { client, context in
+                        await model.push(
+                            client: client,
+                            workspaceId: workspace.id,
+                            isCurrent: { coordinator.holds(context) }
+                        )
                     }
                 }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Destination: \(model.pushCapability?.branch ?? "current branch"). Aiden never force-pushes.")
             }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Destination: \(model.pushCapability?.branch ?? "current branch"). Aiden never force-pushes.")
+        }
     }
 
     private var comparisonSheet: some View {
@@ -312,12 +327,16 @@ struct AidenWorkspaceGitView: View {
                         }
                         AidenGroupedCard {
                             if reviewFiles.isEmpty {
-                                AidenSettingsRow(icon: "checkmark.circle", title: "No differences", subtitle: "These branches match.")
+                                AidenSettingsRow(
+                                    icon: "checkmark.circle", title: "No differences", subtitle: "These branches match."
+                                )
                             }
                             ForEach(reviewFiles) { file in
-                                AidenGitFileRow(file: file, isIncluded: true, onOpen: {
-                                    openDiff(fileId: file.id, comparisonMode: true)
-                                })
+                                AidenGitFileRow(
+                                    file: file, isIncluded: true,
+                                    onOpen: {
+                                        openDiff(fileId: file.id, comparisonMode: true)
+                                    })
                             }
                         }
                     }
@@ -328,10 +347,12 @@ struct AidenWorkspaceGitView: View {
                     Button("Done") { isShowingComparison = false }
                 }
             }
-            .sheet(item: Binding(
-                get: { isShowingComparison ? model.selectedDiff : nil },
-                set: { if $0 == nil { model.dismissDiff() } }
-            )) { diff in diffSheet(diff) }
+            .sheet(
+                item: Binding(
+                    get: { isShowingComparison ? model.selectedDiff : nil },
+                    set: { if $0 == nil { model.dismissDiff() } }
+                )
+            ) { diff in diffSheet(diff) }
         }
     }
 

@@ -42,7 +42,9 @@ final class AidenUsageUITests: XCTestCase {
             && element.frame.maxY < app.windows.firstMatch.frame.maxY - 160
     }
 
-    private func assertScope(_ value: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    private func assertScope(
+        _ value: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
         let button = scopeButton(in: app)
         let shown = NSPredicate(format: "value == %@", value)
         expectation(for: shown, evaluatedWith: button)
@@ -59,12 +61,14 @@ final class AidenUsageUITests: XCTestCase {
 
         pick("Laptop", in: app)
         assertScope("Laptop", in: app)
-        XCTAssertTrue(app.staticTexts["Computers"].waitForNonExistence(timeout: 5), "One computer has no Computers list")
+        XCTAssertTrue(
+            app.staticTexts["Computers"].waitForNonExistence(timeout: 5), "One computer has no Computers list")
         AidenStateMatrix.capture("24-usage-machine", in: self)
 
         pick("All computers", in: app)
         assertScope("All computers", in: app)
-        XCTAssertTrue(app.staticTexts["Computers"].waitForExistence(timeout: 5), "Back on All computers, the list returns")
+        XCTAssertTrue(
+            app.staticTexts["Computers"].waitForExistence(timeout: 5), "Back on All computers, the list returns")
     }
 
     func testAComputersRowNarrowsInPlaceSoTheDropdownReturnsToAll() throws {
@@ -97,8 +101,12 @@ final class AidenUsageUITests: XCTestCase {
     /// narrowing to one computer keeps only its Bots and drops the names.
     func testTheMonthLeadsWithTokensAndByBotFollowsTheDropdown() throws {
         let app = openUsage()
-        XCTAssertTrue(app.descendants(matching: .any)["usage-hero-tokens"].waitForExistence(timeout: 10), "The month's tokens aren't the large figure")
-        XCTAssertTrue(app.descendants(matching: .any)["usage-cost-row"].waitForExistence(timeout: 10), "The month's hosted cost isn't on a row under the tokens")
+        XCTAssertTrue(
+            app.descendants(matching: .any)["usage-hero-tokens"].waitForExistence(timeout: 10),
+            "The month's tokens aren't the large figure")
+        XCTAssertTrue(
+            app.descendants(matching: .any)["usage-cost-row"].waitForExistence(timeout: 10),
+            "The month's hosted cost isn't on a row under the tokens")
 
         let relay = botRows(in: app).matching(NSPredicate(format: "identifier ENDSWITH %@", "/bot_relay")).firstMatch
         for _ in 0..<4 where !(relay.exists && isClearOfTheBottom(relay, in: app)) {
@@ -106,7 +114,8 @@ final class AidenUsageUITests: XCTestCase {
         }
         XCTAssertTrue(relay.waitForExistence(timeout: 10), "No By Bot row for Relay")
         XCTAssertEqual(botRows(in: app).firstMatch.identifier, relay.identifier, "The Bot that spent most leads")
-        XCTAssertTrue(relay.label.contains("Studio"), "Two computers have spend, so the row names its own: \(relay.label)")
+        XCTAssertTrue(
+            relay.label.contains("Studio"), "Two computers have spend, so the row names its own: \(relay.label)")
         XCTAssertTrue(relay.label.contains("limit"), "The running Bot has a limit, so its row says it: \(relay.label)")
         AidenStateMatrix.capture("24-usage-by-bot", in: self)
 
@@ -115,7 +124,8 @@ final class AidenUsageUITests: XCTestCase {
         }
         pick("Laptop", in: app)
         assertScope("Laptop", in: app)
-        let courier = botRows(in: app).matching(NSPredicate(format: "identifier ENDSWITH %@", "/bot_courier")).firstMatch
+        let courier = botRows(in: app).matching(NSPredicate(format: "identifier ENDSWITH %@", "/bot_courier"))
+            .firstMatch
         for _ in 0..<4 where !(courier.exists && isClearOfTheBottom(courier, in: app)) {
             app.swipeUp()
         }

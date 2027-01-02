@@ -37,7 +37,8 @@ enum AidenImagePlaceholderSpec {
     /// lens keeps its place instead of jumping when the period changes.
     static func phase(elapsed: TimeInterval) -> Double {
         let elapsed = elapsed.isFinite ? max(0, elapsed) : 0
-        let passes = elapsed < longRunAfter
+        let passes =
+            elapsed < longRunAfter
             ? elapsed / period
             : longRunAfter / period + (elapsed - longRunAfter) / longPeriod
         return passes - passes.rounded(.down)
@@ -47,7 +48,8 @@ enum AidenImagePlaceholderSpec {
     /// followed by " · <provider> · <model>" when the host named the model.
     static func caption(elapsed: TimeInterval, model: AidenImageGenerationModelLabel? = nil) -> String {
         let seconds = elapsed.isFinite ? max(0, Int(elapsed.rounded(.down))) : 0
-        let time = seconds < Int(longRunAfter)
+        let time =
+            seconds < Int(longRunAfter)
             ? "Generating · \(seconds)s"
             : "Still generating · \(seconds / 60)m \(String(format: "%02d", seconds % 60))s"
         guard let model else { return time }
@@ -81,7 +83,9 @@ enum AidenImagePlaceholderSpec {
             let u = 1 - t
             return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t
         }
-        var low = 0.0, high = 1.0, t = x
+        var low = 0.0
+        var high = 1.0
+        var t = x
         for _ in 0..<24 {
             let value = sample(t, x1, x2)
             if abs(value - x) < 1e-6 { break }
@@ -145,8 +149,8 @@ struct AidenImageGenerationModelLabel: Equatable, Sendable {
 
     init?(target: String?) {
         guard let target, !target.isEmpty, target.count <= Self.maxTargetLength,
-              !target.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
-              let slash = target.firstIndex(of: "/")
+            !target.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
+            let slash = target.firstIndex(of: "/")
         else { return nil }
         let provider = target[..<slash].trimmingCharacters(in: .whitespaces)
         let model = target[target.index(after: slash)...].trimmingCharacters(in: .whitespaces)
@@ -232,16 +236,20 @@ enum AidenImageGenerationPlaceholderState {
     /// `display_image` call, since the generated image cannot be told apart.
     static func arrivalRevealAttachmentID(in message: AidenChatMessage) -> String? {
         guard message.role == .assistant, let steps = message.timeline?.steps,
-              steps.contains(where: { isGenerateImage($0) && $0.status == .completed })
+            steps.contains(where: { isGenerateImage($0) && $0.status == .completed })
         else { return nil }
-        let generateCalls = Set(steps.compactMap { step in
-            isGenerateImage(step) && step.status == .completed ? step.toolCallId : nil
-        })
+        let generateCalls = Set(
+            steps.compactMap { step in
+                isGenerateImage(step) && step.status == .completed ? step.toolCallId : nil
+            })
         let images = stripImageAttachments(for: message)
         if images.contains(where: { $0.toolCallId != nil }) {
             return images.first(where: { $0.toolCallId.map(generateCalls.contains) == true })?.id
         }
-        guard !steps.contains(where: { $0.kind == .tool && $0.toolName == displayImageToolName && $0.status == .completed })
+        guard
+            !steps.contains(where: {
+                $0.kind == .tool && $0.toolName == displayImageToolName && $0.status == .completed
+            })
         else { return nil }
         return images.first?.id
     }
@@ -270,9 +278,10 @@ private enum AidenDotTile {
         let pitch = AidenImagePlaceholderSpec.dotPitch
         let image = UIGraphicsImageRenderer(size: CGSize(width: pitch, height: pitch)).image { context in
             UIColor.black.setFill()
-            context.cgContext.fillEllipse(in: CGRect(
-                x: pitch / 2 - radius, y: pitch / 2 - radius, width: radius * 2, height: radius * 2
-            ))
+            context.cgContext.fillEllipse(
+                in: CGRect(
+                    x: pitch / 2 - radius, y: pitch / 2 - radius, width: radius * 2, height: radius * 2
+                ))
         }.withRenderingMode(.alwaysTemplate)
         cache[radius] = image
         return image
@@ -452,10 +461,12 @@ struct AidenImageGenerationPlaceholderView: View {
                     .frame(width: 6, height: 6)
                     .opacity(livePulse ? 0.25 : 0.9)
                 TimelineView(.periodic(from: start, by: 1)) { context in
-                    Text(AidenImagePlaceholderSpec.caption(
-                        elapsed: context.date.timeIntervalSince(start),
-                        model: item.model
-                    ))
+                    Text(
+                        AidenImagePlaceholderSpec.caption(
+                            elapsed: context.date.timeIntervalSince(start),
+                            model: item.model
+                        )
+                    )
                     .monospacedDigit()
                     .lineLimit(1)
                     .truncationMode(.tail)

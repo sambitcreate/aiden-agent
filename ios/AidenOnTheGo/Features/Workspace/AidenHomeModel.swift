@@ -44,7 +44,11 @@ final class AidenHomeModel {
     /// Rows changed here and not yet on a page. `readThrough` is set for a
     /// Mark read: the newest reply it covers. A page row with a newer reply
     /// is not covered by it, so that page row is shown instead.
-    private var localSummaryEdits: [String: (generation: UInt64, token: UInt64, summary: AidenChatSummary?, activityOnly: Bool, readThrough: AidenChatInboxSignals?, triageOnly: Bool, wholeGeneration: UInt64)] = [:]
+    private var localSummaryEdits:
+        [String: (
+            generation: UInt64, token: UInt64, summary: AidenChatSummary?, activityOnly: Bool,
+            readThrough: AidenChatInboxSignals?, triageOnly: Bool, wholeGeneration: UInt64
+        )] = [:]
     /// Chats with a swipe's write still out. No page knows of that write yet,
     /// however late the page was asked for, so each one goes under these edits.
     private var writesOut: [String: Int] = [:]
@@ -80,7 +84,8 @@ final class AidenHomeModel {
 
     func setActivity(_ activity: AidenChatSummaryActivity, forChatID chatID: String) {
         guard let index = chats.firstIndex(where: { $0.id == chatID }),
-              chats[index].activity != activity else { return }
+            chats[index].activity != activity
+        else { return }
         chats[index].activity = activity
         persistCurrentSummaries(changedID: chatID, activityOnly: true)
     }
@@ -89,7 +94,8 @@ final class AidenHomeModel {
     func markViewed(chatID: String) {
         stampViewed(chatID)
         guard let index = chats.firstIndex(where: { $0.id == chatID }),
-              chats[index].unread else { return }
+            chats[index].unread
+        else { return }
         chats[index].unread = false
         persistCurrentSummaries(changedID: chatID)
     }
@@ -113,8 +119,9 @@ final class AidenHomeModel {
 
     func markRead(chatID: String, host: any AidenHomeHost) async {
         guard host.server?.supportsChatReadState == true,
-              let index = chats.firstIndex(where: { $0.id == chatID }), chats[index].unread,
-              let context = try? host.homeContext() else { return }
+            let index = chats.firstIndex(where: { $0.id == chatID }), chats[index].unread,
+            let context = try? host.homeContext()
+        else { return }
         let before = chats[index]
         let supportsMessagesWindow = host.server?.features.contains(AidenServer.chatMessagesWindowFeature) == true
         let viewed = viewStamp(chatID)
@@ -125,11 +132,14 @@ final class AidenHomeModel {
         let optimistic = chats[index]
         persistCurrentSummaries(changedID: chatID, readThrough: optimistic.inbox)
         do {
-            try await host.homeClient(for: context).markInboxRead(through: before, supportsMessagesWindow: supportsMessagesWindow)
+            try await host.homeClient(for: context).markInboxRead(
+                through: before, supportsMessagesWindow: supportsMessagesWindow)
         } catch {
-            await rollBack(chatID: chatID, optimistic: optimistic, before: before, viewed: viewed, context: context, host: host)
+            await rollBack(
+                chatID: chatID, optimistic: optimistic, before: before, viewed: viewed, context: context, host: host)
             guard host.holdsHomeContext(context) else { return }
-            inboxNotice = AidenInboxNotice(message: String(localized: "Couldn’t mark that chat read. Try again once your computer is reachable."))
+            inboxNotice = AidenInboxNotice(
+                message: String(localized: "Couldn’t mark that chat read. Try again once your computer is reachable."))
             return
         }
         settleRead(chatID: chatID, readThrough: optimistic, context: context, host: host)
@@ -148,7 +158,8 @@ final class AidenHomeModel {
         host: any AidenHomeHost
     ) {
         guard host.holdsHomeContext(context), contentContext == context,
-              let index = chats.firstIndex(where: { $0.id == chatID }) else { return }
+            let index = chats.firstIndex(where: { $0.id == chatID })
+        else { return }
         if let settledTriage { chats[index] = settledTriage(chats[index]) }
         if readThrough.inbox.coversReply(in: chats[index].inbox), chats[index].unread {
             chats[index].unread = false
@@ -161,7 +172,10 @@ final class AidenHomeModel {
             // A list page is on its way. Saving now would take the cache's
             // authority from that page and lose its other rows, so the read
             // is only recorded here and `load` lays it over the page's row.
-            localSummaryEdits[chatID] = (nextSummaryCacheGeneration(), localSummaryEdits[chatID]?.token ?? 0, chats[index], false, boundary, localSummaryEdits[chatID]?.triageOnly ?? false, localSummaryEdits[chatID]?.wholeGeneration ?? 0)
+            localSummaryEdits[chatID] = (
+                nextSummaryCacheGeneration(), localSummaryEdits[chatID]?.token ?? 0, chats[index], false, boundary,
+                localSummaryEdits[chatID]?.triageOnly ?? false, localSummaryEdits[chatID]?.wholeGeneration ?? 0
+            )
             summariesETag = nil
         }
     }
@@ -202,7 +216,8 @@ final class AidenHomeModel {
     ) async -> Bool {
         let offersUndo = undoRevision == nil
         guard let index = chats.firstIndex(where: { $0.id == chatID }),
-              let context = try? host.homeContext() else { return false }
+            let context = try? host.homeContext()
+        else { return false }
         let before = chats[index]
         let supportsMessagesWindow = host.server?.features.contains(AidenServer.chatMessagesWindowFeature) == true
         let viewed = viewStamp(chatID)
@@ -229,14 +244,17 @@ final class AidenHomeModel {
             )
         } catch {
             endWrite(chatID)
-            await rollBack(chatID: chatID, optimistic: optimistic, before: before, viewed: viewed, triageOnly: true, context: context, host: host)
+            await rollBack(
+                chatID: chatID, optimistic: optimistic, before: before, viewed: viewed, triageOnly: true,
+                context: context, host: host)
             guard host.holdsHomeContext(context) else { return false }
             let conflict = (error as? AidenRemoteClientError)?.isRevisionConflict == true
-            inboxNotice = AidenInboxNotice(message: !conflict
-                ? String(localized: "Couldn’t update that chat. It’s back where it was.")
-                : offersUndo
-                ? String(localized: "That chat changed on another device. The Inbox is up to date now.")
-                : String(localized: "That chat changed since, so Undo left it as it is."))
+            inboxNotice = AidenInboxNotice(
+                message: !conflict
+                    ? String(localized: "Couldn’t update that chat. It’s back where it was.")
+                    : offersUndo
+                        ? String(localized: "That chat changed on another device. The Inbox is up to date now.")
+                        : String(localized: "That chat changed since, so Undo left it as it is."))
             if conflict { await load(host: host) }
             return false
         }
@@ -256,9 +274,11 @@ final class AidenHomeModel {
         if isShown() {
             if let index = chats.firstIndex(where: { $0.id == chatID }) {
                 chats[index] = settled(chats[index])
-                persistCurrentSummaries(changedID: chatID, triageOnly: true, readThrough: alsoMarkRead ? before.inbox : nil)
+                persistCurrentSummaries(
+                    changedID: chatID, triageOnly: true, readThrough: alsoMarkRead ? before.inbox : nil)
                 if offersUndo, !retried, let undo = AidenInbox.undo(of: change, before: before, now: now) {
-                    inboxNotice = AidenInboxNotice(message: change.confirmation, undo: undo, chatID: chatID, revision: result.revision)
+                    inboxNotice = AidenInboxNotice(
+                        message: change.confirmation, undo: undo, chatID: chatID, revision: result.revision)
                 }
             }
         } else {
@@ -271,7 +291,8 @@ final class AidenHomeModel {
             // should also take the read, whichever Mac is shown now.
             do {
                 try await client.markInboxRead(through: before, supportsMessagesWindow: supportsMessagesWindow)
-                settleRead(chatID: chatID, readThrough: optimistic, settledTriage: settled, context: context, host: host)
+                settleRead(
+                    chatID: chatID, readThrough: optimistic, settledTriage: settled, context: context, host: host)
             } catch {
                 if viewStamp(chatID) == viewed {
                     let wasUnread = before.unread
@@ -315,8 +336,13 @@ final class AidenHomeModel {
         do {
             return (try await client.setChatTriage(chatId: chatID, change: change, ifRevision: ifRevision), false)
         } catch let error as AidenRemoteClientError {
-            guard retriesConflict, let current = error.conflictingRevision, host.holdsHomeContext(context) else { throw error }
-            return (try await client.setChatTriage(chatId: chatID, change: change, ifRevision: current, idempotencyKey: UUID()), true)
+            guard retriesConflict, let current = error.conflictingRevision, host.holdsHomeContext(context) else {
+                throw error
+            }
+            return (
+                try await client.setChatTriage(
+                    chatId: chatID, change: change, ifRevision: current, idempotencyKey: UUID()), true
+            )
         }
     }
 
@@ -336,7 +362,8 @@ final class AidenHomeModel {
         let restoresUnread = viewStamp(chatID) == viewed
         if host.holdsHomeContext(context), contentContext == context {
             guard let index = chats.firstIndex(where: { $0.id == chatID }) else { return }
-            let restored = AidenInbox.rollingBack(chats[index], optimistic: optimistic, before: before, restoresUnread: restoresUnread)
+            let restored = AidenInbox.rollingBack(
+                chats[index], optimistic: optimistic, before: before, restoresUnread: restoresUnread)
             guard restored != chats[index] else { return }
             chats[index] = restored
             persistCurrentSummaries(changedID: chatID, triageOnly: triageOnly)
@@ -371,23 +398,32 @@ final class AidenHomeModel {
         persistCurrentSummaries(changedID: chat.id)
     }
 
-    private func persistCurrentSummaries(changedID: String, activityOnly: Bool = false, triageOnly: Bool = false, readThrough: AidenChatInboxSignals? = nil) {
+    private func persistCurrentSummaries(
+        changedID: String, activityOnly: Bool = false, triageOnly: Bool = false,
+        readThrough: AidenChatInboxSignals? = nil
+    ) {
         guard let context = contentContext else { return }
         let snapshot = AidenChatCache.SummarySnapshot(summaries: chats, nextCursor: nextChatCursor)
         let generation = nextSummaryCacheGeneration()
         let writeToken = chatCache.reserveSummaryWrite(instanceId: context.instanceId)
         let pending = localSummaryEdits[changedID]
-        let onlyActivity = activityOnly && !(pending.map { $0.generation > persistedLocalGeneration && !$0.activityOnly } ?? false)
-        localSummaryEdits[changedID] = (generation, writeToken, chats.first(where: { $0.id == changedID }), onlyActivity, readThrough, triageOnly, !activityOnly && !triageOnly && readThrough == nil ? generation : pending?.wholeGeneration ?? 0)
+        let onlyActivity =
+            activityOnly && !(pending.map { $0.generation > persistedLocalGeneration && !$0.activityOnly } ?? false)
+        localSummaryEdits[changedID] = (
+            generation, writeToken, chats.first(where: { $0.id == changedID }), onlyActivity, readThrough, triageOnly,
+            !activityOnly && !triageOnly && readThrough == nil ? generation : pending?.wholeGeneration ?? 0
+        )
         summariesETag = nil
         let editTokens = localSummaryEdits.filter { $0.value.generation > persistedLocalGeneration }.mapValues(\.token)
         let changedIDs = Set(editTokens.keys)
-        let activityOnlyIDs = Set(localSummaryEdits.filter { $0.value.activityOnly && changedIDs.contains($0.key) }.keys)
+        let activityOnlyIDs = Set(
+            localSummaryEdits.filter { $0.value.activityOnly && changedIDs.contains($0.key) }.keys)
         Task {
             let accepted = try? await chatCache.saveChatSummaries(
                 snapshot,
                 instanceId: context.instanceId,
-                generation: generation, writeToken: writeToken, preservingCursor: true, changedIDs: changedIDs, editTokens: editTokens, activityOnlyIDs: activityOnlyIDs
+                generation: generation, writeToken: writeToken, preservingCursor: true, changedIDs: changedIDs,
+                editTokens: editTokens, activityOnlyIDs: activityOnlyIDs
             )
             if accepted == true, contentContext == context {
                 persistedLocalGeneration = max(persistedLocalGeneration, generation)
@@ -435,11 +471,13 @@ final class AidenHomeModel {
         )
         let generation = nextSummaryCacheGeneration()
         do {
-            guard try await chatCache.saveChatSummaries(
-                snapshot,
-                instanceId: instanceId,
-                generation: generation, writeToken: writeToken
-            ) else { throw CancellationError() }
+            guard
+                try await chatCache.saveChatSummaries(
+                    snapshot,
+                    instanceId: instanceId,
+                    generation: generation, writeToken: writeToken
+                )
+            else { throw CancellationError() }
         } catch {
             paginationState = .failed(error.localizedDescription)
             throw error
@@ -449,7 +487,8 @@ final class AidenHomeModel {
         // Publish the actual admitted page, including partial-deletion filtering
         // and any newer cross-owner detail updates that followed admission.
         chats = state.snapshot?.summaries ?? []
-        for (id, edit) in localSummaryEdits where edit.token > max(state.fullToken, state.rowTokens[id] ?? 0) || writesOut[id] != nil {
+        for (id, edit) in localSummaryEdits
+        where edit.token > max(state.fullToken, state.rowTokens[id] ?? 0) || writesOut[id] != nil {
             if edit.triageOnly, let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary {
                 if (row.inbox.triageRevision ?? 0) >= (chats[index].inbox.triageRevision ?? 0) {
                     chats[index].inbox.pinnedAt = row.inbox.pinnedAt
@@ -458,9 +497,13 @@ final class AidenHomeModel {
                     chats[index].inbox.triageRevision = row.inbox.triageRevision
                     chats[index].inbox.invalidateHostPlacement()
                 }
-                if let boundary = edit.readThrough, boundary.coversReply(in: chats[index].inbox) { chats[index].unread = false }
+                if let boundary = edit.readThrough, boundary.coversReply(in: chats[index].inbox) {
+                    chats[index].unread = false
+                }
             } else if edit.activityOnly {
-                if let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary { chats[index].activity = row.activity }
+                if let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary {
+                    chats[index].activity = row.activity
+                }
             } else {
                 chats.removeAll { $0.id == id }
                 if let row = edit.summary { chats.append(row) }
@@ -482,7 +525,8 @@ final class AidenHomeModel {
         let isConnected = host.connectionState == .connected
         let requestEditGeneration = summaryCacheGeneration
         let plan = AidenHomeLoadPlan(installation: host.homeInstallation)
-        let writeToken = isConnected && plan.loadsChats
+        let writeToken =
+            isConnected && plan.loadsChats
             ? chatCache.reserveSummaryWrite(instanceId: context.instanceId)
             : 0
         if isConnected && plan.loadsChats { latestSummaryRequestToken = writeToken }
@@ -490,7 +534,10 @@ final class AidenHomeModel {
         await enter(context, loadsChats: plan.loadsChats, host: host)
         if !plan.loadsChats { clearChatList() }
         if !plan.loadsScheduledTasks { scheduledTasks = [] }
-        if !plan.loadsUsage { usage = nil; usageLoadFailed = false }
+        if !plan.loadsUsage {
+            usage = nil
+            usageLoadFailed = false
+        }
         guard isConnected else { return }
         guard !plan.loadsChats || latestSummaryRequestToken == writeToken else { return }
         loadingAttempt = attempt
@@ -534,13 +581,16 @@ final class AidenHomeModel {
             case .success(let loadedPage):
                 if let loadedPage {
                     do {
-                        guard try await admitFirstPage(
-                            AidenChatCache.SummarySnapshot(summaries: loadedPage.summaries, nextCursor: loadedPage.nextCursor),
-                            context: context,
-                            writeToken: writeToken,
-                            requestEditGeneration: requestEditGeneration,
-                            isWanted: { self.loadingAttempt == attempt && host.holdsHomeContext(context) }
-                        ) != .stale else { return }
+                        guard
+                            try await admitFirstPage(
+                                AidenChatCache.SummarySnapshot(
+                                    summaries: loadedPage.summaries, nextCursor: loadedPage.nextCursor),
+                                context: context,
+                                writeToken: writeToken,
+                                requestEditGeneration: requestEditGeneration,
+                                isWanted: { self.loadingAttempt == attempt && host.holdsHomeContext(context) }
+                            ) != .stale
+                        else { return }
                         summariesETag = nil
                         chatListLoadState = .loaded
                         prefetchRecentTranscripts(client: client, context: context, host: host)
@@ -640,7 +690,8 @@ final class AidenHomeModel {
         do {
             let client = try host.probeClient()
             let advertised = host.server?.supportsChatSummaries == true
-            let ifNoneMatch = (!walkingPages && chatListLoadState == .loaded && localSummaryEdits.isEmpty) ? summariesETag : nil
+            let ifNoneMatch =
+                (!walkingPages && chatListLoadState == .loaded && localSummaryEdits.isEmpty) ? summariesETag : nil
             let conditionalFirst = try await client.preferredChatSummariesConditional(
                 advertised: advertised,
                 ifNoneMatch: ifNoneMatch
@@ -708,7 +759,9 @@ final class AidenHomeModel {
         var walked = AidenChatCache.SummarySnapshot(summaries: first.summaries, nextCursor: first.nextCursor)
         var latest = first
         var pagesRead = 1
-        while pagesRead < AidenInboxPollPolicy.coldStartPageLimit, needsThePerson(latest), let cursor = latest.nextCursor {
+        while pagesRead < AidenInboxPollPolicy.coldStartPageLimit, needsThePerson(latest),
+            let cursor = latest.nextCursor
+        {
             do {
                 let next = try await client.chatSummaries(cursor: cursor)
                 walked = AidenChatCache.SummarySnapshot(
@@ -765,21 +818,23 @@ final class AidenHomeModel {
         modelCatalog = nil
         modelCatalogETag = nil
         if loadsChats,
-           let cached = await chatCache.loadChatSummaries(instanceId: context.instanceId),
-           host.holdsHomeContext(context), contentContext == context,
-           latestSummaryRequestToken == hydrationToken {
+            let cached = await chatCache.loadChatSummaries(instanceId: context.instanceId),
+            host.holdsHomeContext(context), contentContext == context,
+            latestSummaryRequestToken == hydrationToken
+        {
             chats = cached.summaries
             nextChatCursor = cached.nextCursor
         }
         if modelCatalog == nil,
-           let cachedCatalog = await readSnapshotCache.load(
-               AidenModelCatalog.self,
-               key: AidenReadSnapshotKey.modelCatalog,
-               instanceId: context.instanceId,
-               deviceId: context.deviceId
-           ),
-           modelCatalog == nil,
-           host.holdsHomeContext(context), contentContext == context {
+            let cachedCatalog = await readSnapshotCache.load(
+                AidenModelCatalog.self,
+                key: AidenReadSnapshotKey.modelCatalog,
+                instanceId: context.instanceId,
+                deviceId: context.deviceId
+            ),
+            modelCatalog == nil,
+            host.holdsHomeContext(context), contentContext == context
+        {
             modelCatalog = cachedCatalog.payload
             modelCatalogETag = cachedCatalog.etag
         }
@@ -822,7 +877,8 @@ final class AidenHomeModel {
             let editIsNewer = edit.token > max(state.fullToken, state.rowTokens[id] ?? 0)
             if edit.triageOnly || edit.readThrough != nil {
                 guard var pageRow = loadedPage.summaries.first(where: { $0.id == id }),
-                      let index = chats.firstIndex(where: { $0.id == id }) else { continue }
+                    let index = chats.firstIndex(where: { $0.id == id })
+                else { continue }
                 // Keep a newer detail or a write from another home model.
                 if max(state.fullToken, state.rowTokens[id] ?? 0) > max(writeToken, edit.token) {
                     pageRow = chats[index]
@@ -831,7 +887,8 @@ final class AidenHomeModel {
                 // Triage keeps that admission's provenance, but a distinct
                 // reply at the same millisecond is outside its read boundary.
                 if edit.wholeGeneration > requestEditGeneration, let admitted = edit.summary,
-                   admitted.inbox.coversReply(in: pageRow.inbox) {
+                    admitted.inbox.coversReply(in: pageRow.inbox)
+                {
                     pageRow = admitted
                 }
                 // A triage or read edit owns its fields. Keep the
@@ -855,7 +912,9 @@ final class AidenHomeModel {
             }
             guard editIsNewer else { continue }
             if edit.activityOnly {
-                if let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary { chats[index].activity = row.activity }
+                if let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary {
+                    chats[index].activity = row.activity
+                }
             } else {
                 chats.removeAll { $0.id == id }
                 if let row = edit.summary { chats.append(row) }
@@ -864,7 +923,8 @@ final class AidenHomeModel {
         chats.sort(by: AidenChatSummaryPage.areInCanonicalOrder)
         for id in readOverPage {
             let readThrough = localSummaryEdits[id]?.readThrough
-            persistCurrentSummaries(changedID: id, triageOnly: localSummaryEdits[id]?.triageOnly ?? false, readThrough: readThrough)
+            persistCurrentSummaries(
+                changedID: id, triageOnly: localSummaryEdits[id]?.triageOnly ?? false, readThrough: readThrough)
         }
         return saved ? .saved : .turnedAway
     }
@@ -884,15 +944,17 @@ final class AidenHomeModel {
     /// A saved transcript for a Recents row, so opening it is immediate.
     func cachedWorkspaceChat(id: String, workspaceId: String, instanceId: String) async -> AidenChat? {
         guard let cached = await chatCache.loadChat(instanceId: instanceId, chatId: id),
-              !cached.isBotChat,
-              cached.workspaceId == workspaceId else { return nil }
+            !cached.isBotChat,
+            cached.workspaceId == workspaceId
+        else { return nil }
         return await chatCache.presenting(cached, instanceId: instanceId)
     }
 
     /// For the Inbox, whose reads are polls rather than a `load`.
     func prefetchRecentTranscripts(host: any AidenHomeHost) {
         guard let context = contentContext, host.holdsHomeContext(context),
-              let client = try? host.homeClient(for: context) else { return }
+            let client = try? host.homeClient(for: context)
+        else { return }
         prefetchRecentTranscripts(client: client, context: context, host: host)
     }
 
@@ -916,14 +978,19 @@ final class AidenHomeModel {
                 guard !Task.isCancelled, host.holdsHomeContext(context) else { return }
                 // Revisions compare exactly; saved dates lose sub-second precision.
                 if let cached = await cache.loadChat(instanceId: context.instanceId, chatId: summary.id),
-                   cached.revision == summary.revision { continue }
+                    cached.revision == summary.revision
+                {
+                    continue
+                }
                 let writeToken = cache.reserveChatWrite()
                 guard let chat = try? await client.chat(id: summary.id),
-                      chat.id == summary.id, !chat.isBotChat,
-                      !Task.isCancelled, host.holdsHomeContext(context) else { continue }
+                    chat.id == summary.id, !chat.isBotChat,
+                    !Task.isCancelled, host.holdsHomeContext(context)
+                else { continue }
                 // The list row stays as the Mac sent it: a prefetch is not a
                 // view, so unread and attention state must survive.
-                _ = try? await cache.saveFetchedChat(chat, instanceId: context.instanceId, writeToken: writeToken, updatesSummary: false)
+                _ = try? await cache.saveFetchedChat(
+                    chat, instanceId: context.instanceId, writeToken: writeToken, updatesSummary: false)
             }
         }
     }
@@ -934,10 +1001,11 @@ final class AidenHomeModel {
 
     func loadMoreChats(host: any AidenHomeHost) async {
         guard case .loaded = chatListLoadState,
-              paginationState != .loading,
-              nextChatCursor != nil,
-              let context = contentContext,
-              host.holdsHomeContext(context) else { return }
+            paginationState != .loading,
+            nextChatCursor != nil,
+            let context = contentContext,
+            host.holdsHomeContext(context)
+        else { return }
         func isCurrent() -> Bool { host.holdsHomeContext(context) && contentContext == context }
         paginationState = .loading
         // A page read from under the list can't be saved over it. A poll landing
@@ -994,7 +1062,9 @@ protocol AidenHomeHost: AnyObject {
 extension AidenRemoteCoordinator: AidenHomeHost {
     var homeInstallation: AidenInstallation? { installationStore.activeInstallation }
     func homeContext() throws -> AidenRemoteRequestContext { try requestContext() }
-    func homeClient(for context: AidenRemoteRequestContext) throws -> AidenRemoteClient { try remoteClient(for: context) }
+    func homeClient(for context: AidenRemoteRequestContext) throws -> AidenRemoteClient {
+        try remoteClient(for: context)
+    }
     func holdsHomeContext(_ context: AidenRemoteRequestContext) -> Bool { isCurrent(context) }
 }
 

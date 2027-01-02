@@ -24,7 +24,8 @@ final class AidenTabSwitchProbe: NSObject {
     /// How long the frames after a switch are watched for late ones.
     static let watchWindow: CFTimeInterval = 0.7
 
-    private let signposter = OSSignposter(subsystem: AidenTabSwitchProbe.subsystem, category: AidenTabSwitchProbe.category)
+    private let signposter = OSSignposter(
+        subsystem: AidenTabSwitchProbe.subsystem, category: AidenTabSwitchProbe.category)
     private let watchesFrames = UserDefaults.standard.bool(forKey: "AidenTabSwitchProbe")
 
     private struct Run {
@@ -51,7 +52,9 @@ final class AidenTabSwitchProbe: NSObject {
 
         // After Core Animation's own commit observer (order 2 000 000), so
         // this fires once the switch has been drawn and handed over.
-        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 3_000_000) { _, _ in
+        let observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 3_000_000
+        ) { _, _ in
             MainActor.assumeIsolated { AidenTabSwitchProbe.shared.committed() }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
@@ -83,7 +86,10 @@ final class AidenTabSwitchProbe: NSObject {
             run.longestGap = now - run.start
             self.run = run
             if !watchesFrames {
-                signposter.emitEvent(Self.measurementName, "tab=\(run.tab, privacy: .public) commit_ms=\((committed - run.start) * 1000, format: .fixed(precision: 1)) first_frame_ms=\((now - run.start) * 1000, format: .fixed(precision: 1))")
+                signposter.emitEvent(
+                    Self.measurementName,
+                    "tab=\(run.tab, privacy: .public) commit_ms=\((committed - run.start) * 1000, format: .fixed(precision: 1)) first_frame_ms=\((now - run.start) * 1000, format: .fixed(precision: 1))"
+                )
                 return finish()
             }
         } else if let last = run.lastFrame {
@@ -96,7 +102,10 @@ final class AidenTabSwitchProbe: NSObject {
         run.lastFrame = now
         self.run = run
         guard now - run.start >= Self.watchWindow, let first = run.firstFrame else { return }
-        signposter.emitEvent(Self.measurementName, "tab=\(run.tab, privacy: .public) commit_ms=\((committed - run.start) * 1000, format: .fixed(precision: 1)) first_frame_ms=\((first - run.start) * 1000, format: .fixed(precision: 1)) longest_gap_ms=\(run.longestGap * 1000, format: .fixed(precision: 1)) late_frames=\(run.lateFrames) frames=\(run.frames)")
+        signposter.emitEvent(
+            Self.measurementName,
+            "tab=\(run.tab, privacy: .public) commit_ms=\((committed - run.start) * 1000, format: .fixed(precision: 1)) first_frame_ms=\((first - run.start) * 1000, format: .fixed(precision: 1)) longest_gap_ms=\(run.longestGap * 1000, format: .fixed(precision: 1)) late_frames=\(run.lateFrames) frames=\(run.frames)"
+        )
         finish()
     }
 

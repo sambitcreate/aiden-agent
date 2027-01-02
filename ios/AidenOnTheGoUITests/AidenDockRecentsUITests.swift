@@ -38,7 +38,8 @@ final class AidenDockRecentsUITests: XCTestCase {
             XCTAssertFalse(row(4, in: app).exists, "The recents list more than four")
             // The list sits above the dock, on the screen, and the dock stays in reach.
             let dock = AidenStateMatrix.dock(in: app)
-            XCTAssertTrue(AidenStateMatrix.window(of: app).frame.contains(recents.frame), "The recents run off the window")
+            XCTAssertTrue(
+                AidenStateMatrix.window(of: app).frame.contains(recents.frame), "The recents run off the window")
             XCTAssertLessThanOrEqual(recents.frame.maxY, dock.frame.minY + 1, "The recents cover the dock")
             XCTAssertTrue(AidenStateMatrix.dockTab("Workspaces", in: app).isSelected)
             AidenStateMatrix.capture("dock-recents-\(appearance.rawValue)", in: self)
@@ -93,7 +94,8 @@ final class AidenDockRecentsUITests: XCTestCase {
         // With a page over the list the tab goes back, as a tab bar does.
         AidenStateMatrix.dockTab("Workspaces", in: app).tap()
 
-        XCTAssertTrue(app.navigationBars["Workspaces"].waitForExistence(timeout: 10), "The tab didn't go back to its list")
+        XCTAssertTrue(
+            app.navigationBars["Workspaces"].waitForExistence(timeout: 10), "The tab didn't go back to its list")
         XCTAssertFalse(recents.exists, "Going back to the list opened the recents")
         app.terminate()
     }
@@ -107,7 +109,8 @@ final class AidenDockRecentsUITests: XCTestCase {
         action.tap()
 
         XCTAssertTrue(AidenStateMatrix.dockRecents(in: app).waitForNonExistence(timeout: 5), "The recents stayed up")
-        XCTAssertTrue(app.buttons["newchat.start"].waitForExistence(timeout: 10), "New workspace chat didn't open New chat")
+        XCTAssertTrue(
+            app.buttons["newchat.start"].waitForExistence(timeout: 10), "New workspace chat didn't open New chat")
         let workspaces = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'newchat.choice.workspace.'"))
         XCTAssertTrue(workspaces.firstMatch.waitForExistence(timeout: 10), "New chat offered no workspace")
         XCTAssertTrue(workspaces.firstMatch.isSelected, "New workspace chat didn't start on the latest workspace")

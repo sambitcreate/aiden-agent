@@ -70,10 +70,12 @@ struct AidenBotHatchView: View {
 
     private var background: some View {
         let wash = Color(aidenHex: AidenBotTint.washHex(avatar.color, palette: palette, isDark: colorScheme == .dark))
-        return LinearGradient(colors: [wash, AidenSettingsTokens.pageBackground(palette)], startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: avatar)
-            .accessibilityHidden(true)
+        return LinearGradient(
+            colors: [wash, AidenSettingsTokens.pageBackground(palette)], startPoint: .top, endPoint: .bottom
+        )
+        .ignoresSafeArea()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: avatar)
+        .accessibilityHidden(true)
     }
 
     private var topBar: some View {
@@ -181,10 +183,12 @@ struct AidenBotHatchView: View {
                     .accessibilityHidden(true)
             }
             .accessibilityElement(children: .combine)
-            AidenBotSemanticAvatarView(avatar: .recipe(avatar), name: name, size: min(heroSize, 200), isDecorative: true)
-                .id("\(avatar.shape.rawValue)-\(avatar.color.rawValue)")
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
-                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: avatar)
+            AidenBotSemanticAvatarView(
+                avatar: .recipe(avatar), name: name, size: min(heroSize, 200), isDecorative: true
+            )
+            .id("\(avatar.shape.rawValue)-\(avatar.color.rawValue)")
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: avatar)
             heading(AidenBotHatchCopy.title(name: name), detail: AidenBotHatchCopy.intro)
             AidenBotLookPicker(selection: $avatar)
         }
@@ -205,7 +209,9 @@ struct AidenBotHatchView: View {
                     .onSubmit(primaryTapped)
                     .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                     .frame(minHeight: 56)
-                    .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+                    .background(
+                        AidenSettingsTokens.cardFill(palette),
+                        in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
                 Text(AidenBotHatchCopy.nameFooter)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
@@ -284,7 +290,8 @@ struct AidenBotHatchView: View {
     /// The new Bot small, in its look, over the step's question.
     private func stepHeader(title: String) -> some View {
         VStack(spacing: AidenSpacing.m) {
-            AidenBotSemanticAvatarView(avatar: .recipe(avatar), name: name, size: min(stepAvatarSize, 120), isDecorative: true)
+            AidenBotSemanticAvatarView(
+                avatar: .recipe(avatar), name: name, size: min(stepAvatarSize, 120), isDecorative: true)
             heading(title, detail: nil)
         }
         .padding(.top, AidenSpacing.xl)

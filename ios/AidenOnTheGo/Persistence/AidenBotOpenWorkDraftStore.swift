@@ -23,7 +23,8 @@ final class AidenBotOpenWorkDraftStore {
 
     init(root: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        self.root = root ?? AidenBotJournal.appSupportDirectory("AidenOnTheGo/OpenWorkDrafts-v1", fileManager: fileManager)
+        self.root =
+            root ?? AidenBotJournal.appSupportDirectory("AidenOnTheGo/OpenWorkDrafts-v1", fileManager: fileManager)
         prepareExistingStorage()
     }
 
@@ -33,12 +34,14 @@ final class AidenBotOpenWorkDraftStore {
     }
 
     func load(_ scope: Scope) throws -> State? {
-        guard let state: State = try AidenBotJournal.read(
-            fileURL(scope),
-            scope: scope,
-            maximumBytes: maximumBytes,
-            fileManager: fileManager
-        ) else { return nil }
+        guard
+            let state: State = try AidenBotJournal.read(
+                fileURL(scope),
+                scope: scope,
+                maximumBytes: maximumBytes,
+                fileManager: fileManager
+            )
+        else { return nil }
         guard (state.draft == nil) == (state.draftRevision == nil) else {
             throw AidenRemoteClientError.invalidResponse
         }
@@ -46,14 +49,17 @@ final class AidenBotOpenWorkDraftStore {
         if let attempt = state.attempt {
             try attempt.mutation.validate()
             if let itemID = attempt.itemID { try AidenOpenWorkWire.id(itemID) }
-            guard attempt.mutation.id == nil || attempt.mutation.id == attempt.itemID else { throw AidenRemoteClientError.invalidResponse }
+            guard attempt.mutation.id == nil || attempt.mutation.id == attempt.itemID else {
+                throw AidenRemoteClientError.invalidResponse
+            }
         }
         return state
     }
 
     func save(_ state: State, scope: Scope, settling mutationID: UUID? = nil) throws {
         if let existing = try load(scope)?.attempt, existing != state.attempt,
-           existing.mutation.mutationId != mutationID {
+            existing.mutation.mutationId != mutationID
+        {
             // A second window cannot overwrite another window’s unresolved command.
             throw AidenRemoteClientError.invalidResponse
         }
@@ -69,7 +75,8 @@ final class AidenBotOpenWorkDraftStore {
     }
 
     func purge(instanceID: String) {
-        try? fileManager.removeItem(at: root.appending(path: AidenBotJournal.digest(instanceID), directoryHint: .isDirectory))
+        try? fileManager.removeItem(
+            at: root.appending(path: AidenBotJournal.digest(instanceID), directoryHint: .isDirectory))
     }
 
     func fileURL(_ scope: Scope) -> URL {

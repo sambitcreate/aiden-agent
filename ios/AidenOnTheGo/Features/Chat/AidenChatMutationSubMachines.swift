@@ -188,10 +188,11 @@ struct AidenContinueInNewChatAttemptMachine: Equatable {
         makeKey: () -> UUID = UUID.init
     ) -> AidenContinueInNewChatAttempt {
         if let existing = retained,
-           existing.context == context,
-           existing.chatId == chatId,
-           existing.revision == revision,
-           existing.workspaceId == workspaceId {
+            existing.context == context,
+            existing.chatId == chatId,
+            existing.revision == revision,
+            existing.workspaceId == workspaceId
+        {
             return existing
         }
         let attempt = AidenContinueInNewChatAttempt(
@@ -249,11 +250,12 @@ struct AidenApprovalSnapshotFence: Equatable {
         isInFlightContextLive: Bool
     ) -> Token? {
         if isFallback,
-           let read = inFlight,
-           read.streamID == streamID,
-           isInFlightContextLive,
-           read.expectedApproval == pendingApproval,
-           read.expectedState == streamState {
+            let read = inFlight,
+            read.streamID == streamID,
+            isInFlightContextLive,
+            read.expectedApproval == pendingApproval,
+            read.expectedState == streamState
+        {
             return nil
         }
         generation &+= 1

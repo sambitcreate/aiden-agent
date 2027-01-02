@@ -76,7 +76,8 @@ enum AidenRunsSummaryPolicy {
     /// newest first.
     static func ordered(_ rows: [Row]) -> [Row] {
         rows.sorted { lhs, rhs in
-            let left = rank(lhs), right = rank(rhs)
+            let left = rank(lhs)
+            let right = rank(rhs)
             if left != right { return left < right }
             return lhs.updatedAt > rhs.updatedAt
         }
@@ -86,7 +87,8 @@ enum AidenRunsSummaryPolicy {
         let title = String(localized: "\(rows.count) runs on \(machineName)")
         let waiting = rows.filter(needsYou).count
         guard waiting > 0 else { return (title, nil) }
-        let trailing = waiting == 1
+        let trailing =
+            waiting == 1
             ? String(localized: "1 needs you")
             : String(localized: "\(waiting) need you")
         return (title, trailing)

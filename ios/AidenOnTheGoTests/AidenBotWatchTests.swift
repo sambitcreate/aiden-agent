@@ -28,7 +28,10 @@ private actor WatchHost: AidenBotWatchTransport {
     var enabledReceipts: [UUID: (AidenBotWatchActionRequest, AidenBotWatch)] = [:]
     var replayError: Error?
 
-    init(list: AidenBotWatchList, sources: AidenBotWatchSources) { self.list = list; self.sources = sources }
+    init(list: AidenBotWatchList, sources: AidenBotWatchSources) {
+        self.list = list
+        self.sources = sources
+    }
     func setList(_ value: AidenBotWatchList) { list = value }
     func queueSave(_ value: Result<AidenBotWatch, Error>) { saveResults.append(value) }
     func failReads(_ error: Error?) { readError = error }
@@ -50,10 +53,22 @@ private actor WatchHost: AidenBotWatchTransport {
     func holdRead() { holdNextRead = true }
     func holdSave() { holdNextSave = true }
     func holdAction() { holdNextAction = true }
-    func releaseAction(_ result: Result<AidenBotWatch, Error>) { heldAction?.resume(with: result); heldAction = nil }
-    func releaseSave(_ value: AidenBotWatch) { heldSave?.resume(returning: value); heldSave = nil }
-    func denyHeldSave(_ error: Error) { heldSave?.resume(throwing: error); heldSave = nil }
-    func releaseRead(_ value: AidenBotWatchList) { heldRead?.resume(returning: value); heldRead = nil }
+    func releaseAction(_ result: Result<AidenBotWatch, Error>) {
+        heldAction?.resume(with: result)
+        heldAction = nil
+    }
+    func releaseSave(_ value: AidenBotWatch) {
+        heldSave?.resume(returning: value)
+        heldSave = nil
+    }
+    func denyHeldSave(_ error: Error) {
+        heldSave?.resume(throwing: error)
+        heldSave = nil
+    }
+    func releaseRead(_ value: AidenBotWatchList) {
+        heldRead?.resume(returning: value)
+        heldRead = nil
+    }
     func botWatches(botId: String) async throws -> AidenBotWatchList {
         reads += 1
         if holdNextRead {
@@ -63,7 +78,10 @@ private actor WatchHost: AidenBotWatchTransport {
         if let readError { throw readError }
         return list
     }
-    func discoverBotWatchSources(botId: String) async throws -> AidenBotWatchSources { discoveries += 1; return sources }
+    func discoverBotWatchSources(botId: String) async throws -> AidenBotWatchSources {
+        discoveries += 1
+        return sources
+    }
     func saveBotWatch(botId: String, id: String?, request: AidenBotWatchSaveRequest) async throws -> AidenBotWatch {
         saves.append((id, request))
         if let replayError { throw replayError }
@@ -78,7 +96,9 @@ private actor WatchHost: AidenBotWatchTransport {
         guard !saveResults.isEmpty else { throw URLError(.networkConnectionLost) }
         return try saveResults.removeFirst().get()
     }
-    func setBotWatchEnabled(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatch {
+    func setBotWatchEnabled(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatch
+    {
         actions.append(("enabled", request))
         if let replayError { throw replayError }
         if let (original, receipt) = enabledReceipts[request.mutationId] {
@@ -92,7 +112,9 @@ private actor WatchHost: AidenBotWatchTransport {
         guard let actionResult else { throw URLError(.networkConnectionLost) }
         return try actionResult.get()
     }
-    func removeBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatchRemoval {
+    func removeBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatchRemoval
+    {
         actions.append(("delete", request))
         guard let removal else { throw URLError(.networkConnectionLost) }
         return removal
@@ -102,7 +124,9 @@ private actor WatchHost: AidenBotWatchTransport {
         guard let testResult else { throw URLError(.networkConnectionLost) }
         return testResult
     }
-    func runBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws -> AidenBotWatchRunResult {
+    func runBotWatch(botId: String, id: String, request: AidenBotWatchActionRequest) async throws
+        -> AidenBotWatchRunResult
+    {
         actions.append(("run", request))
         guard let runResult else { throw URLError(.networkConnectionLost) }
         return try runResult.get()
@@ -119,26 +143,45 @@ final class AidenBotWatchTests: XCTestCase {
         try AidenRemoteJSONDecoder.decode(type, from: JSONSerialization.data(withJSONObject: value))
     }
     private func watchObject(_ changes: [String: Any] = [:]) -> [String: Any] {
-        var value: [String: Any] = ["id": watchID, "botId": bot, "revision": "1", "name": "Important mail",
+        var value: [String: Any] = [
+            "id": watchID, "botId": bot, "revision": "1", "name": "Important mail",
             "prompt": "Summarize important messages", "templateId": "mail_messages",
             "condition": ["kind": "email", "unreadOnly": false], "everyMinutes": 30,
             "source": ["providerLabel": "Mail", "accountLabel": "Work", "resourceLabel": "Inbox"],
-            "enabled": true, "state": "waiting"]
+            "enabled": true, "state": "waiting",
+        ]
         value.merge(changes) { _, new in new }
         return value
     }
-    private var templates: [[String: Any]] { [
-        ["id": "mail_messages", "kind": "email", "title": "Mail messages", "description": "Watch messages.",
-         "available": true, "intervals": [15, 30, 60]],
-        ["id": "calendar_upcoming", "kind": "calendar", "title": "Upcoming calendar events", "description": "Watch events.",
-         "available": false, "unavailableReason": "Calendar cannot safely bind an exact account yet.", "intervals": [15, 30, 60]],
-    ] }
+    private var templates: [[String: Any]] {
+        [
+            [
+                "id": "mail_messages", "kind": "email", "title": "Mail messages", "description": "Watch messages.",
+                "available": true, "intervals": [15, 30, 60],
+            ],
+            [
+                "id": "calendar_upcoming", "kind": "calendar", "title": "Upcoming calendar events",
+                "description": "Watch events.",
+                "available": false, "unavailableReason": "Calendar cannot safely bind an exact account yet.",
+                "intervals": [15, 30, 60],
+            ],
+        ]
+    }
     private func list(_ rows: [[String: Any]]? = nil) throws -> AidenBotWatchList {
-        try decode(AidenBotWatchList.self, ["supported": true, "templates": templates, "watches": rows ?? [watchObject()]])
+        try decode(
+            AidenBotWatchList.self, ["supported": true, "templates": templates, "watches": rows ?? [watchObject()]])
     }
     private func sources() throws -> AidenBotWatchSources {
-        try decode(AidenBotWatchSources.self, ["choices": [["id": sourceID, "templateId": "mail_messages",
-            "providerLabel": "Mail", "accountLabel": "Work", "resourceLabel": "Inbox", "available": true]], "unavailableReasons": []])
+        try decode(
+            AidenBotWatchSources.self,
+            [
+                "choices": [
+                    [
+                        "id": sourceID, "templateId": "mail_messages",
+                        "providerLabel": "Mail", "accountLabel": "Work", "resourceLabel": "Inbox", "available": true,
+                    ]
+                ], "unavailableReasons": [],
+            ])
     }
     private func setup() async throws -> (AidenBotWatchModel, WatchHost) {
         let host = try WatchHost(list: list(), sources: sources())
@@ -147,8 +190,11 @@ final class AidenBotWatchTests: XCTestCase {
         return (model, host)
     }
     private func serverError(_ status: Int, _ code: String) throws -> AidenRemoteClientError {
-        .server(statusCode: status, body: try decode(AidenRemoteErrorEnvelope.Body.self,
-            ["code": code, "message": "Refused", "requestId": "request_fixture_1", "retryable": false]))
+        .server(
+            statusCode: status,
+            body: try decode(
+                AidenRemoteErrorEnvelope.Body.self,
+                ["code": code, "message": "Refused", "requestId": "request_fixture_1", "retryable": false]))
     }
     private func newDraft(_ model: AidenBotWatchModel) async {
         model.begin()
@@ -164,7 +210,9 @@ final class AidenBotWatchTests: XCTestCase {
         let list = try decode(AidenBotWatchList.self, XCTUnwrap(fixture["list"]))
         let watch = try decode(AidenBotWatch.self, XCTUnwrap(fixture["watch"]))
         XCTAssertEqual(list.watches.first?.id, watch.id)
-        XCTAssertEqual(try decode(AidenBotWatchSources.self, XCTUnwrap(fixture["sources"])).choices.first?.templateId, .mailMessages)
+        XCTAssertEqual(
+            try decode(AidenBotWatchSources.self, XCTUnwrap(fixture["sources"])).choices.first?.templateId,
+            .mailMessages)
         XCTAssertGreaterThanOrEqual(try decode(AidenBotWatchTestResult.self, XCTUnwrap(fixture["test"])).checkedAt, 0)
         XCTAssertTrue(try decode(AidenBotWatchRemoval.self, XCTUnwrap(fixture["removal"])).removed)
         XCTAssertEqual(try decode(AidenBotWatchRunResult.self, XCTUnwrap(fixture["run"])).id, watch.id)
@@ -173,30 +221,39 @@ final class AidenBotWatchTests: XCTestCase {
     func testResponsesTolerateAdditiveFieldsButRejectMissingIdentityAndRevision() throws {
         XCTAssertEqual(try decode(AidenBotWatch.self, watchObject(["futureSafeField": true])).name, "Important mail")
         for field in ["id", "botId", "revision", "condition", "enabled"] {
-            var value = watchObject(); value.removeValue(forKey: field)
+            var value = watchObject()
+            value.removeValue(forKey: field)
             XCTAssertThrowsError(try decode(AidenBotWatch.self, value), field)
         }
-        for changes in [["id": "../../private"], ["revision": ""], ["revision": "01"], ["revision": "deleted:1"],
-                        ["state": "done"], ["templateId": "unknown"]] {
+        for changes in [
+            ["id": "../../private"], ["revision": ""], ["revision": "01"], ["revision": "deleted:1"],
+            ["state": "done"], ["templateId": "unknown"],
+        ] {
             XCTAssertThrowsError(try decode(AidenBotWatch.self, watchObject(changes)))
         }
     }
 
     func testWatchPrivacyRejectsPrivateFieldsAtAnyDepthWhileAcceptingAuthoredPrompt() throws {
-        for changes: [String: Any] in [["toolArguments": ["query": "private"]], ["binding": ["providerFingerprint": "private"]],
-                                      ["unknown": ["credential": "private"]], ["source": ["accountId": "private", "args": [:]]]] {
+        for changes: [String: Any] in [
+            ["toolArguments": ["query": "private"]], ["binding": ["providerFingerprint": "private"]],
+            ["unknown": ["credential": "private"]], ["source": ["accountId": "private", "args": [:]]],
+        ] {
             XCTAssertThrowsError(try decode(AidenBotWatch.self, watchObject(changes)))
         }
         XCTAssertEqual(try decode(AidenBotWatch.self, watchObject()).prompt, "Summarize important messages")
     }
 
     func testBoundedTypedConditionsAndEpochMillisecondsFailClosed() throws {
-        for changes: [String: Any] in [["everyMinutes": 1], ["lastCheckAt": -1], ["lastCheckAt": 1.5],
-            ["condition": ["kind": "email"]], ["condition": ["kind": "calendar", "lookAheadMinutes": 60, "timezone": "UTC"]],
-            ["condition": ["kind": "email", "unreadOnly": true, "sender": String(repeating: "a", count: 201)]]] {
+        for changes: [String: Any] in [
+            ["everyMinutes": 1], ["lastCheckAt": -1], ["lastCheckAt": 1.5],
+            ["condition": ["kind": "email"]],
+            ["condition": ["kind": "calendar", "lookAheadMinutes": 60, "timezone": "UTC"]],
+            ["condition": ["kind": "email", "unreadOnly": true, "sender": String(repeating: "a", count: 201)]],
+        ] {
             XCTAssertThrowsError(try decode(AidenBotWatch.self, watchObject(changes)))
         }
-        XCTAssertThrowsError(try decode(AidenBotWatchCondition.self, ["kind": "calendar", "lookAheadMinutes": 1441, "timezone": "UTC"]))
+        XCTAssertThrowsError(
+            try decode(AidenBotWatchCondition.self, ["kind": "calendar", "lookAheadMinutes": 1441, "timezone": "UTC"]))
         XCTAssertThrowsError(try list(Array(repeating: watchObject(), count: 2)))
     }
 
@@ -204,9 +261,12 @@ final class AidenBotWatchTests: XCTestCase {
         let (model, host) = try await setup()
         let count = await host.discoveries
         XCTAssertEqual(count, 0)
-        XCTAssertEqual(model.list?.templates.last?.unavailableReason, "Calendar cannot safely bind an exact account yet.")
-        model.begin(); model.selectTemplate(.calendarUpcoming)
-        model.draft?.name = "Events"; model.draft?.prompt = "Tell me about events"
+        XCTAssertEqual(
+            model.list?.templates.last?.unavailableReason, "Calendar cannot safely bind an exact account yet.")
+        model.begin()
+        model.selectTemplate(.calendarUpcoming)
+        model.draft?.name = "Events"
+        model.draft?.prompt = "Tell me about events"
         XCTAssertFalse(model.canSave)
         XCTAssertFalse(model.canTestDraft)
     }
@@ -215,31 +275,56 @@ final class AidenBotWatchTests: XCTestCase {
         var available = templates
         available[1]["available"] = true
         available[1].removeValue(forKey: "unavailableReason")
-        let selected = try decode(AidenBotWatchSources.self, ["choices": [["id": sourceID, "templateId": "calendar_upcoming",
-            "providerLabel": "Composio Calendar", "accountLabel": "Work", "resourceLabel": "Planning", "available": true]], "unavailableReasons": []])
+        let selected = try decode(
+            AidenBotWatchSources.self,
+            [
+                "choices": [
+                    [
+                        "id": sourceID, "templateId": "calendar_upcoming",
+                        "providerLabel": "Composio Calendar", "accountLabel": "Work", "resourceLabel": "Planning",
+                        "available": true,
+                    ]
+                ], "unavailableReasons": [],
+            ])
         let initial = try decode(AidenBotWatchList.self, ["supported": true, "templates": available, "watches": []])
         let host = WatchHost(list: initial, sources: selected)
         let model = AidenBotWatchModel(botID: bot, transport: host)
         await model.load()
         let discoveries = await host.discoveries
         XCTAssertEqual(discoveries, 0)
-        model.begin(); model.selectTemplate(.calendarUpcoming)
+        model.begin()
+        model.selectTemplate(.calendarUpcoming)
         model.draft?.name = "Upcoming planning"
         model.draft?.prompt = "Prepare a short agenda"
         model.draft?.lookAheadMinutes = 120
         model.draft?.timezone = "America/New_York"
-        await model.discover(); model.draft?.sourceChoiceID = sourceID
+        await model.discover()
+        model.draft?.sourceChoiceID = sourceID
         XCTAssertTrue(model.canSave)
-        await host.setTest(try decode(AidenBotWatchTestResult.self, ["checkedAt": 1234, "result": "changed", "itemCount": 1, "changeCount": 1, "preview": ["Planning starts soon"]]))
+        await host.setTest(
+            try decode(
+                AidenBotWatchTestResult.self,
+                [
+                    "checkedAt": 1234, "result": "changed", "itemCount": 1, "changeCount": 1,
+                    "preview": ["Planning starts soon"],
+                ]))
         await model.testDraft()
         let tests = await host.tests
-        XCTAssertEqual(tests, [.draft(sourceChoiceId: sourceID, condition: .calendar(lookAheadMinutes: 120, timezone: "America/New_York"))])
+        XCTAssertEqual(
+            tests,
+            [
+                .draft(
+                    sourceChoiceId: sourceID, condition: .calendar(lookAheadMinutes: 120, timezone: "America/New_York"))
+            ])
         XCTAssertEqual(model.testResult?.preview, ["Planning starts soon"])
-        let saved = watchObject(["name": "Upcoming planning", "prompt": "Prepare a short agenda", "templateId": "calendar_upcoming",
+        let saved = watchObject([
+            "name": "Upcoming planning", "prompt": "Prepare a short agenda", "templateId": "calendar_upcoming",
             "condition": ["kind": "calendar", "lookAheadMinutes": 120, "timezone": "America/New_York"],
-            "source": ["providerLabel": "Composio Calendar", "accountLabel": "Work", "resourceLabel": "Planning"]])
+            "source": ["providerLabel": "Composio Calendar", "accountLabel": "Work", "resourceLabel": "Planning"],
+        ])
         await host.queueSave(.success(try decode(AidenBotWatch.self, saved)))
-        await host.setList(try decode(AidenBotWatchList.self, ["supported": true, "templates": available, "watches": [saved]]))
+        await host.setList(
+            try decode(AidenBotWatchList.self, ["supported": true, "templates": available, "watches": [saved]]))
         await model.saveDraft()
         let saves = await host.saves
         XCTAssertEqual(saves.count, 1)
@@ -252,17 +337,27 @@ final class AidenBotWatchTests: XCTestCase {
 
     func testDraftDiscoveryAndTestUseOpaqueSourceAndNeverRunOrSave() async throws {
         let (model, host) = try await setup()
-        let result = try decode(AidenBotWatchTestResult.self, ["checkedAt": 1234, "result": "baseline", "itemCount": 1, "changeCount": 0, "preview": ["One message"]])
+        let result = try decode(
+            AidenBotWatchTestResult.self,
+            ["checkedAt": 1234, "result": "baseline", "itemCount": 1, "changeCount": 0, "preview": ["One message"]])
         await host.setTest(result)
         await newDraft(model)
         model.draft?.sender = "  alex@example.test  "
         XCTAssertTrue(model.canSave)
         await model.testDraft()
         let tests = await host.tests
-        XCTAssertEqual(tests, [.draft(sourceChoiceId: sourceID, condition: .email(sender: "alex@example.test", subject: nil, unreadOnly: false))])
+        XCTAssertEqual(
+            tests,
+            [
+                .draft(
+                    sourceChoiceId: sourceID,
+                    condition: .email(sender: "alex@example.test", subject: nil, unreadOnly: false))
+            ])
         XCTAssertEqual(model.testResult?.preview, ["One message"])
-        let saves = await host.saves; let actions = await host.actions
-        XCTAssertTrue(saves.isEmpty); XCTAssertTrue(actions.isEmpty)
+        let saves = await host.saves
+        let actions = await host.actions
+        XCTAssertTrue(saves.isEmpty)
+        XCTAssertTrue(actions.isEmpty)
     }
 
     func testSavedTestDoesNotSilentlyTestUnboundEditedConditions() async throws {
@@ -271,7 +366,8 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertTrue(model.canTestDraft)
         model.draft?.subject = "updated"
         XCTAssertFalse(model.canTestDraft)
-        await model.discover(); model.draft?.sourceChoiceID = sourceID
+        await model.discover()
+        model.draft?.sourceChoiceID = sourceID
         XCTAssertTrue(model.canTestDraft)
     }
 
@@ -307,7 +403,8 @@ final class AidenBotWatchTests: XCTestCase {
         let (model, host) = try await setup()
         model.begin(watch: try decode(AidenBotWatch.self, watchObject()))
         model.draft?.name = "Keep this draft"
-        await host.setList(try list([])); await model.load()
+        await host.setList(try list([]))
+        await model.load()
         XCTAssertTrue(model.wasRemoved)
         XCTAssertEqual(model.draft?.name, "Keep this draft")
         await model.saveDraft()
@@ -336,13 +433,18 @@ final class AidenBotWatchTests: XCTestCase {
 
     func testUncertainCreateReconcilesByMutationIdentityNeverByMatchingText() async throws {
         let (model, host) = try await setup()
-        await host.setList(try list([])); await newDraft(model); await model.saveDraft()
+        await host.setList(try list([]))
+        await newDraft(model)
+        await model.saveDraft()
         let sent = await host.saves
         let request = try XCTUnwrap(sent.first?.1)
         await host.setList(try list([watchObject(["name": request.name, "prompt": request.prompt])]))
         await model.load()
         XCTAssertTrue(model.uncertain, "Another same-text watch cannot settle the write")
-        await host.setList(try list([watchObject(["id": request.mutationId.uuidString, "name": request.name, "prompt": request.prompt])]))
+        await host.setList(
+            try list([
+                watchObject(["id": request.mutationId.uuidString, "name": request.name, "prompt": request.prompt])
+            ]))
         await model.load()
         XCTAssertFalse(model.uncertain)
         XCTAssertNil(model.draft)
@@ -354,7 +456,9 @@ final class AidenBotWatchTests: XCTestCase {
         await model.setEnabled(try decode(AidenBotWatch.self, watchObject()), false)
         XCTAssertTrue(model.uncertain)
         XCTAssertEqual(model.list?.watches.first?.enabled, false)
-        await host.setAction(.success(try decode(AidenBotWatch.self, watchObject(["revision": "2", "enabled": false, "state": "paused"]))))
+        await host.setAction(
+            .success(
+                try decode(AidenBotWatch.self, watchObject(["revision": "2", "enabled": false, "state": "paused"]))))
         await model.retryPending()
         let actions = await host.actions
         XCTAssertEqual(actions.count, 2)
@@ -420,7 +524,9 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertFalse(restored.uncertain)
         XCTAssertNil(restored.draft)
         XCTAssertNil(try store.load(scope))
-        XCTAssertEqual(restored.list?.watches.first?.revision, "3", "The historical receipt must not replace the current host view")
+        XCTAssertEqual(
+            restored.list?.watches.first?.revision, "3", "The historical receipt must not replace the current host view"
+        )
     }
 
     func testSameValueConcurrentToggleRetainsFrozenRequestAcrossRestartUntilExactReplay() async throws {
@@ -480,7 +586,8 @@ final class AidenBotWatchTests: XCTestCase {
         await host.setRun(.failure(URLError(.networkConnectionLost)))
         await model.run(watch)
         XCTAssertTrue(model.uncertain)
-        await host.setRun(.success(try decode(AidenBotWatchRunResult.self, ["id": watchID, "revision": "1", "admitted": false])))
+        await host.setRun(
+            .success(try decode(AidenBotWatchRunResult.self, ["id": watchID, "revision": "1", "admitted": false])))
         await model.retryPending()
         let actions = await host.actions
         XCTAssertEqual(actions[0].1.mutationId, actions[1].1.mutationId)
@@ -489,14 +596,18 @@ final class AidenBotWatchTests: XCTestCase {
     }
 
     func testDeniedRetryRetainsUnknownRunAcrossPermissionChangesAndRestart() async throws {
-        for (status, code) in [(401, "authentication_required"), (403, "capability_denied"), (404, "not_found"), (409, "revision_conflict")] {
+        for (status, code) in [
+            (401, "authentication_required"), (403, "capability_denied"), (404, "not_found"),
+            (409, "revision_conflict"),
+        ] {
             let root = FileManager.default.temporaryDirectory.appending(path: "watch-denied-replay-\(UUID())")
             defer { try? FileManager.default.removeItem(at: root) }
             let store = AidenBotWatchDraftStore(root: root)
             let scope = AidenBotWatchDraftStore.Scope(instanceID: "host-1", deviceID: "phone-1", botID: bot)
             let host = try WatchHost(list: list(), sources: sources())
             var hasWrite = true
-            let model = AidenBotWatchModel(botID: bot, transport: host, mayWrite: { hasWrite }, draftStore: store, draftScope: scope)
+            let model = AidenBotWatchModel(
+                botID: bot, transport: host, mayWrite: { hasWrite }, draftStore: store, draftScope: scope)
             await model.load()
             let watch = try decode(AidenBotWatch.self, watchObject())
             // The host may have admitted Run before the reply disappeared.
@@ -511,7 +622,8 @@ final class AidenBotWatchTests: XCTestCase {
             XCTAssertEqual(try store.load(scope)?.pendingSince, original.pendingSince)
             // A current coordinator permission update retains the owned pairing’s attempt.
             hasWrite = false
-            let restored = AidenBotWatchModel(botID: bot, transport: host, mayWrite: { hasWrite }, draftStore: store, draftScope: scope)
+            let restored = AidenBotWatchModel(
+                botID: bot, transport: host, mayWrite: { hasWrite }, draftStore: store, draftScope: scope)
             await restored.load()
             XCTAssertTrue(restored.uncertain)
             await restored.run(watch)
@@ -519,8 +631,10 @@ final class AidenBotWatchTests: XCTestCase {
             XCTAssertTrue(restored.canWrite, "Restoring a pending request must not block its same-key replay")
             await restored.run(watch)
             let beforeSettlement = await host.actions
-            XCTAssertEqual(beforeSettlement.count, 2, "Neither permission restoration nor a new Run bypasses uncertainty")
-            await host.setRun(.success(try decode(AidenBotWatchRunResult.self, ["id": watchID, "revision": "2", "admitted": true])))
+            XCTAssertEqual(
+                beforeSettlement.count, 2, "Neither permission restoration nor a new Run bypasses uncertainty")
+            await host.setRun(
+                .success(try decode(AidenBotWatchRunResult.self, ["id": watchID, "revision": "2", "admitted": true])))
             await restored.retryPending()
             let settled = await host.actions
             XCTAssertEqual(settled.count, 3)
@@ -561,7 +675,8 @@ final class AidenBotWatchTests: XCTestCase {
         await host.setRun(.failure(try serverError(403, "capability_denied")))
         await model.run(watch)
         XCTAssertFalse(model.uncertain)
-        await host.setRun(.success(try decode(AidenBotWatchRunResult.self, ["id": watchID, "revision": "2", "admitted": true])))
+        await host.setRun(
+            .success(try decode(AidenBotWatchRunResult.self, ["id": watchID, "revision": "2", "admitted": true])))
         await model.run(watch)
         let actions = await host.actions
         XCTAssertEqual(actions.count, 2)
@@ -572,13 +687,17 @@ final class AidenBotWatchTests: XCTestCase {
     func testPauseResumeDeleteCarrySavedRevisionAndRefreshHostState() async throws {
         let (model, host) = try await setup()
         let watch = try decode(AidenBotWatch.self, watchObject())
-        let paused = try decode(AidenBotWatch.self, watchObject(["revision": "2", "enabled": false, "state": "paused"]))
-        await host.setAction(.success(paused)); await host.setList(try list([watchObject(["revision": "2", "enabled": false, "state": "paused"])]))
+        let paused = try decode(
+            AidenBotWatch.self, watchObject(["revision": "2", "enabled": false, "state": "paused"]))
+        await host.setAction(.success(paused))
+        await host.setList(try list([watchObject(["revision": "2", "enabled": false, "state": "paused"])]))
         await model.setEnabled(watch, false)
         await host.setAction(.success(try decode(AidenBotWatch.self, watchObject(["revision": "3"]))))
         await model.setEnabled(paused, true)
-        await host.setRemoval(try decode(AidenBotWatchRemoval.self, ["id": watchID, "revision": "deleted:3", "removed": true]))
-        await host.setList(try list([])); await model.remove(try decode(AidenBotWatch.self, watchObject(["revision": "3"])))
+        await host.setRemoval(
+            try decode(AidenBotWatchRemoval.self, ["id": watchID, "revision": "deleted:3", "removed": true]))
+        await host.setList(try list([]))
+        await model.remove(try decode(AidenBotWatch.self, watchObject(["revision": "3"])))
         let actions = await host.actions
         XCTAssertEqual(actions.map { $0.1.expectedRevision }, ["1", "2", "3"])
         XCTAssertEqual(actions.prefix(2).map { $0.1.enabled }, [false, true])
@@ -590,42 +709,58 @@ final class AidenBotWatchTests: XCTestCase {
         var current = true
         var write = true
         let model = AidenBotWatchModel(botID: bot, transport: host, isCurrent: { current }, mayWrite: { write })
-        await model.load(); await newDraft(model)
+        await model.load()
+        await newDraft(model)
         write = false
         XCTAssertFalse(model.canSave)
-        await model.saveDraft(); await model.discover()
+        await model.saveDraft()
+        await model.discover()
         XCTAssertEqual(model.draft?.name, "Mail reminder")
         write = true
         await host.holdRead()
         let read = Task { await model.load() }
         while await host.heldRead == nil { await Task.yield() }
         current = false
-        await host.releaseRead(try list([])); await read.value
+        await host.releaseRead(try list([]))
+        await read.value
         XCTAssertEqual(model.list?.watches.count, 1)
         await model.run(try decode(AidenBotWatch.self, watchObject()))
-        let saves = await host.saves; let actions = await host.actions
-        XCTAssertTrue(saves.isEmpty); XCTAssertTrue(actions.isEmpty)
+        let saves = await host.saves
+        let actions = await host.actions
+        XCTAssertTrue(saves.isEmpty)
+        XCTAssertTrue(actions.isEmpty)
     }
 
     func testOldHostAndUngrantedCapabilityHideWatchManagement() throws {
         func server(support: [String]?, grants: [String]) throws -> AidenServer {
-            var value: [String: Any] = ["protocolVersion": 1, "instanceId": "host-1", "name": "Host", "appVersion": "1",
-                "capabilities": grants, "connectionMode": "lan", "serverTime": "2026-11-03T00:00:00Z"]
+            var value: [String: Any] = [
+                "protocolVersion": 1, "instanceId": "host-1", "name": "Host", "appVersion": "1",
+                "capabilities": grants, "connectionMode": "lan", "serverTime": "2026-11-03T00:00:00Z",
+            ]
             if let support { value["serverCapabilities"] = support }
             return try decode(AidenServer.self, value)
         }
         XCTAssertFalse(try server(support: nil, grants: ["bot:read"]).supportsBotWatches)
         XCTAssertFalse(try server(support: ["bot:read", "bot:watches"], grants: ["bot:read"]).supportsBotWatches)
         XCTAssertFalse(try server(support: ["bot:read", "bot:watches"], grants: ["bot:watches"]).supportsBotWatches)
-        XCTAssertTrue(try server(support: ["bot:read", "bot:watches"], grants: ["bot:read", "bot:watches"]).supportsBotWatches)
+        XCTAssertTrue(
+            try server(support: ["bot:read", "bot:watches"], grants: ["bot:read", "bot:watches"]).supportsBotWatches)
         XCTAssertTrue(AidenRemoteCoordinator.capabilitiesAskedForAlone.contains([.botWatches]))
     }
 
     func testUTF16BoundsMatchHostAndRepairReasonsStayBounded() throws {
         XCTAssertThrowsError(try decode(AidenBotWatch.self, watchObject(["name": String(repeating: "😀", count: 61)])))
-        XCTAssertThrowsError(try decode(AidenBotWatchCondition.self, ["kind": "email", "unreadOnly": false, "subject": String(repeating: "😀", count: 101)]))
-        XCTAssertThrowsError(try decode(AidenBotWatchSources.self, ["choices": [], "unavailableReasons": Array(repeating: "Unavailable", count: 17)]))
-        XCTAssertThrowsError(try decode(AidenBotWatchSources.self, ["choices": [], "unavailableReasons": [String(repeating: "😀", count: 101)]]))
+        XCTAssertThrowsError(
+            try decode(
+                AidenBotWatchCondition.self,
+                ["kind": "email", "unreadOnly": false, "subject": String(repeating: "😀", count: 101)]))
+        XCTAssertThrowsError(
+            try decode(
+                AidenBotWatchSources.self,
+                ["choices": [], "unavailableReasons": Array(repeating: "Unavailable", count: 17)]))
+        XCTAssertThrowsError(
+            try decode(
+                AidenBotWatchSources.self, ["choices": [], "unavailableReasons": [String(repeating: "😀", count: 101)]]))
     }
 
     func testProtectedStoreRestoresFrozenAttemptAndScopesItToPairing() async throws {
@@ -635,13 +770,16 @@ final class AidenBotWatchTests: XCTestCase {
         let scope = AidenBotWatchDraftStore.Scope(instanceID: "host-1", deviceID: "phone-1", botID: bot)
         let host = try WatchHost(list: list([]), sources: sources())
         let original = AidenBotWatchModel(botID: bot, transport: host, draftStore: store, draftScope: scope)
-        await original.load(); await newDraft(original); await original.saveDraft()
+        await original.load()
+        await newDraft(original)
+        await original.saveDraft()
         let sent = await host.saves
         let first = try XCTUnwrap(sent.first?.1)
         let restored = AidenBotWatchModel(botID: bot, transport: host, draftStore: store, draftScope: scope)
         XCTAssertTrue(restored.uncertain)
         XCTAssertEqual(restored.draft?.name, "Mail reminder")
-        await restored.load(); await restored.retryPending()
+        await restored.load()
+        await restored.retryPending()
         let replayed = await host.saves
         XCTAssertEqual(replayed.count, 2, "The restored request must actually reach the host")
         XCTAssertEqual(replayed.last?.1, first)
@@ -660,8 +798,11 @@ final class AidenBotWatchTests: XCTestCase {
         let scope = AidenBotWatchDraftStore.Scope(instanceID: "host-1", deviceID: "phone-1", botID: bot)
         let host = try WatchHost(list: list([]), sources: sources())
         var current = true
-        let model = AidenBotWatchModel(botID: bot, transport: host, isCurrent: { current }, draftStore: store, draftScope: scope)
-        await model.load(); await newDraft(model); await host.holdSave()
+        let model = AidenBotWatchModel(
+            botID: bot, transport: host, isCurrent: { current }, draftStore: store, draftScope: scope)
+        await model.load()
+        await newDraft(model)
+        await host.holdSave()
         let job = Task { await model.saveDraft() }
         while await host.heldSave == nil { await Task.yield() }
         current = false
@@ -681,10 +822,13 @@ final class AidenBotWatchTests: XCTestCase {
         let host = try WatchHost(list: list([]), sources: sources())
         let first = AidenBotWatchModel(botID: bot, transport: host, draftStore: store, draftScope: scope)
         let second = AidenBotWatchModel(botID: bot, transport: host, draftStore: store, draftScope: scope)
-        await first.load(); await second.load()
-        await newDraft(first); await first.saveDraft()
+        await first.load()
+        await second.load()
+        await newDraft(first)
+        await first.saveDraft()
         let before = try XCTUnwrap(try store.load(scope)?.pending)
-        second.begin(); second.draft?.name = "Another draft"
+        second.begin()
+        second.draft?.name = "Another draft"
         XCTAssertFalse(second.canWrite)
         XCTAssertEqual(try store.load(scope)?.pending, before)
         await second.saveDraft()
@@ -699,7 +843,9 @@ final class AidenBotWatchTests: XCTestCase {
         let scope = AidenBotWatchDraftStore.Scope(instanceID: "host-1", deviceID: "phone-1", botID: bot)
         let host = try WatchHost(list: list([]), sources: sources())
         let model = AidenBotWatchModel(botID: bot, transport: host, draftStore: store, draftScope: scope)
-        await model.load(); await newDraft(model); await model.saveDraft()
+        await model.load()
+        await newDraft(model)
+        await model.saveDraft()
         let sent = await host.saves
         let request = try XCTUnwrap(sent.first?.1)
         await host.setList(try list([watchObject(["id": request.mutationId.uuidString])]))
@@ -715,12 +861,16 @@ final class AidenBotWatchTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = AidenBotWatchDraftStore(root: root)
         let scope = AidenBotWatchDraftStore.Scope(instanceID: "host-1", deviceID: "phone-1", botID: bot)
-        try store.save(.init(draft: nil, baseline: nil,
-            pending: .run(id: watchID, request: .init(expectedRevision: "1", mutationId: UUID())),
-            pendingSince: Date().addingTimeInterval(-25 * 3600)), scope: scope)
+        try store.save(
+            .init(
+                draft: nil, baseline: nil,
+                pending: .run(id: watchID, request: .init(expectedRevision: "1", mutationId: UUID())),
+                pendingSince: Date().addingTimeInterval(-25 * 3600)), scope: scope)
         let host = try WatchHost(list: list(), sources: sources())
         let model = AidenBotWatchModel(botID: bot, transport: host, draftStore: store, draftScope: scope)
-        await model.load(); await model.retryPending(); await model.run(try decode(AidenBotWatch.self, watchObject()))
+        await model.load()
+        await model.retryPending()
+        await model.run(try decode(AidenBotWatch.self, watchObject()))
         let actions = await host.actions
         XCTAssertTrue(actions.isEmpty)
         XCTAssertTrue(model.uncertain)
@@ -742,13 +892,15 @@ final class AidenBotWatchTests: XCTestCase {
             .appending(path: "\(hex("phone-1|" + bot)).json")
         XCTAssertEqual(store.fileURL(scope).standardizedFileURL, expected.standardizedFileURL)
 
-        var draft = AidenBotWatchDraft(); draft.name = "Keep me"
+        var draft = AidenBotWatchDraft()
+        draft.name = "Keep me"
         let legacy: [String: Any] = [
             "version": 1,
             "scope": ["instanceID": "host-1", "deviceID": "phone-1", "botID": bot],
             "state": ["draft": try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft))],
         ]
-        try FileManager.default.createDirectory(at: expected.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: expected.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: legacy).write(to: expected)
         XCTAssertEqual(try store.load(scope)?.draft?.name, "Keep me")
 
@@ -756,7 +908,8 @@ final class AidenBotWatchTests: XCTestCase {
         let written = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: expected)) as? [String: Any])
         XCTAssertEqual(Set(written.keys), ["version", "scope", "state"])
         XCTAssertEqual(written["version"] as? Int, 1)
-        XCTAssertEqual(written["scope"] as? [String: String], ["instanceID": "host-1", "deviceID": "phone-1", "botID": bot])
+        XCTAssertEqual(
+            written["scope"] as? [String: String], ["instanceID": "host-1", "deviceID": "phone-1", "botID": bot])
     }
 
     func testCorruptRetentionFailsClosedInsteadOfMintingAnotherMutation() async throws {
@@ -764,12 +917,14 @@ final class AidenBotWatchTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = AidenBotWatchDraftStore(root: root)
         let scope = AidenBotWatchDraftStore.Scope(instanceID: "host-1", deviceID: "phone-1", botID: bot)
-        var draft = AidenBotWatchDraft(); draft.name = "Keep me"
+        var draft = AidenBotWatchDraft()
+        draft.name = "Keep me"
         try store.save(.init(draft: draft, baseline: nil, pending: nil, pendingSince: nil), scope: scope)
         try Data("corrupt".utf8).write(to: store.fileURL(scope))
         let host = try WatchHost(list: list(), sources: sources())
         let model = AidenBotWatchModel(botID: bot, transport: host, draftStore: store, draftScope: scope)
-        await model.load(); await model.run(try decode(AidenBotWatch.self, watchObject()))
+        await model.load()
+        await model.run(try decode(AidenBotWatch.self, watchObject()))
         XCTAssertFalse(model.canWrite)
         let actions = await host.actions
         XCTAssertTrue(actions.isEmpty)
@@ -777,10 +932,14 @@ final class AidenBotWatchTests: XCTestCase {
 
     func testNativeEditorMountsWithAccessibleFieldsAndKeepsDraftAcrossReconnectState() async throws {
         let (model, _) = try await setup()
-        model.begin(); model.draft?.name = "Preserved name"
+        model.begin()
+        model.draft?.name = "Preserved name"
         let controller = UIHostingController(rootView: AidenBotWatchEditorView(model: model))
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = controller; window.makeKeyAndVisible()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
         controller.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(200))
         func descendants(_ view: UIView) -> [UIView] { view.subviews + view.subviews.flatMap(descendants) }

@@ -51,7 +51,8 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
 
-        let (stream, continuation) = AsyncStream.makeStream(of: AidenLiveVoiceAudioSignal.self, bufferingPolicy: .bufferingNewest(64))
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: AidenLiveVoiceAudioSignal.self, bufferingPolicy: .bufferingNewest(64))
         guard Self.installTap(on: engine.inputNode, yieldingTo: continuation) else {
             deactivate()
             throw AidenLiveVoiceAudioError.unavailable
@@ -75,13 +76,15 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
         guard let engine, let player, let playbackFormat, engine.isRunning else { return 0 }
         let frames = pcm16.count / 2
         guard frames > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(frames)),
-              let channel = buffer.floatChannelData?[0] else { return 0 }
+            let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(frames)),
+            let channel = buffer.floatChannelData?[0]
+        else { return 0 }
         buffer.frameLength = AVAudioFrameCount(frames)
         var sumOfSquares: Float = 0
         pcm16.withUnsafeBytes { raw in
             for index in 0..<frames {
-                let sample = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
+                let sample =
+                    Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
                 channel[index] = sample
                 sumOfSquares += sample * sample
             }
@@ -178,13 +181,14 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
     ) -> Bool {
         let source = input.outputFormat(forBus: 0)
         guard source.sampleRate > 0, source.channelCount > 0,
-              let target = AVAudioFormat(
-                  commonFormat: .pcmFormatInt16,
-                  sampleRate: Double(AidenLiveVoiceWire.inputSampleRate),
-                  channels: 1,
-                  interleaved: true
-              ),
-              let converter = AVAudioConverter(from: source, to: target) else { return false }
+            let target = AVAudioFormat(
+                commonFormat: .pcmFormatInt16,
+                sampleRate: Double(AidenLiveVoiceWire.inputSampleRate),
+                channels: 1,
+                interleaved: true
+            ),
+            let converter = AVAudioConverter(from: source, to: target)
+        else { return false }
         converter.downmix = true
         let ratio = target.sampleRate / source.sampleRate
         input.installTap(onBus: 0, bufferSize: 2_048, format: source) { buffer, _ in
@@ -201,7 +205,9 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
                 inputStatus.pointee = .haveData
                 return buffer
             }
-            guard status != .error, converted.frameLength > 0, let samples = converted.int16ChannelData?[0] else { return }
+            guard status != .error, converted.frameLength > 0, let samples = converted.int16ChannelData?[0] else {
+                return
+            }
             let count = Int(converted.frameLength)
             var sumOfSquares: Float = 0
             var data = Data(capacity: count * 2)

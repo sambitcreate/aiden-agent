@@ -50,17 +50,20 @@ struct AidenBotRoutineDraft: Equatable {
 
     private mutating func apply(_ schedule: AidenBotRoutineSchedule) {
         let parts = schedule.time.split(separator: ":").compactMap { Int($0) }
-        if parts.count == 2 { hour = parts[0]; minute = parts[1] }
+        if parts.count == 2 {
+            hour = parts[0]
+            minute = parts[1]
+        }
         switch schedule {
-        case let .once(date, _):
+        case .once(let date, _):
             frequency = .once
             onceDate = Self.dateFormatter.date(from: date) ?? Date()
         case .daily: frequency = .daily
         case .weekdays: frequency = .weekdays
-        case let .weekly(days, _):
+        case .weekly(let days, _):
             frequency = .weekly
             weekdays = Set(days)
-        case let .monthly(day, _):
+        case .monthly(let day, _):
             frequency = .monthly
             dayOfMonth = day
         }
@@ -69,13 +72,14 @@ struct AidenBotRoutineDraft: Equatable {
     var time: String { String(format: "%02d:%02d", hour, minute) }
 
     func schedule() throws -> AidenBotRoutineSchedule {
-        let schedule: AidenBotRoutineSchedule = switch frequency {
-        case .once: .once(date: Self.dateFormatter.string(from: onceDate), time: time)
-        case .daily: .daily(time: time)
-        case .weekdays: .weekdays(time: time)
-        case .weekly: .weekly(days: weekdays.sorted(), time: time)
-        case .monthly: .monthly(day: dayOfMonth, time: time)
-        }
+        let schedule: AidenBotRoutineSchedule =
+            switch frequency {
+            case .once: .once(date: Self.dateFormatter.string(from: onceDate), time: time)
+            case .daily: .daily(time: time)
+            case .weekdays: .weekdays(time: time)
+            case .weekly: .weekly(days: weekdays.sorted(), time: time)
+            case .monthly: .monthly(day: dayOfMonth, time: time)
+            }
         return try schedule.validated()
     }
 
@@ -198,14 +202,14 @@ struct AidenBotRoutinesSection: View {
                 prefill: target.prefill
             ) { change in
                 switch change {
-                case let .saved(routine):
+                case .saved(let routine):
                     routines.removeAll { $0.id == routine.id }
                     routines.append(routine)
                     persistRoutines(routines)
-                case let .deleted(id):
+                case .deleted(let id):
                     routines.removeAll { $0.id == id }
                     persistRoutines(routines)
-                case let .stale(message):
+                case .stale(let message):
                     Task {
                         await load()
                         errorMessage = message
@@ -254,9 +258,10 @@ struct AidenBotRoutinesSection: View {
             }
         }
         // The row and its switch together are the card's row.
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(
-            iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
-        ))
+        .aidenSeparatorInset(
+            AidenSettingsTokens.separatorInset(
+                iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
+            ))
     }
 
     @MainActor
@@ -275,18 +280,20 @@ struct AidenBotRoutinesSection: View {
         // Saved routines stay on screen while a read runs; only a cold one shimmers.
         if phase == .failed, routines.isEmpty { phase = .loading }
         if let context = try? coordinator.botContext(on: machine), routines.isEmpty,
-           let cached = await coordinator.readSnapshotCache.load(
-               [AidenBotRoutine].self,
-               key: AidenReadSnapshotKey.botRoutines(botId: botID),
-               instanceId: context.instanceId,
-               deviceId: context.deviceId
-           ),
-           coordinator.holds(context), !Task.isCancelled, routines.isEmpty {
+            let cached = await coordinator.readSnapshotCache.load(
+                [AidenBotRoutine].self,
+                key: AidenReadSnapshotKey.botRoutines(botId: botID),
+                instanceId: context.instanceId,
+                deviceId: context.deviceId
+            ),
+            coordinator.holds(context), !Task.isCancelled, routines.isEmpty
+        {
             routines = cached.payload
             phase = .loaded
         }
         guard let context = try? coordinator.botContext(on: machine),
-              let client = try? coordinator.remoteClient(for: context) else {
+            let client = try? coordinator.remoteClient(for: context)
+        else {
             if phase != .loaded { phase = .failed }
             errorMessage = "Connect to your computer to see routines."
             return
@@ -321,8 +328,9 @@ struct AidenBotRoutinesSection: View {
     private func setEnabled(_ routine: AidenBotRoutine, _ enabled: Bool) async {
         defer { pendingEnabled[routine.id] = nil }
         guard let context = try? coordinator.botContext(on: machine),
-              let client = try? coordinator.remoteClient(for: context),
-              let request = try? AidenBotRoutineUpdateRequest(enabled: enabled) else { return }
+            let client = try? coordinator.remoteClient(for: context),
+            let request = try? AidenBotRoutineUpdateRequest(enabled: enabled)
+        else { return }
         do {
             let updated = try await client.updateBotRoutine(
                 botId: botID,
@@ -330,7 +338,9 @@ struct AidenBotRoutinesSection: View {
                 revision: routine.revision,
                 request: request
             )
-            guard coordinator.holds(context), let index = routines.firstIndex(where: { $0.id == updated.id }) else { return }
+            guard coordinator.holds(context), let index = routines.firstIndex(where: { $0.id == updated.id }) else {
+                return
+            }
             routines[index] = updated
             persistRoutines(routines)
         } catch is CancellationError {
@@ -357,7 +367,8 @@ func aidenBotRoutineSuggestion(
     load: () async throws -> [AidenBotRoutineSuggestion]
 ) async -> AidenBotRoutineSuggestion? {
     guard routines.isEmpty,
-          AidenBotHostFeature.isAdvertised(AidenBotHostFeature.proactive, by: hostFeatures) else { return nil }
+        AidenBotHostFeature.isAdvertised(AidenBotHostFeature.proactive, by: hostFeatures)
+    else { return nil }
     return (try? await load())?.first
 }
 
@@ -370,18 +381,18 @@ enum AidenBotRoutineEditorTarget: Identifiable {
     var id: String {
         switch self {
         case .new: "new"
-        case let .existing(routine): routine.id
-        case let .suggestion(suggestion): "suggestion-\(suggestion.id)"
+        case .existing(let routine): routine.id
+        case .suggestion(let suggestion): "suggestion-\(suggestion.id)"
         }
     }
 
     var routine: AidenBotRoutine? {
-        if case let .existing(routine) = self { return routine }
+        if case .existing(let routine) = self { return routine }
         return nil
     }
 
     var prefill: AidenBotRoutineDraft? {
-        if case let .suggestion(suggestion) = self { return AidenBotRoutineDraft(suggestion: suggestion) }
+        if case .suggestion(let suggestion) = self { return AidenBotRoutineDraft(suggestion: suggestion) }
         return nil
     }
 }
@@ -402,7 +413,7 @@ enum AidenBotRoutineFailure: Equatable {
     case other(String)
 
     init(_ error: Error) {
-        if case let AidenRemoteClientError.server(status, body) = error {
+        if case AidenRemoteClientError.server(let status, let body) = error {
             if status == 409 || body.code == AidenRemoteErrorCode(rawValue: "revision_conflict") {
                 self = .changedOnMac
                 return
@@ -419,7 +430,7 @@ enum AidenBotRoutineFailure: Equatable {
         switch self {
         case .changedOnMac: "This routine changed on your computer. Review it and try again."
         case .removedOnMac: "This routine was removed on your computer."
-        case let .other(message): message
+        case .other(let message): message
         }
     }
 
@@ -559,7 +570,8 @@ struct AidenBotRoutineEditorView: View {
     @MainActor
     private func save() async {
         guard let context = try? coordinator.botContext(on: machine),
-              let client = try? coordinator.remoteClient(for: context) else { return }
+            let client = try? coordinator.remoteClient(for: context)
+        else { return }
         isSaving = true
         defer { isSaving = false }
         do {
@@ -602,7 +614,8 @@ struct AidenBotRoutineEditorView: View {
     @MainActor
     private func delete() async {
         guard let routine, let context = try? coordinator.botContext(on: machine),
-              let client = try? coordinator.remoteClient(for: context) else { return }
+            let client = try? coordinator.remoteClient(for: context)
+        else { return }
         isSaving = true
         defer { isSaving = false }
         do {

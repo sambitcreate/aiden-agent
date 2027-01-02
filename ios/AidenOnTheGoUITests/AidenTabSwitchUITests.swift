@@ -57,7 +57,8 @@ final class AidenTabSwitchUITests: XCTestCase {
         for _ in 0..<2 {
             for title in Self.order {
                 choose(title, in: app)
-                XCTAssertTrue(AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 2), "\(title) didn't open")
+                XCTAssertTrue(
+                    AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 2), "\(title) didn't open")
                 let dockButtons = AidenStateMatrix.dock(in: app).descendants(matching: .button).allElementsBoundByIndex
                 XCTAssertEqual(
                     dockButtons.count,

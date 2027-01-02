@@ -40,16 +40,20 @@ struct AidenAgentSliderSettingsView: View {
                         .accessibilityIdentifier("aiden.settings.agentSlider.stop.\(view.id)")
                     }
                 } footer: {
-                    Text("New chats start on the stop or model you last chose in a new chat on this phone, or else on the model you last used on your computer. Reset to home returns a chat to the home stop. Change the stops on your computer in Settings → Models & Context → Agent Slider.")
-                        .foregroundStyle(palette.secondary)
+                    Text(
+                        "New chats start on the stop or model you last chose in a new chat on this phone, or else on the model you last used on your computer. Reset to home returns a chat to the home stop. Change the stops on your computer in Settings → Models & Context → Agent Slider."
+                    )
+                    .foregroundStyle(palette.secondary)
                 }
             } else if let catalog {
                 Section {
-                    Text(catalog.agentSliderUnreadable
-                        ? "This version of Aiden can't read your computer's Agent Slider. Update Aiden on this phone to use it."
-                        : "Your computer hasn't set up the Agent Slider. Set it up there in Settings → Models & Context → Agent Slider.")
-                        .foregroundStyle(palette.secondary)
-                        .listRowBackground(palette.raised)
+                    Text(
+                        catalog.agentSliderUnreadable
+                            ? "This version of Aiden can't read your computer's Agent Slider. Update Aiden on this phone to use it."
+                            : "Your computer hasn't set up the Agent Slider. Set it up there in Settings → Models & Context → Agent Slider."
+                    )
+                    .foregroundStyle(palette.secondary)
+                    .listRowBackground(palette.raised)
                 }
             } else if errorMessage == nil {
                 // Skeleton stops while the computer answers, not a spinner.

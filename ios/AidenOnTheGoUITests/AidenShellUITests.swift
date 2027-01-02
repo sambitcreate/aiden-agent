@@ -38,19 +38,23 @@ final class AidenShellUITests: XCTestCase {
     /// Inbox is still the one showing.
     func testTheChatsFilterSwitchesToTheInboxAndTheTabKeepsIt() throws {
         let app = AidenStateMatrix.launch(scenario: .busy, startingTab: "chats")
-        XCTAssertTrue(AidenStateMatrix.tabRoot("Chats", in: app).waitForExistence(timeout: 10), "Chats didn't open on All")
+        XCTAssertTrue(
+            AidenStateMatrix.tabRoot("Chats", in: app).waitForExistence(timeout: 10), "Chats didn't open on All")
         let needsYou = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Needs you")).firstMatch
         XCTAssertFalse(needsYou.exists, "All chats showed the Inbox's sections")
 
         AidenStateMatrix.chatsFilter("Inbox", in: app).tap()
-        XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 5), "The filter didn't choose the Inbox")
+        XCTAssertTrue(
+            AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 5),
+            "The filter didn't choose the Inbox")
         XCTAssertTrue(needsYou.waitForExistence(timeout: 5), "The Inbox filter didn't show what needs the person")
         XCTAssertTrue(AidenStateMatrix.tab("Chats", in: app).isSelected, "The Inbox moved off the Chats tab")
 
         AidenStateMatrix.openArea("Bots", in: app)
         XCTAssertTrue(app.navigationBars["Bots"].waitForExistence(timeout: 10))
         AidenStateMatrix.tab("Chats", in: app).tap()
-        XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 5), "Chats forgot its filter")
+        XCTAssertTrue(
+            AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 5), "Chats forgot its filter")
         XCTAssertTrue(needsYou.waitForExistence(timeout: 5))
 
         AidenStateMatrix.chatsFilter("Chats", in: app).tap()
@@ -144,7 +148,8 @@ final class AidenShellUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .busy, startingTab: nil)
         XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "A first launch opens on Chats")
         let window = AidenStateMatrix.window(of: app)
-        try XCTSkipIf(window.frame.width > AidenStateMatrix.compactWidth, "Beside the list the drawer lays over the columns")
+        try XCTSkipIf(
+            window.frame.width > AidenStateMatrix.compactWidth, "Beside the list the drawer lays over the columns")
         let menu = app.buttons["Open menu"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 10), "No menu button")
         let restingX = menu.frame.minX
@@ -162,7 +167,8 @@ final class AidenShellUITests: XCTestCase {
             waitUntil(timeout: 3) { abs(slice.frame.minX - (menu.frame.minX - restingX)) <= 1 },
             "The close target is not Home's slice: slice starts at \(slice.frame.minX), Home moved \(menu.frame.minX - restingX)"
         )
-        XCTAssertEqual(slice.frame.maxX, window.frame.maxX, accuracy: 1, "The close target stops short of the window's edge")
+        XCTAssertEqual(
+            slice.frame.maxX, window.frame.maxX, accuracy: 1, "The close target stops short of the window's edge")
 
         slice.tap()
         XCTAssertTrue(slice.waitForNonExistence(timeout: 5), "A tap on Home's slice left the drawer up")
@@ -184,7 +190,8 @@ final class AidenShellUITests: XCTestCase {
         )
         XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "A first launch opens on Chats")
         let window = AidenStateMatrix.window(of: app)
-        try XCTSkipIf(window.frame.width > AidenStateMatrix.compactWidth, "Beside the list the drawer lays over the columns")
+        try XCTSkipIf(
+            window.frame.width > AidenStateMatrix.compactWidth, "Beside the list the drawer lays over the columns")
         let menu = app.buttons["Open menu"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 10), "No menu button")
         XCTAssertGreaterThan(menu.frame.midX, window.frame.midX, "The screen is not laid out right to left")
@@ -197,7 +204,8 @@ final class AidenShellUITests: XCTestCase {
         )
         let slice = app.buttons["Close menu"].firstMatch
         XCTAssertTrue(slice.waitForExistence(timeout: 5), "The drawer did not open")
-        XCTAssertEqual(slice.frame.minX, window.frame.minX, accuracy: 1, "The close target stops short of the window's left edge")
+        XCTAssertEqual(
+            slice.frame.minX, window.frame.minX, accuracy: 1, "The close target stops short of the window's left edge")
         XCTAssertTrue(
             waitUntil(timeout: 3) { abs((window.frame.maxX - slice.frame.maxX) - (restingX - menu.frame.maxX)) <= 1 },
             "The close target is not Home's slice: slice ends at \(slice.frame.maxX), Home moved \(restingX - menu.frame.maxX)"
@@ -220,7 +228,8 @@ final class AidenShellUITests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         let window = AidenStateMatrix.window(of: app)
         // The closed iPhone Duo's cover screen doesn't turn with the device.
-        try XCTSkipUnless(waitUntil(timeout: 5) { window.frame.width > window.frame.height }, "This screen doesn't turn")
+        try XCTSkipUnless(
+            waitUntil(timeout: 5) { window.frame.width > window.frame.height }, "This screen doesn't turn")
 
         openDrawer(in: app)
         let slice = app.buttons["Close menu"].firstMatch
@@ -247,7 +256,8 @@ final class AidenShellUITests: XCTestCase {
     func testShowAllChatsPutsTheChatListOnScreen() {
         let app = AidenStateMatrix.launch(scenario: .busy, startingTab: nil)
         XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "A first launch opens on Chats")
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the flaky upload test")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the flaky upload test"))
+            .firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "No chat rows on Chats")
         if AidenStateMatrix.window(of: app).frame.width > AidenStateMatrix.compactWidth {
             // Beside the list: a pick puts an overlaid list away, and Show
@@ -265,9 +275,12 @@ final class AidenShellUITests: XCTestCase {
         openDrawer(in: app)
         drawerRow("Show all chats", in: app).tap()
         XCTAssertTrue(app.buttons["Close menu"].waitForNonExistence(timeout: 5), "Show all chats left the drawer up")
-        XCTAssertTrue(AidenStateMatrix.tabRoot("Chats", in: app).waitForExistence(timeout: 5), "Show all chats did not land on all chats")
+        XCTAssertTrue(
+            AidenStateMatrix.tabRoot("Chats", in: app).waitForExistence(timeout: 5),
+            "Show all chats did not land on all chats")
         let listed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: row)
-        XCTAssertEqual(XCTWaiter().wait(for: [listed], timeout: 5), .completed, "Show all chats left the list off screen")
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [listed], timeout: 5), .completed, "Show all chats left the list off screen")
         app.terminate()
     }
 
@@ -306,7 +319,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed, "The push never settled")
 
         edgeSwipe(in: app)
-        XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "The edge swipe was not Back")
+        XCTAssertTrue(
+            AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "The edge swipe was not Back")
         XCTAssertFalse(app.buttons["Close menu"].exists, "The drawer opened over a pushed page")
         app.terminate()
     }
@@ -331,7 +345,9 @@ final class AidenShellUITests: XCTestCase {
         let thisRowUnread = app.buttons.matching(
             NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", stem, "Unread")
         ).firstMatch
-        let sameTitle = { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).allElementsBoundByIndex.map(\.label) }
+        let sameTitle = {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).allElementsBoundByIndex.map(\.label)
+        }
         let rollback = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", "mark that chat read")).firstMatch
         // Held as a frame, from the row the label names: once read, it no longer matches.
@@ -357,7 +373,9 @@ final class AidenShellUITests: XCTestCase {
         markRead.tap()
         XCTAssertTrue(markRead.waitForNonExistence(timeout: 5), "Mark read left the swipe action open")
         // The demo Mac takes the read, so the dot clears and stays clear.
-        XCTAssertTrue(thisRowUnread.waitForNonExistence(timeout: 5), "Mark read left \(stem) unread; rows titled so: \(sameTitle()); rollback banner: \(rollback.exists)")
+        XCTAssertTrue(
+            thisRowUnread.waitForNonExistence(timeout: 5),
+            "Mark read left \(stem) unread; rows titled so: \(sameTitle()); rollback banner: \(rollback.exists)")
         XCTAssertFalse(rollback.waitForExistence(timeout: 2), "The demo Mac refused the read of \(title)")
         XCTAssertFalse(thisRowUnread.exists, "\(title) rolled back to unread")
 
@@ -369,7 +387,9 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(readRow.waitForExistence(timeout: 5), "\(title) left the Inbox once read")
         if readRow.frame.maxY > app.frame.height * 0.6 { app.swipeUp(velocity: .slow) }
         origin.withOffset(CGVector(dx: max(app.frame.minX + 24, readRow.frame.minX + 8), dy: readRow.frame.midY)).tap()
-        XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "A tap at the row's edge did not open it")
+        XCTAssertTrue(
+            app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10),
+            "A tap at the row's edge did not open it")
         XCTAssertTrue(
             app.navigationBars.staticTexts[title].firstMatch.exists || app.staticTexts[title].firstMatch.exists,
             "The tap at the edge opened a chat other than \(title)"
@@ -436,7 +456,9 @@ final class AidenShellUITests: XCTestCase {
         let startY = y.map { $0 - window.frame.minY } ?? window.frame.height / 2
         let start = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 4, dy: startY))
         let distance = window.frame.width * 0.75
-        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0)
+        start.press(
+            forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)), withVelocity: .slow,
+            thenHoldForDuration: 0)
     }
 
     /// The dock stays in reach while a list scrolls under it, and says which
@@ -577,9 +599,11 @@ final class AidenShellUITests: XCTestCase {
         try XCTSkipUnless(showsSideRail(in: app), "Only a closed iPhone Duo has the side rail")
         let dock = AidenStateMatrix.dock(in: app)
         XCTAssertTrue(dock.exists, "No dock beside the side rail")
-        let menu = app.buttons.matching(NSPredicate(
-            format: "label == %@ AND identifier != %@", "Open menu", "aiden.home.menu"
-        )).firstMatch
+        let menu = app.buttons.matching(
+            NSPredicate(
+                format: "label == %@ AND identifier != %@", "Open menu", "aiden.home.menu"
+            )
+        ).firstMatch
         XCTAssertFalse(menu.frame.intersects(dock.frame), "The rail's menu sits under the dock")
         XCTAssertTrue(AidenStateMatrix.dockTab("Chats", in: app).isHittable, "The dock's tabs are out of reach")
 
@@ -604,7 +628,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertFalse(accessory.label.contains("more"), "One running chat was counted as several")
 
         accessory.tap()
-        XCTAssertTrue(busy.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "One running chat did not open")
+        XCTAssertTrue(
+            busy.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "One running chat did not open")
         XCTAssertTrue(accessory.waitForNonExistence(timeout: 5), "The accessory stayed under the composer")
 
         goBack(in: busy)
@@ -625,8 +650,10 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(accessory.waitForExistence(timeout: 15), "No accessory while chats run")
         // Each machine's chats land on their own, so the second running chat
         // can join the count a moment after the accessory first shows.
-        let countsBoth = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "1 more"), object: accessory)
-        XCTAssertEqual(XCTWaiter.wait(for: [countsBoth], timeout: 10), .completed, "The accessory said \(accessory.label)")
+        let countsBoth = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "1 more"), object: accessory)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [countsBoth], timeout: 10), .completed, "The accessory said \(accessory.label)")
         hideOverlaySidebar(in: app)
 
         accessory.tap()
@@ -654,7 +681,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(catchUp.waitForExistence(timeout: 15), "No Catch Up row")
         // Each machine's chats land on their own, so the row can count one
         // machine's chats a moment before the other's join it.
-        let countsAll = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "4 chats"), object: catchUp)
+        let countsAll = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "4 chats"), object: catchUp)
         XCTAssertEqual(XCTWaiter.wait(for: [countsAll], timeout: 10), .completed, "The row said \(catchUp.label)")
         hideOverlaySidebar(in: app)
 
@@ -746,11 +774,13 @@ final class AidenShellUITests: XCTestCase {
 
         // A chat asking something shows a card where the composer goes.
         let next = app.navigationBars.buttons["Next"]
-        let composer = app.descendants(matching: .any).matching(NSPredicate(
-            format: "elementType == %d OR elementType == %d",
-            XCUIElement.ElementType.textField.rawValue,
-            XCUIElement.ElementType.textView.rawValue
-        )).firstMatch
+        let composer = app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "elementType == %d OR elementType == %d",
+                XCUIElement.ElementType.textField.rawValue,
+                XCUIElement.ElementType.textView.rawValue
+            )
+        ).firstMatch
         for _ in 1...4 {
             XCTAssertTrue(next.waitForExistence(timeout: 10), "The run ended with no composer")
             if composer.waitForExistence(timeout: 3) { break }
@@ -823,11 +853,13 @@ final class AidenShellUITests: XCTestCase {
         let chat = openInbox(in: app)
         XCTAssertTrue(chat.waitForExistence(timeout: 10), "No chat rows in the inbox")
         chat.tap()
-        let firstMessage = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Where do we stand?")).firstMatch
+        let firstMessage = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Where do we stand?"))
+            .firstMatch
         XCTAssertTrue(firstMessage.waitForExistence(timeout: 10), "The chat did not open")
 
         let navigationBar = app.navigationBars.firstMatch.frame
-        XCTAssertLessThan(firstMessage.frame.minY - navigationBar.maxY, 48, "The chat opened below the top of the screen")
+        XCTAssertLessThan(
+            firstMessage.frame.minY - navigationBar.maxY, 48, "The chat opened below the top of the screen")
         Thread.sleep(forTimeInterval: 1)
         XCTAssertLessThan(firstMessage.frame.minY - navigationBar.maxY, 48, "The chat moved down the screen")
         app.terminate()
@@ -876,7 +908,9 @@ final class AidenShellUITests: XCTestCase {
         let sprites = app.buttons.matching(identifier: "home.bot")
         XCTAssertTrue(sprites.firstMatch.waitForExistence(timeout: 10), "No Bot sprites")
         // The full demo's Courier and Relay are running.
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'home.bot' AND label == 'Courier'")).firstMatch.exists)
+        XCTAssertTrue(
+            app.buttons.matching(NSPredicate(format: "identifier == 'home.bot' AND label == 'Courier'")).firstMatch
+                .exists)
 
         let rows = app.buttons.matching(identifier: "home.digest.row")
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10), "No digest rows")
@@ -1019,11 +1053,13 @@ final class AidenShellUITests: XCTestCase {
     private func homeField(in app: XCUIApplication) -> XCUIElement {
         // The composer is a container, so its field sits inside it.
         app.descendants(matching: .any).matching(identifier: "home.composer").firstMatch
-            .descendants(matching: .any).matching(NSPredicate(
-                format: "elementType == %d OR elementType == %d",
-                XCUIElement.ElementType.textField.rawValue,
-                XCUIElement.ElementType.textView.rawValue
-            )).firstMatch
+            .descendants(matching: .any).matching(
+                NSPredicate(
+                    format: "elementType == %d OR elementType == %d",
+                    XCUIElement.ElementType.textField.rawValue,
+                    XCUIElement.ElementType.textView.rawValue
+                )
+            ).firstMatch
     }
 
     /// Home never shows an empty "Nothing new" for a state it can explain: a
@@ -1032,7 +1068,8 @@ final class AidenShellUITests: XCTestCase {
     func testHomeExplainsEmptyOfflineAndLoading() {
         let empty = AidenStateMatrix.launch(scenario: .empty)
         AidenStateMatrix.openArea("Chats", in: empty)
-        XCTAssertTrue(empty.buttons["home.bots.first"].firstMatch.waitForExistence(timeout: 10), "No Make your first Bot")
+        XCTAssertTrue(
+            empty.buttons["home.bots.first"].firstMatch.waitForExistence(timeout: 10), "No Make your first Bot")
         XCTAssertFalse(digest(in: empty).exists, "Home showed a news card with no Bots")
         AidenStateMatrix.capture("home-no-bots", in: self)
         empty.terminate()
@@ -1056,7 +1093,8 @@ final class AidenShellUITests: XCTestCase {
 
     /// Any part of Home's news card, whatever element type it lands as.
     private func digest(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.digest")).firstMatch
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.digest"))
+            .firstMatch
     }
 
     private func nothingNew(in app: XCUIApplication) -> XCUIElement {
@@ -1069,7 +1107,8 @@ final class AidenShellUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .busy)
         let prompt = openInbox(in: app)
         XCTAssertTrue(prompt.waitForExistence(timeout: 10), "No chat rows in the inbox")
-        let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Compare two caching strategies")).firstMatch
+        let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Compare two caching strategies"))
+            .firstMatch
         XCTAssertTrue(idle.waitForExistence(timeout: 10), "No Earlier row")
         // Clear of the running accessory and the tab bar, so the swipe lands on the row.
         for _ in 0..<4 where idle.frame.maxY > app.frame.height * 0.6 {
@@ -1273,7 +1312,8 @@ final class AidenShellUITests: XCTestCase {
             item.tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "\(entry) did not open")
             goBack(in: app)
-            XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "\(entry) did not go back")
+            XCTAssertTrue(
+                AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "\(entry) did not go back")
         }
 
         AidenStateMatrix.openArea("Workspaces", in: app)
@@ -1393,17 +1433,25 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertEqual(name.value as? String, "Aiden Agent Docs")
 
         try AidenStateMatrix.narrowTheWindow(of: app)
-        XCTAssertTrue(app.navigationBars["Workspace Settings"].waitForExistence(timeout: 5), "Compact width closed Workspace Settings")
-        XCTAssertEqual(app.textFields["Name"].firstMatch.value as? String, "Aiden Agent Docs", "Compact width lost the edit")
+        XCTAssertTrue(
+            app.navigationBars["Workspace Settings"].waitForExistence(timeout: 5),
+            "Compact width closed Workspace Settings")
+        XCTAssertEqual(
+            app.textFields["Name"].firstMatch.value as? String, "Aiden Agent Docs", "Compact width lost the edit")
         AidenStateMatrix.keepScreenshot("workspace-settings-compact", in: self)
 
         try AidenStateMatrix.widenTheWindow(of: app)
-        XCTAssertTrue(app.navigationBars["Workspace Settings"].waitForExistence(timeout: 5), "Regular width closed Workspace Settings")
-        XCTAssertEqual(app.textFields["Name"].firstMatch.value as? String, "Aiden Agent Docs", "Regular width lost the edit")
+        XCTAssertTrue(
+            app.navigationBars["Workspace Settings"].waitForExistence(timeout: 5),
+            "Regular width closed Workspace Settings")
+        XCTAssertEqual(
+            app.textFields["Name"].firstMatch.value as? String, "Aiden Agent Docs", "Regular width lost the edit")
         AidenStateMatrix.keepScreenshot("workspace-settings-regular", in: self)
 
         app.navigationBars["Workspace Settings"].buttons["Cancel"].tap()
-        XCTAssertTrue(app.navigationBars["Workspace Settings"].waitForNonExistence(timeout: 5), "Cancel did not close Workspace Settings")
+        XCTAssertTrue(
+            app.navigationBars["Workspace Settings"].waitForNonExistence(timeout: 5),
+            "Cancel did not close Workspace Settings")
     }
 
     /// Pushed Settings has no sheet of its own for pairing: it asks the shell for one.
@@ -1452,15 +1500,19 @@ final class AidenShellUITests: XCTestCase {
             ]
             app.launch()
 
-            XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "Unpaired launch should enter the shell")
-            XCTAssertTrue(app.staticTexts["No computers connected"].waitForExistence(timeout: 5), "Empty state title missing")
+            XCTAssertTrue(
+                AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10),
+                "Unpaired launch should enter the shell")
+            XCTAssertTrue(
+                app.staticTexts["No computers connected"].waitForExistence(timeout: 5), "Empty state title missing")
             capture("sim_\(appearance)_1_chats")
 
             let addComputer = app.buttons["Add Computer"].firstMatch
             XCTAssertTrue(addComputer.waitForExistence(timeout: 5), "Add Computer CTA missing")
             addComputer.tap()
 
-            XCTAssertTrue(app.navigationBars["Connect Aiden"].waitForExistence(timeout: 10), "Desktop check step did not open")
+            XCTAssertTrue(
+                app.navigationBars["Connect Aiden"].waitForExistence(timeout: 10), "Desktop check step did not open")
             XCTAssertTrue(app.staticTexts["Do you have Aiden on your computer?"].exists)
             capture("sim_\(appearance)_2_desktop_check")
 
@@ -1468,8 +1520,10 @@ final class AidenShellUITests: XCTestCase {
             XCTAssertTrue(notYet.waitForExistence(timeout: 5), "Not yet option missing")
             notYet.tap()
 
-            XCTAssertTrue(app.navigationBars["Get Aiden"].waitForExistence(timeout: 10), "Download links page did not open")
-            XCTAssertTrue(app.buttons["Mac, chatwithaiden.com"].waitForExistence(timeout: 5), "Mac website link missing")
+            XCTAssertTrue(
+                app.navigationBars["Get Aiden"].waitForExistence(timeout: 10), "Download links page did not open")
+            XCTAssertTrue(
+                app.buttons["Mac, chatwithaiden.com"].waitForExistence(timeout: 5), "Mac website link missing")
             XCTAssertTrue(app.buttons["Linux, github.com/sambitcreate/aiden-agent"].exists, "Linux GitHub link missing")
             XCTAssertTrue(app.buttons["Server, aiden serve · GitHub"].exists, "Server GitHub link missing")
             capture("sim_\(appearance)_3_get_aiden")
@@ -1478,7 +1532,8 @@ final class AidenShellUITests: XCTestCase {
             XCTAssertTrue(haveAiden.waitForExistence(timeout: 5), "Continue CTA missing on Get Aiden")
             haveAiden.tap()
 
-            XCTAssertTrue(app.navigationBars["Add Computer"].waitForExistence(timeout: 10), "Add Computer screen did not open")
+            XCTAssertTrue(
+                app.navigationBars["Add Computer"].waitForExistence(timeout: 10), "Add Computer screen did not open")
             XCTAssertTrue(
                 app.descendants(matching: .any)["pairing-viewfinder"].waitForExistence(timeout: 5),
                 "The camera viewfinder leads the page"
@@ -1536,7 +1591,8 @@ final class AidenShellUITests: XCTestCase {
         address.typeText("mac.local:49220")
         XCTAssertFalse(addressError.exists)
         app.buttons["Connect"].tap()
-        XCTAssertTrue(app.staticTexts["Enter the 20-character setup code shown on your computer."].waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            app.staticTexts["Enter the 20-character setup code shown on your computer."].waitForExistence(timeout: 5))
         app.terminate()
     }
 
@@ -1581,7 +1637,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertFalse(tabBar.isHittable, "The tab bar stayed over the chat")
 
         goBack(in: app)
-        XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Back did not reach the Inbox")
+        XCTAssertTrue(
+            AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Back did not reach the Inbox")
         let returned = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: tabBar)
         wait(for: [returned], timeout: 5)
         app.terminate()
@@ -1609,7 +1666,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertFalse(AidenStateMatrix.tabRoot("Inbox", in: app).exists, "Widening the window went back to the Inbox")
         hideOverlaySidebar(in: app)
         goBack(in: app)
-        XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "The stack did not survive")
+        XCTAssertTrue(
+            AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "The stack did not survive")
         app.terminate()
     }
 
@@ -1663,7 +1721,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertFalse(AidenStateMatrix.dock(in: app).exists, "The dock showed beside the sidebar")
         AidenStateMatrix.capture("tabs-ipad-sidebar", in: self)
 
-        XCTAssertFalse(AidenStateMatrix.sidebarRow("Inbox", in: app).exists, "The Inbox is a filter of Chats, not a tab")
+        XCTAssertFalse(
+            AidenStateMatrix.sidebarRow("Inbox", in: app).exists, "The Inbox is a filter of Chats, not a tab")
         for title in ["Bots", "Workspaces", "Chats"] {
             // In a window this narrow the sidebar sits over the page and closes on a tap.
             let row = AidenStateMatrix.sidebarRow(title, in: app)
@@ -1672,10 +1731,12 @@ final class AidenShellUITests: XCTestCase {
             }
             XCTAssertTrue(row.waitForExistence(timeout: 5), "The sidebar did not come back for \(title)")
             row.tap()
-            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "\(title) did not open from the sidebar")
+            XCTAssertTrue(
+                app.navigationBars[title].waitForExistence(timeout: 10), "\(title) did not open from the sidebar")
         }
         AidenStateMatrix.chatsFilter("Inbox", in: app).tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 10), "The Chats filter did not open the Inbox")
+        XCTAssertTrue(
+            app.navigationBars["Inbox"].waitForExistence(timeout: 10), "The Chats filter did not open the Inbox")
         app.terminate()
     }
 
@@ -1687,7 +1748,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10))
         try AidenStateMatrix.widenTheWindow(of: app)
         search("flaky", in: app)
-        XCTAssertTrue(searchRow("Fix the flaky upload test", in: app).waitForExistence(timeout: 10), "No Search results")
+        XCTAssertTrue(
+            searchRow("Fix the flaky upload test", in: app).waitForExistence(timeout: 10), "No Search results")
         AidenStateMatrix.closeDrawer(in: app)
 
         let row = AidenStateMatrix.sidebarRow("Workspaces", in: app)
@@ -1699,7 +1761,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5), "The sidebar did not come back")
         AidenStateMatrix.capture("search-ipad-way-back", in: self)
         row.tap()
-        XCTAssertTrue(app.navigationBars["Workspaces"].waitForExistence(timeout: 10), "Workspaces did not open after the drawer")
+        XCTAssertTrue(
+            app.navigationBars["Workspaces"].waitForExistence(timeout: 10), "Workspaces did not open after the drawer")
         app.terminate()
     }
 
@@ -1757,7 +1820,8 @@ final class AidenShellUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["Run on"].waitForExistence(timeout: 10), "The item didn't open Run on")
         app.buttons["aiden.runOn.manage"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Manage computers didn't open Machines")
+        XCTAssertTrue(
+            app.navigationBars["Computers"].waitForExistence(timeout: 10), "Manage computers didn't open Machines")
     }
 
     /// Run on lists every computer with its state, pairing starts there, and a
@@ -1781,7 +1845,8 @@ final class AidenShellUITests: XCTestCase {
 
         laptop.tap()
 
-        XCTAssertTrue(app.staticTexts["Run on"].waitForNonExistence(timeout: 5), "Choosing an online computer left Run on up")
+        XCTAssertTrue(
+            app.staticTexts["Run on"].waitForNonExistence(timeout: 5), "Choosing an online computer left Run on up")
         openRunOn(in: app)
         let chosen = app.buttons["aiden.runOn.laptop"].firstMatch
         XCTAssertTrue(chosen.waitForExistence(timeout: 10))
@@ -1792,7 +1857,8 @@ final class AidenShellUITests: XCTestCase {
         // up; when it doesn't answer, the choice holds and the sheet says so.
         let down = app.buttons["aiden.runOn.build"].firstMatch
         down.tap()
-        let noAnswer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Build Box didn’t answer")).firstMatch
+        let noAnswer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Build Box didn’t answer"))
+            .firstMatch
         XCTAssertTrue(noAnswer.waitForExistence(timeout: 40), "Run on didn't say the computer didn't answer")
         XCTAssertTrue(app.staticTexts["Run on"].exists, "A computer that didn't answer closed Run on")
         XCTAssertTrue(down.isSelected, "The choice of a computer that's down didn't hold")
@@ -1839,14 +1905,18 @@ final class AidenShellUITests: XCTestCase {
 
         compose.tap()
         XCTAssertTrue(machine.waitForExistence(timeout: 5), "Compose on Workspaces has no machine picker")
-        XCTAssertTrue((machine.value as? String)?.hasPrefix("Studio Mac") == true, "\(String(describing: machine.value))")
+        XCTAssertTrue(
+            (machine.value as? String)?.hasPrefix("Studio Mac") == true, "\(String(describing: machine.value))")
 
         // The picker's menu lists each machine as a toggle, and choosing one picks it.
         machine.tap()
-        let menuLaptop = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Laptop")).firstMatch
-        XCTAssertTrue(menuLaptop.waitForExistence(timeout: 5), "The machine menu has no Laptop item: \(app.debugDescription)")
+        let menuLaptop = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Laptop"))
+            .firstMatch
+        XCTAssertTrue(
+            menuLaptop.waitForExistence(timeout: 5), "The machine menu has no Laptop item: \(app.debugDescription)")
         menuLaptop.tap()
-        let pickedLaptop = expectation(for: NSPredicate(format: "value BEGINSWITH %@", "Laptop"), evaluatedWith: machine)
+        let pickedLaptop = expectation(
+            for: NSPredicate(format: "value BEGINSWITH %@", "Laptop"), evaluatedWith: machine)
         wait(for: [pickedLaptop], timeout: 5)
         AidenStateMatrix.cancelNewChat(in: app)
 
@@ -2035,7 +2105,8 @@ final class AidenShellUITests: XCTestCase {
                 XCTAssertTrue(next.waitForExistence(timeout: 10), "No Next (\(tag))")
                 next.tap()
             }
-            XCTAssertTrue(app.staticTexts["Catch Up finished"].waitForExistence(timeout: 10), "No finished state (\(tag))")
+            XCTAssertTrue(
+                app.staticTexts["Catch Up finished"].waitForExistence(timeout: 10), "No finished state (\(tag))")
             Thread.sleep(forTimeInterval: 1)
             AidenStateMatrix.capture("catch-up-finished-\(tag)", in: self)
             app.terminate()
@@ -2095,7 +2166,8 @@ final class AidenShellUITests: XCTestCase {
         let bot = searchRow("Scout, Bot conversation on Studio Mac", in: app)
         XCTAssertTrue(chat.waitForExistence(timeout: 10), "No chat result")
         XCTAssertTrue(bot.waitForExistence(timeout: 10), "No Bot result")
-        let scopes = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Search in")).firstMatch
+        let scopes = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Search in"))
+            .firstMatch
         XCTAssertTrue(scopes.exists, "No scope bar")
 
         scopes.buttons["Chats"].tap()
@@ -2124,7 +2196,11 @@ final class AidenShellUITests: XCTestCase {
 
         let other = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", ", chat on Laptop")).firstMatch
         XCTAssertTrue(other.waitForExistence(timeout: 20), "No chat from Laptop, which isn't selected")
-        XCTAssertTrue(searchRow("Fix the flaky upload test, chat on Studio Mac", in: app).exists || app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", ", chat on Studio Mac")).firstMatch.exists)
+        XCTAssertTrue(
+            searchRow("Fix the flaky upload test, chat on Studio Mac", in: app).exists
+                || app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", ", chat on Studio Mac")).firstMatch
+                    .exists
+        )
         app.terminate()
     }
 
@@ -2184,7 +2260,8 @@ final class AidenShellUITests: XCTestCase {
 
         let gone = NSPredicate(format: "exists == false")
         wait(for: [XCTNSPredicateExpectation(predicate: gone, object: app.keyboards.firstMatch)], timeout: 5)
-        XCTAssertEqual(AidenStateMatrix.drawerSearchField(in: app).value as? String, "flaky", "The query went with the keyboard")
+        XCTAssertEqual(
+            AidenStateMatrix.drawerSearchField(in: app).value as? String, "flaky", "The query went with the keyboard")
         app.terminate()
     }
 
@@ -2241,7 +2318,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Desk"].waitForExistence(timeout: 5), "The name didn't save")
         goBack(in: app)
         XCTAssertTrue(
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Desk,")).firstMatch.waitForExistence(timeout: 5),
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Desk,")).firstMatch.waitForExistence(
+                timeout: 5),
             "Machines doesn't list the renamed machine"
         )
         attachScreenshot("Computers list", of: app)
@@ -2264,11 +2342,13 @@ final class AidenShellUITests: XCTestCase {
 
     /// The composer of whichever chat is open.
     private func composer(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(
-            format: "elementType == %d OR elementType == %d",
-            XCUIElement.ElementType.textField.rawValue,
-            XCUIElement.ElementType.textView.rawValue
-        )).firstMatch
+        app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "elementType == %d OR elementType == %d",
+                XCUIElement.ElementType.textField.rawValue,
+                XCUIElement.ElementType.textView.rawValue
+            )
+        ).firstMatch
     }
 
     /// Types `draft` into an empty composer, then checks that `putAway` sends the
@@ -2290,7 +2370,8 @@ final class AidenShellUITests: XCTestCase {
         putAway(AidenStateMatrix.window(of: app))
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "The keyboard stayed up (\(what))")
-        let kept = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", draft), object: composer)
+        let kept = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", draft), object: composer)
         XCTAssertEqual(XCTWaiter.wait(for: [kept], timeout: 5), .completed, "The draft was lost (\(what))")
     }
 
@@ -2345,11 +2426,14 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(chat.waitForExistence(timeout: 10), "No chat rows in the inbox")
         hideOverlaySidebar(in: app)
         chat.tap()
-        let question = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Where do we stand?")).firstMatch
-        let reply = app.staticTexts.matching(NSPredicate(
-            format: "label BEGINSWITH %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@",
-            "I found the cause", "Here is a first pass", "The review had three themes"
-        )).firstMatch
+        let question = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Where do we stand?"))
+            .firstMatch
+        let reply = app.staticTexts.matching(
+            NSPredicate(
+                format: "label BEGINSWITH %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@",
+                "I found the cause", "Here is a first pass", "The review had three themes"
+            )
+        ).firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 10), "The chat did not open")
         XCTAssertTrue(reply.waitForExistence(timeout: 5), "The chat has no reply")
         let copyQuestion = app.buttons["Copy message"].firstMatch
@@ -2390,11 +2474,14 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(chat.waitForExistence(timeout: 10), "No chat rows in the inbox")
         hideOverlaySidebar(in: app)
         chat.tap()
-        let question = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Where do we stand?")).firstMatch
-        let reply = app.staticTexts.matching(NSPredicate(
-            format: "label BEGINSWITH %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@",
-            "I found the cause", "Here is a first pass", "The review had three themes"
-        )).firstMatch
+        let question = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Where do we stand?"))
+            .firstMatch
+        let reply = app.staticTexts.matching(
+            NSPredicate(
+                format: "label BEGINSWITH %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@",
+                "I found the cause", "Here is a first pass", "The review had three themes"
+            )
+        ).firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 10), "The chat did not open")
         XCTAssertTrue(reply.waitForExistence(timeout: 5), "The chat has no reply")
         let copyReply = app.buttons["Copy response"].firstMatch
@@ -2430,10 +2517,12 @@ final class AidenShellUITests: XCTestCase {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "The keyboard didn't come up")
         field.press(forDuration: 1.2)
-        let paste = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label == %@ AND (elementType == %d OR elementType == %d)",
-            "Paste", XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue
-        )).firstMatch
+        let paste = app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "label == %@ AND (elementType == %d OR elementType == %d)",
+                "Paste", XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue
+            )
+        ).firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5), "The composer offers no Paste")
         paste.tap()
         let pasted = field.value as? String ?? ""
@@ -2538,11 +2627,13 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(inbox.waitForExistence(timeout: 10), "The Inbox went with the default machine")
         XCTAssertLessThanOrEqual(switchConnection.frame.maxY, inbox.frame.minY + 1, "The banner covers the Inbox's bar")
         // An Inbox row names its machine as "On Laptop".
-        let laptopRow = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "On Laptop")).firstMatch
+        let laptopRow = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "On Laptop"))
+            .firstMatch
         XCTAssertTrue(laptopRow.waitForExistence(timeout: 10), "The other machines' chats left the Inbox")
 
         switchConnection.tap()
-        XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Switch connection didn't open Machines")
+        XCTAssertTrue(
+            app.navigationBars["Computers"].waitForExistence(timeout: 10), "Switch connection didn't open Machines")
         let studio = app.buttons.matching(NSPredicate(format: "label == %@", "Studio Mac, Offline")).firstMatch
         XCTAssertTrue(studio.waitForExistence(timeout: 10), "Machines doesn't say the default is offline")
         let laptop = app.buttons.matching(NSPredicate(format: "label == %@", "Laptop, Online")).firstMatch
@@ -2616,7 +2707,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(chat.waitForExistence(timeout: 10), "No chat rows in the inbox")
         hideOverlaySidebar(in: app)
         chat.tap()
-        let message = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Where do we stand?")).firstMatch
+        let message = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Where do we stand?"))
+            .firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10), "The chat did not open")
         let keyboard = app.keyboards.firstMatch
         XCTAssertFalse(keyboard.exists, "The keyboard was up before asking")
@@ -2639,7 +2731,8 @@ final class AidenShellUITests: XCTestCase {
             let app = AidenStateMatrix.launch(scenario: .offlineMix, contentSize: size)
             XCTAssertTrue(openOfflineMixInbox(in: app).waitForExistence(timeout: 10), "\(size)")
             search("zzzz", in: app, submit: false)
-            let note = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Couldn’t search")).firstMatch
+            let note = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Couldn’t search"))
+                .firstMatch
             XCTAssertTrue(note.waitForExistence(timeout: 10), "No note (\(size))")
 
             for _ in 0..<4 { dragResults(in: app, from: 0.4, to: 0.05) }
@@ -2695,7 +2788,9 @@ final class AidenShellUITests: XCTestCase {
             XCTAssertTrue(searchField(in: app).exists, tag)
             AidenStateMatrix.capture("drawer-\(tag)", in: self)
             search("flaky", in: app)
-            XCTAssertTrue(searchRow("Fix the flaky upload test", in: app).waitForExistence(timeout: 10), "No chat result (\(tag))")
+            XCTAssertTrue(
+                searchRow("Fix the flaky upload test", in: app).waitForExistence(timeout: 10), "No chat result (\(tag))"
+            )
             AidenStateMatrix.capture("search-results-\(tag)", in: self)
             if size == .accessibilityExtraExtraExtraLarge {
                 // Every machine's chats come first, so the Bots are further down.
@@ -2732,7 +2827,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(largest.staticTexts["No results"].waitForExistence(timeout: 10))
         AidenStateMatrix.capture("search-no-results-failing-machines-accessibilityExtraExtraExtraLarge", in: self)
         for _ in 0..<4 { dragResults(in: largest, from: 0.4, to: 0.05) }
-        AidenStateMatrix.capture("search-no-results-failing-machines-accessibilityExtraExtraExtraLarge-scrolled", in: self)
+        AidenStateMatrix.capture(
+            "search-no-results-failing-machines-accessibilityExtraExtraExtraLarge-scrolled", in: self)
         largest.terminate()
 
         let noBots = AidenStateMatrix.launch(scenario: .offlineMix)
@@ -2846,7 +2942,8 @@ final class AidenShellUITests: XCTestCase {
 
         func ceiling(on screen: String, regularWidth: Bool) -> Int {
             let onIOS26 = AidenShellUITests.majorSystemVersion < 27
-            let ceilings = regularWidth
+            let ceilings =
+                regularWidth
                 ? (onIOS26 ? ceilingInRegularWidthOnIOS26 ?? ceilingInRegularWidth : ceilingInRegularWidth)
                 : (onIOS26 ? ceilingOnIOS26 ?? ceiling : ceiling)
             return ceilings[screen] ?? 0
@@ -2899,7 +2996,8 @@ final class AidenShellUITests: XCTestCase {
                 let isStatusItem = finding.label.range(of: #"^\d+ of \d+$"#, options: .regularExpression) != nil
                 let isRunningChat = finding.label == "Plan the Q3 roadmap"
                 let isBotTitle = finding.screen == "bot" && finding.label == "Scout"
-                let isSearchField = finding.screen == "search"
+                let isSearchField =
+                    finding.screen == "search"
                     && (finding.elementType.map { [.searchField, .textField].contains($0) } ?? false)
                 return isStatusItem || isRunningChat || isBotTitle || isSearchField
             }
@@ -2932,7 +3030,8 @@ final class AidenShellUITests: XCTestCase {
             ceilingInRegularWidth: ["inbox": 1, "bots": 1],
             matches: { finding in
                 guard finding.type == .contrast, let frame = finding.frame,
-                      let visible = finding.stripVisible else { return false }
+                    let visible = finding.stripVisible
+                else { return false }
                 return frame.intersects(visible) && !visible.contains(frame)
             }
         ),
@@ -2951,7 +3050,8 @@ final class AidenShellUITests: XCTestCase {
             ceilingInRegularWidth: ["inbox": 1],
             matches: { finding in
                 guard finding.type == .contrast, finding.elementType == .staticText,
-                      let frame = finding.frame else { return false }
+                    let frame = finding.frame
+                else { return false }
                 let edge = finding.window.maxY
                 return frame.minY < edge && frame.maxY > edge
                     && finding.cutRows.contains { $0.intersects(frame) }
@@ -2968,7 +3068,8 @@ final class AidenShellUITests: XCTestCase {
             ceilingInRegularWidth: ["inbox": 1, "bots": 1],
             matches: { finding in
                 guard finding.type == .contrast, finding.summary.contains("nearly passed"),
-                      let frame = finding.frame, let strip = finding.strip else { return false }
+                    let frame = finding.frame, let strip = finding.strip
+                else { return false }
                 return strip.intersects(frame)
             }
         ),
@@ -3032,13 +3133,14 @@ final class AidenShellUITests: XCTestCase {
             // The Inbox's Updates heading sits just above the running accessory
             // at the default size, so the Needs you rows push it under the
             // accessory as they grow.
-            reason: "Text the larger sizes push below the screen (Computers footer and Pair a computer, the computer editor's lower sections, Search's unsearched note, the Inbox's Updates heading)",
+            reason:
+                "Text the larger sizes push below the screen (Computers footer and Pair a computer, the computer editor's lower sections, Search's unsearched note, the Inbox's Updates heading)",
             ceiling: ["machines": 2, "search": 1, "inbox": 1],
             ceilingInRegularWidth: ["machines": 2, "machine editor": 5, "settings": 1, "search": 1],
             matches: { finding in
                 finding.type == .dynamicType
                     && AidenShellUITests.textPushedBelowTheScreen
-                    .contains { finding.screen == $0.screen && finding.label.hasPrefix($0.label) }
+                        .contains { finding.screen == $0.screen && finding.label.hasPrefix($0.label) }
             }
         ),
         AuditAllowance(
@@ -3055,7 +3157,7 @@ final class AidenShellUITests: XCTestCase {
             matches: { finding in
                 finding.type == .dynamicType && finding.elementType == .staticText
                     && AidenShellUITests.textThatGrowsAtEverySize
-                    .contains { finding.screen == $0.screen && finding.label.hasPrefix($0.label) }
+                        .contains { finding.screen == $0.screen && finding.label.hasPrefix($0.label) }
             }
         ),
         AuditAllowance(
@@ -3065,7 +3167,9 @@ final class AidenShellUITests: XCTestCase {
             ceiling: ["inbox": 1, "bots": 1],
             ceilingInRegularWidth: ["inbox": 1, "bots": 1],
             matches: { finding in
-                guard finding.type == .textClipped, let frame = finding.frame, let strip = finding.strip else { return false }
+                guard finding.type == .textClipped, let frame = finding.frame, let strip = finding.strip else {
+                    return false
+                }
                 return strip.intersects(frame)
             }
         ),
@@ -3081,7 +3185,8 @@ final class AidenShellUITests: XCTestCase {
             // closed iPhone Duo's short window the computer editor's colour
             // row sits under the dock's soft edge. The Chats tab's All / Inbox
             // filter is a glass capsule like the dock, so its names count here.
-            reason: "Contrast of text in or under glass (navigation bar, tab bar, bottom accessory, search field, Bot connection hint, Chats filter)",
+            reason:
+                "Contrast of text in or under glass (navigation bar, tab bar, bottom accessory, search field, Bot connection hint, Chats filter)",
             ceiling: ["inbox": 8, "search": 1, "bots": 1, "bot": 2, "machines": 1, "machine editor": 1, "settings": 4],
             ceilingOnIOS26: ["inbox": 12, "search": 1, "bot": 2, "machine editor": 2, "settings": 6],
             ceilingInRegularWidth: ["inbox": 1, "bot": 2],
@@ -3106,10 +3211,12 @@ final class AidenShellUITests: XCTestCase {
     /// every size, by screen and the start of its label. The demo's Bot reply and
     /// your message above it, the first chat's reply, and Search's Bot result.
     private static let textThatGrowsAtEverySize: [(screen: String, label: String)] = [
-        ("bot", "Plan my week, please."), ("bot", "Here is a first pass at your week."), ("bot", "Monday: roadmap review"),
+        ("bot", "Plan my week, please."), ("bot", "Here is a first pass at your week."),
+        ("bot", "Monday: roadmap review"),
         ("bot", "Wednesday: design critique"), ("bot", "Friday: release notes"),
         ("chat", "I found the cause."), ("chat", "Advance the clock in the fixture"), ("chat", "Drop the fixed sleep"),
-        ("search", "Scout"), ("search", "Flagged the flaky upload test again this week"), ("search", "Bot conversation · "),
+        ("search", "Scout"), ("search", "Flagged the flaky upload test again this week"),
+        ("search", "Bot conversation · "),
     ]
 
     /// Every list row's frame in `snapshot`, read in one query.
@@ -3135,32 +3242,51 @@ final class AidenShellUITests: XCTestCase {
                 // An empty or loading screen would pass an audit with nothing to
                 // find. The tab bar's own words don't count as content.
                 let tabStrip = regularWidth ? Self.tabStrip(in: app) : nil
-                let content = app.staticTexts.count + app.cells.count
+                let content =
+                    app.staticTexts.count + app.cells.count
                     - AidenStateMatrix.bottomTabs(in: app).descendants(matching: .staticText).count
                 XCTAssertGreaterThanOrEqual(content, 4, "Almost nothing on \(screen) (\(appearance)) to audit")
                 AidenStateMatrix.capture("audit-\(screen)-\(appearance.rawValue)", in: self)
                 let navigationBar = app.navigationBars.firstMatch
-                let bottomBars = [AidenStateMatrix.bottomTabs(in: app), AidenStateMatrix.runningAccessory(in: app)].filter(\.exists)
+                let bottomBars = [AidenStateMatrix.bottomTabs(in: app), AidenStateMatrix.runningAccessory(in: app)]
+                    .filter(\.exists)
                 let window = AidenStateMatrix.window(of: app).frame
                 // The dock's capsule sits in a bar that runs to the window's bottom
                 // edge across its width, as the system tab bar did, and the list
                 // scrolls under that bar's soft edge below the capsule as well.
                 let dockElement = AidenStateMatrix.dock(in: app)
-                let dock = dockElement.exists
-                    ? CGRect(x: window.minX, y: dockElement.frame.minY,
-                             width: window.width, height: max(window.maxY - dockElement.frame.minY, dockElement.frame.height))
+                let dock =
+                    dockElement.exists
+                    ? CGRect(
+                        x: window.minX, y: dockElement.frame.minY,
+                        width: window.width, height: max(window.maxY - dockElement.frame.minY, dockElement.frame.height)
+                    )
                     : nil
-                let bars = ([navigationBar] + bottomBars + [
-                    app.searchFields.firstMatch, app.otherElements["aiden.connection-hint"].firstMatch,
-                    app.descendants(matching: .any)["aiden.chatsFilter"].firstMatch,
-                ]).filter(\.exists).map(\.frame) + [tabStrip, dock].compactMap { $0 }
+                let bars =
+                    ([navigationBar] + bottomBars + [
+                        app.searchFields.firstMatch, app.otherElements["aiden.connection-hint"].firstMatch,
+                        app.descendants(matching: .any)["aiden.chatsFilter"].firstMatch,
+                    ]).filter(\.exists).map(\.frame) + [tabStrip, dock].compactMap { $0 }
                 let band = Self.scrollEdgeBand
-                let fadedEdges = band == 0 ? [] : (navigationBar.exists
-                    ? [CGRect(x: navigationBar.frame.minX, y: navigationBar.frame.maxY, width: navigationBar.frame.width, height: band)]
-                    : []) + bottomBars.map(\.frame).map { CGRect(x: $0.minX, y: $0.minY - band, width: $0.width, height: band) }
+                let fadedEdges =
+                    band == 0
+                    ? []
+                    : (navigationBar.exists
+                        ? [
+                            CGRect(
+                                x: navigationBar.frame.minX, y: navigationBar.frame.maxY,
+                                width: navigationBar.frame.width, height: band)
+                        ]
+                        : [])
+                        + bottomBars.map(\.frame).map {
+                            CGRect(x: $0.minX, y: $0.minY - band, width: $0.width, height: band)
+                        }
                 let stripElement = app.buttons["All computers"].firstMatch
-                let strip = stripElement.exists
-                    ? CGRect(x: 0, y: stripElement.frame.minY, width: .greatestFiniteMagnitude, height: stripElement.frame.height)
+                let strip =
+                    stripElement.exists
+                    ? CGRect(
+                        x: 0, y: stripElement.frame.minY, width: .greatestFiniteMagnitude,
+                        height: stripElement.frame.height)
                     : nil
                 let stripContainer = app.descendants(matching: .any)
                     .matching(NSPredicate(format: "label == %@", "Filter by computer")).firstMatch
@@ -3192,7 +3318,8 @@ final class AidenShellUITests: XCTestCase {
                             window: window,
                             cutRows: cutRows
                         )
-                        let place = element.map { "\($0.elementType.rawValue) '\($0.label)' at \($0.frame)" } ?? "no element"
+                        let place =
+                            element.map { "\($0.elementType.rawValue) '\($0.label)' at \($0.frame)" } ?? "no element"
                         let line = "\(screen) (\(appearance)): \(issue.compactDescription) on \(place)"
                         if let allowance = Self.auditAllowances.first(where: { $0.matches(finding) }) {
                             excused[allowance.reason, default: 0] += 1
@@ -3244,7 +3371,9 @@ final class AidenShellUITests: XCTestCase {
             try audit("chat")
             goBack(in: app)
 
-            XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Back didn't return to the Inbox")
+            XCTAssertTrue(
+                AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10),
+                "Back didn't return to the Inbox")
             hideOverlaySidebar(in: app)
             openRunOn(in: app)
             let studioToRunOn = app.buttons["aiden.runOn.studio"].firstMatch
@@ -3254,8 +3383,12 @@ final class AidenShellUITests: XCTestCase {
             let runOnHeading = app.staticTexts["Run on"].firstMatch
             runOnHeading.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
-            let raised = NSPredicate { _, _ in runOnHeading.frame.minY < AidenStateMatrix.window(of: app).frame.height * 0.25 }
-            XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: raised, object: nil)], timeout: 5), .completed, "Run on didn't rise to its large detent")
+            let raised = NSPredicate { _, _ in
+                runOnHeading.frame.minY < AidenStateMatrix.window(of: app).frame.height * 0.25
+            }
+            XCTAssertEqual(
+                XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: raised, object: nil)], timeout: 5),
+                .completed, "Run on didn't rise to its large detent")
             try audit("run on")
             showComputers(fromRunOnIn: app)
             XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Machines did not open")
@@ -3264,9 +3397,12 @@ final class AidenShellUITests: XCTestCase {
             waitForTheListToMoveAside(from: app.buttons["aiden.machine-status"].firstMatch, in: app)
             try audit("machines")
             studio.tap()
-            XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10), "The computer page did not open")
+            XCTAssertTrue(
+                app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10),
+                "The computer page did not open")
             // Forget is up before the push ends.
-            waitForThePushToSettle(leaving: "Computers", landmark: app.buttons["Forget this computer"].firstMatch, in: app)
+            waitForThePushToSettle(
+                leaving: "Computers", landmark: app.buttons["Forget this computer"].firstMatch, in: app)
             try audit("machine editor")
             goBack(in: app)
             goBack(in: app)
@@ -3276,13 +3412,15 @@ final class AidenShellUITests: XCTestCase {
             try audit("settings")
             // Search is in the drawer, which opens from a tab's root.
             goBack(in: app)
-            XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Settings did not go back")
+            XCTAssertTrue(
+                AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Settings did not go back")
 
             // Last, because its field stays up: a screen audited after it would
             // need the way back that `testSearchInARegularWidthLeavesAWayBackToTheOtherTabs`
             // covers.
             search("flaky", in: app)
-            XCTAssertTrue(searchRow("Fix the flaky upload test", in: app).waitForExistence(timeout: 10), "No Search results")
+            XCTAssertTrue(
+                searchRow("Fix the flaky upload test", in: app).waitForExistence(timeout: 10), "No Search results")
             XCTAssertTrue(searchRow("Scout", in: app).waitForExistence(timeout: 10), "No Bot result")
             try audit("search")
 
@@ -3319,7 +3457,9 @@ final class AidenShellUITests: XCTestCase {
         }
 
         if environment["AIDEN_CAPTURE_SET"] == "themes" {
-            let themes = ["aiden", "slate", "berry", "moss", "paper", "calm", "graphite", "dusk", "midnight", "monochrome"]
+            let themes = [
+                "aiden", "slate", "berry", "moss", "paper", "calm", "graphite", "dusk", "midnight", "monochrome",
+            ]
             for theme in themes {
                 for appearance in AidenStateMatrix.Appearance.allCases {
                     let app = AidenStateMatrix.launch(
@@ -3331,7 +3471,8 @@ final class AidenShellUITests: XCTestCase {
                     hideOverlaySidebar(in: app)
                     save("\(theme)-\(appearance.rawValue)-inbox")
                     catchUp.tap()
-                    XCTAssertTrue(app.navigationBars.buttons["Next"].waitForExistence(timeout: 10), "No Next (\(theme))")
+                    XCTAssertTrue(
+                        app.navigationBars.buttons["Next"].waitForExistence(timeout: 10), "No Next (\(theme))")
                     save("\(theme)-\(appearance.rawValue)-catch-up")
                     app.terminate()
                 }
@@ -3412,14 +3553,19 @@ final class AidenShellUITests: XCTestCase {
         load.tap()
 
         let stayed = waitUntil(timeout: 8) { reading.exists && reading.isHittable && reading.frame.minY < 300 }
-        XCTAssertTrue(stayed, "The reader lost their place: the message they were reading is on screen \(reading.exists && reading.isHittable), at y \(reading.frame.minY)")
+        XCTAssertTrue(
+            stayed,
+            "The reader lost their place: the message they were reading is on screen \(reading.exists && reading.isHittable), at y \(reading.frame.minY)"
+        )
 
         // Jump to latest still takes the reader to the end.
         let jump = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Jump to latest")).firstMatch
         XCTAssertTrue(jump.waitForExistence(timeout: 5), "No Jump to latest after leaving the end")
         jump.tap()
         let newest = app.staticTexts["Turn 69."]
-        XCTAssertTrue(waitUntil(timeout: 8) { newest.exists && newest.isHittable && !jump.exists }, "Jump to latest did not reach the end")
+        XCTAssertTrue(
+            waitUntil(timeout: 8) { newest.exists && newest.isHittable && !jump.exists },
+            "Jump to latest did not reach the end")
         app.terminate()
     }
 
@@ -3437,13 +3583,15 @@ final class AidenShellUITests: XCTestCase {
 
     private func openLongChat(in app: XCUIApplication) {
         _ = openInbox(in: app)
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Rename the onboarding assets")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Rename the onboarding assets"))
+            .firstMatch
         for _ in 0..<8 where !row.exists || !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 10), "No long chat in the inbox")
         for _ in 0..<4 where isUnderTheBottomBars(row, in: app) {
             dragResults(in: app, from: 0.6, to: 0.4)
         }
-        XCTAssertFalse(isUnderTheBottomBars(row, in: app), "The long chat's row is still under the running accessory or the dock")
+        XCTAssertFalse(
+            isUnderTheBottomBars(row, in: app), "The long chat's row is still under the running accessory or the dock")
         hideOverlaySidebar(in: app)
         row.tap()
         XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "The chat did not open")
@@ -3491,7 +3639,9 @@ final class AidenShellUITests: XCTestCase {
             let window = app.windows.firstMatch
             for _ in 0..<5 where !row.waitForExistence(timeout: 1.5) {
                 window.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.7))
-                    .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.35)))
+                    .press(
+                        forDuration: 0.05,
+                        thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.35)))
             }
         }
         return row
@@ -3511,9 +3661,11 @@ final class AidenShellUITests: XCTestCase {
     /// bar on any other device; in the rail it is outside every navigation
     /// bar. Home's own header menu (`aiden.home.menu`) is not a bar item.
     private func showsSideRail(in app: XCUIApplication) -> Bool {
-        let menu = app.buttons.matching(NSPredicate(
-            format: "label == %@ AND identifier != %@", "Open menu", "aiden.home.menu"
-        )).firstMatch
+        let menu = app.buttons.matching(
+            NSPredicate(
+                format: "label == %@ AND identifier != %@", "Open menu", "aiden.home.menu"
+            )
+        ).firstMatch
         return menu.waitForExistence(timeout: 5) && !app.navigationBars.buttons["Open menu"].exists
     }
 
@@ -3532,7 +3684,8 @@ final class AidenShellUITests: XCTestCase {
         // Run on lists the same computers, so wait for it to go before
         // anything looks for a row.
         XCTAssertTrue(app.staticTexts["Run on"].waitForNonExistence(timeout: 5), "Manage computers left Run on up")
-        XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Manage computers didn't open Machines")
+        XCTAssertTrue(
+            app.navigationBars["Computers"].waitForExistence(timeout: 10), "Manage computers didn't open Machines")
     }
 
     /// The Run on sheet, from the Inbox's status item beside the list, else
@@ -3567,7 +3720,8 @@ final class AidenShellUITests: XCTestCase {
     /// and `landmark` on the new page has held still for three reads in a row.
     /// An audit taken while the page still slides finds every text on it.
     private func waitForThePushToSettle(leaving title: String, landmark: XCUIElement, in app: XCUIApplication) {
-        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars[title])
+        let gone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: app.navigationBars[title])
         _ = XCTWaiter().wait(for: [gone], timeout: 5)
         let deadline = Date().addingTimeInterval(5)
         var last = CGRect.null

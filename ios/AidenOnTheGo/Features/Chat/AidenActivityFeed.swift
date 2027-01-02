@@ -103,9 +103,9 @@ struct AidenActivityFeed: View {
                                 stoppedByUser: timeline.isStoppedByUser(step),
                                 shimmer: step.id == rows.last?.id && step.isActive
                             )
-                                .frame(height: 24)
-                                .id(step.id)
-                                .transition(.opacity)
+                            .frame(height: 24)
+                            .id(step.id)
+                            .transition(.opacity)
                         }
                     }
                     .frame(height: CGFloat(rows.count) * 24, alignment: .bottom)
@@ -181,8 +181,8 @@ private struct AidenActivityFileLinkButtonStyle: ButtonStyle {
     }
 }
 
-private extension EnvironmentValues {
-    @Entry var aidenActivityFileLinkPressed = false
+extension EnvironmentValues {
+    @Entry fileprivate var aidenActivityFileLinkPressed = false
 }
 
 private struct AidenActivityStepLineContent: View {
@@ -206,11 +206,13 @@ private struct AidenActivityStepLineContent: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let file = step.producedFile {
-                Text("File \(file.operation) · \(file.relativePath.components(separatedBy: "/").last ?? file.relativePath)")
-                    .font(.caption2)
-                    .underline(pressed)
-                    .lineLimit(1)
-                    .accessibilityLabel("File \(file.operation): \(file.relativePath)")
+                Text(
+                    "File \(file.operation) · \(file.relativePath.components(separatedBy: "/").last ?? file.relativePath)"
+                )
+                .font(.caption2)
+                .underline(pressed)
+                .lineLimit(1)
+                .accessibilityLabel("File \(file.operation): \(file.relativePath)")
             }
             if let changes = step.lineChanges, changes.additions > 0 || changes.deletions > 0 {
                 Text("+\(changes.additions) −\(changes.deletions)")
@@ -235,7 +237,8 @@ private struct AidenActivityShimmerModifier: ViewModifier {
             content.overlay {
                 GeometryReader { proxy in
                     TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                        let cycle = context.date.timeIntervalSinceReferenceDate
+                        let cycle =
+                            context.date.timeIntervalSinceReferenceDate
                             .truncatingRemainder(dividingBy: 1.8) / 1.8
                         LinearGradient(
                             colors: [.clear, .white.opacity(0.42), .clear],

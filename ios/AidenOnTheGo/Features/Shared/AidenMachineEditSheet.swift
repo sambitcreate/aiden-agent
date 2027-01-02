@@ -138,13 +138,21 @@ struct AidenMachineEditSheet: View {
                         }
                     }
                     if let hiddenFromInbox {
-                        AidenSettingsSection(footer: "A hidden computer stays paired. Its chats, approvals and questions leave Chats and the Inbox; open it any time from Computers.") {
-                            AidenSettingsRow(icon: "tray", title: "Hide from Inbox", accessory: .toggle(hiddenFromInbox))
+                        AidenSettingsSection(
+                            footer:
+                                "A hidden computer stays paired. Its chats, approvals and questions leave Chats and the Inbox; open it any time from Computers."
+                        ) {
+                            AidenSettingsRow(
+                                icon: "tray", title: "Hide from Inbox", accessory: .toggle(hiddenFromInbox))
                         }
                     }
                     if onForget != nil {
-                        Button { confirmingForget = true } label: { Text("Forget this computer") }
-                            .buttonStyle(AidenCapsuleButtonStyle(kind: .softDanger, fullWidth: true))
+                        Button {
+                            confirmingForget = true
+                        } label: {
+                            Text("Forget this computer")
+                        }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .softDanger, fullWidth: true))
                     }
                 }
                 .padding(.horizontal, AidenSpacing.l)
@@ -166,18 +174,22 @@ struct AidenMachineEditSheet: View {
                 }
             }
         }
-        .aidenConfirmOverlay(isPresented: confirmingForget, onDismiss: { confirmingForget = false }) {
-            AidenConfirmCard(
-                title: "Forget \(draft.originalName)?",
-                message: "This phone stops reaching it. Pair it again to bring it back.",
-                confirmTitle: "Forget",
-                onCancel: { confirmingForget = false },
-                onConfirm: {
-                    confirmingForget = false
-                    onForget?()
-                }
-            )
-        }
+        .aidenConfirmOverlay(
+            isPresented: confirmingForget,
+            onDismiss: { confirmingForget = false },
+            card: {
+                AidenConfirmCard(
+                    title: "Forget \(draft.originalName)?",
+                    message: "This phone stops reaching it. Pair it again to bring it back.",
+                    confirmTitle: "Forget",
+                    onCancel: { confirmingForget = false },
+                    onConfirm: {
+                        confirmingForget = false
+                        onForget?()
+                    }
+                )
+            }
+        )
     }
 
     /// The machine as it will look, and its kind and finish in words. Without
@@ -191,15 +203,15 @@ struct AidenMachineEditSheet: View {
                 size: headerSize
             )
             if draft.look != nil {
-                (Text(look.kind.title).foregroundStyle(palette.foreground)
-                    + Text(" · ").foregroundStyle(palette.secondary)
-                    + Text(look.finish.title).foregroundStyle(look.finish.tintColor(on: palette)))
-                    .aidenType(.rowValue)
-                    .fontWeight(.semibold)
-                    .multilineTextAlignment(.center)
-                    .accessibilityElement()
-                    .accessibilityLabel("\(look.kind.title), \(look.finish.title)")
-                    .accessibilityIdentifier("aiden.machine-look")
+                Text(
+                    "\(Text(look.kind.title).foregroundStyle(palette.foreground))\(Text(" · ").foregroundStyle(palette.secondary))\(Text(look.finish.title).foregroundStyle(look.finish.tintColor(on: palette)))"
+                )
+                .aidenType(.rowValue)
+                .fontWeight(.semibold)
+                .multilineTextAlignment(.center)
+                .accessibilityElement()
+                .accessibilityLabel("\(look.kind.title), \(look.finish.title)")
+                .accessibilityIdentifier("aiden.machine-look")
             }
         }
         .frame(maxWidth: .infinity)

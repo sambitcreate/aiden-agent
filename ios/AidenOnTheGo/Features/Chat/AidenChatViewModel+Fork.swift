@@ -7,9 +7,10 @@ extension AidenChatViewModel {
     /// are Workspace-only and wait for the current turn to settle.
     var forkAvailability: AidenChatForkAvailability? {
         guard !isReadOnlyPresentation, !isRemoved, !chat.isBotChat, isConnected,
-              coordinator.isLive(owner),
-              let server = ownerServer, server.supportsChatFork,
-              !isForking, !isStarting, !isRestoringStream, activeStreamID == nil, !isStreaming else { return nil }
+            coordinator.isLive(owner),
+            let server = ownerServer, server.supportsChatFork,
+            !isForking, !isStarting, !isRestoringStream, activeStreamID == nil, !isStreaming
+        else { return nil }
         return AidenChatForkAvailability(supportsSummary: server.supportsChatForkSummary)
     }
 
@@ -28,12 +29,13 @@ extension AidenChatViewModel {
         summaryFocus: String = ""
     ) async -> AidenChat? {
         guard let availability = forkAvailability,
-              AidenChatForkEligibility.actions(
-                  for: chat.messages,
-                  supportsSummary: availability.supportsSummary
-              )[messageId]?.contains(action) == true,
-              let context = liveOwner,
-              coordinator.isLive(context) else { return nil }
+            AidenChatForkEligibility.actions(
+                for: chat.messages,
+                supportsSummary: availability.supportsSummary
+            )[messageId]?.contains(action) == true,
+            let context = liveOwner,
+            coordinator.isLive(context)
+        else { return nil }
         isForking = true
         defer { isForking = false }
         let source = chat
@@ -61,9 +63,10 @@ extension AidenChatViewModel {
             guard !isRemoved, coordinator.isLive(context) else { return nil }
             let forked = result.chat
             guard !forked.isBotChat,
-                  forked.forkedFrom?.chatId == source.id,
-                  forked.forkedFrom?.messageId == attempt.request.messageId,
-                  forked.forkedFrom?.position == attempt.request.position else {
+                forked.forkedFrom?.chatId == source.id,
+                forked.forkedFrom?.messageId == attempt.request.messageId,
+                forked.forkedFrom?.position == attempt.request.position
+            else {
                 presentedError = String(localized: "Aiden returned a conversation that is unavailable in Workspaces.")
                 coordinator.haptics.play(.error, scope: hapticScope)
                 return nil
@@ -131,8 +134,9 @@ extension AidenChatViewModel {
     /// composer owns, so removing one also deletes it on the Mac.
     func adoptForkPrefillAttachments(context: AidenRemoteRequestContext) {
         guard let entry = AidenChatForkPrefillHandoff.take(instanceId: context.instanceId, chatId: chat.id),
-              entry.context == context, coordinator.isLive(context),
-              pendingAttachments.isEmpty, !isUploadingAttachment, !isPreparingAttachments, !isStarting else { return }
+            entry.context == context, coordinator.isLive(context),
+            pendingAttachments.isEmpty, !isUploadingAttachment, !isPreparingAttachments, !isStarting
+        else { return }
         let attachments = entry.attachments.filter { $0.isValid() }
         for reference in attachments {
             ownedUploadReferences[reference.id] = (reference, entry.context, entry.client)
@@ -157,8 +161,9 @@ extension AidenChatViewModel {
     /// Stop a running summary. It becomes failed, so reread the chat.
     func cancelForkSummary() async {
         guard canSettleForkSummary,
-              let context = liveOwner,
-              coordinator.isLive(context) else { return }
+            let context = liveOwner,
+            coordinator.isLive(context)
+        else { return }
         isSettlingForkSummary = true
         defer { isSettlingForkSummary = false }
         do {
@@ -182,8 +187,9 @@ extension AidenChatViewModel {
         _ action: (AidenRemoteClient, String) async throws -> AidenChat
     ) async {
         guard canSettleForkSummary,
-              let context = liveOwner,
-              coordinator.isLive(context) else { return }
+            let context = liveOwner,
+            coordinator.isLive(context)
+        else { return }
         isSettlingForkSummary = true
         defer { isSettlingForkSummary = false }
         let writeToken = cache.reserveChatWrite()
@@ -191,7 +197,8 @@ extension AidenChatViewModel {
             let updated = try await action(coordinator.remoteClient(for: context), chat.id)
             guard !isRemoved, coordinator.isLive(context) else { return }
             await acceptRemoteChat(updated, context: context, writeToken: writeToken, scheduleTitleRefresh: false)
-            coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "fork-summary-\(dedupeKey):\(updated.revision)")
+            coordinator.haptics.play(
+                .success, scope: hapticScope, dedupeKey: "fork-summary-\(dedupeKey):\(updated.revision)")
         } catch {
             await handleForkSummaryError(error, context: context)
         }
@@ -202,7 +209,8 @@ extension AidenChatViewModel {
         if await coordinator.handleCredentialRevocation(error, context: context) { return }
         guard !isRemoved, coordinator.isLive(context) else { return }
         if case AidenRemoteClientError.server(_, let body) = error,
-           ["not_found", "revision_conflict", "operation_in_progress"].contains(body.code.rawValue) {
+            ["not_found", "revision_conflict", "operation_in_progress"].contains(body.code.rawValue)
+        {
             // The summary moved on elsewhere (finished, retried, or skipped).
             if await refreshForkChat(context: context) { return }
         }
@@ -221,7 +229,8 @@ extension AidenChatViewModel {
                 return
             }
             guard let context = liveOwner,
-                  coordinator.isLive(context) else { return }
+                coordinator.isLive(context)
+            else { return }
             if isStarting || isLoading || isSettlingForkSummary { continue }
             _ = await refreshForkChat(context: context)
         }
@@ -246,14 +255,16 @@ extension AidenChatViewModel {
     /// the Mac no longer has reads as deleted; any other failure hides the row.
     func resolveForkSource() async {
         guard !isReadOnlyFixture, let lineage = chat.forkedFrom,
-              let context = liveOwner,
-              coordinator.isLive(context) else { return }
+            let context = liveOwner,
+            coordinator.isLive(context)
+        else { return }
         let sourceId = lineage.chatId
         var title: String?
         if let cached = await cache.admittedChat(instanceId: context.instanceId, chatId: sourceId) {
             title = cached.displayTitle
         } else if let summary = await cache.loadChatSummaries(instanceId: context.instanceId)?
-            .summaries.first(where: { $0.id == sourceId }) {
+            .summaries.first(where: { $0.id == sourceId })
+        {
             title = summary.title
         }
         guard coordinator.isLive(context), chat.forkedFrom?.chatId == sourceId else { return }

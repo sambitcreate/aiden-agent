@@ -22,7 +22,8 @@ final class AidenTranscriptPlaceTests: XCTestCase {
     private static func setAccessibilityAutomation(_ isEnabled: Bool) {
         typealias Setter = @convention(c) (Int32) -> Void
         guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
+            let symbol = dlsym(library, "_AXSSetAutomationEnabled")
+        else {
             XCTFail("_AXSSetAutomationEnabled is missing, so the accessibility tree can't be read")
             return
         }
@@ -178,7 +179,9 @@ private struct PlaceTranscript: View {
                 AidenTranscriptRowStack(spacing: 12, bottomAnchorID: "bottom") {
                     ForEach(model.rows, id: \.self) { row in
                         Text(verbatim: "row \(row)")
-                            .frame(maxWidth: .infinity, minHeight: CGFloat(30 + (row * 37) % 110), alignment: .topLeading)
+                            .frame(
+                                maxWidth: .infinity, minHeight: CGFloat(30 + (row * 37) % 110), alignment: .topLeading
+                            )
                             .background(Color.gray.opacity(0.15))
                             .accessibilityLabel("row \(row)")
                             .id("row \(row)")

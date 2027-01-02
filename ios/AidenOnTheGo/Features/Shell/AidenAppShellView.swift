@@ -34,13 +34,13 @@ extension ToolbarContent {
     @ToolbarContentBuilder
     func aidenKeptLongestInBar() -> some ToolbarContent {
         #if canImport(SwiftUI, _version: 8.0)
-        if #available(iOS 27.0, *) {
-            visibilityPriority(.high)
-        } else {
-            self
-        }
+            if #available(iOS 27.0, *) {
+                visibilityPriority(.high)
+            } else {
+                self
+            }
         #else
-        self
+            self
         #endif
     }
 }
@@ -94,13 +94,13 @@ extension View {
 private struct AidenPrefersToolbarItems: ViewModifier {
     func body(content: Content) -> some View {
         #if canImport(UIKit, _version: 9127.0.85)
-        if #available(iOS 27.1, *) {
-            content.toolbarVerticalCompressionBehavior(.prefersToolbarItems)
-        } else {
-            content
-        }
+            if #available(iOS 27.1, *) {
+                content.toolbarVerticalCompressionBehavior(.prefersToolbarItems)
+            } else {
+                content
+            }
         #else
-        content
+            content
         #endif
     }
 }
@@ -127,8 +127,9 @@ enum AidenBotsAvailability: Equatable, Sendable {
     ) -> Self {
         guard mobileEnabled else { return .mobileDisabled }
         guard let installation,
-              let supported = installation.serverCapabilities,
-              supported.contains(.botRead) else {
+            let supported = installation.serverCapabilities,
+            supported.contains(.botRead)
+        else {
             return .unsupported
         }
         guard installation.deviceCapabilities.contains(.botRead) else {
@@ -313,12 +314,14 @@ struct AidenAppShellView: View {
                 installations: coordinator.installationStore.installations
             )
             // Set before any link or request opens a route, which reads it.
-            navigation.besideList = AidenTabChrome.besideList(horizontal: horizontalSizeClass, vertical: verticalSizeClass)
+            navigation.besideList = AidenTabChrome.besideList(
+                horizontal: horizontalSizeClass, vertical: verticalSizeClass)
             let chatScreens = AidenChatScreens(
                 isOpen: { [weak navigation] id in navigation?.holdsConversation(id) ?? false },
                 isBotOpen: { [weak navigation] id in navigation?.holdsBot(id) ?? false }
             )
-            let newWork = AidenNewWorkChatFlow(coordinator: coordinator) { [weak navigation, weak chatScreens] chat, id, launch in
+            let newWork = AidenNewWorkChatFlow(coordinator: coordinator) {
+                [weak navigation, weak chatScreens] chat, id, launch in
                 let home = inboxStore.homeModel(for: id.instanceId)
                 home?.accept(chat)
                 home?.markViewed(chatID: chat.id)
@@ -411,39 +414,39 @@ struct AidenAppShellView: View {
     /// the drawer away. Apart from the body so it type-checks in time.
     private func handlingRequests(_ content: some View) -> some View {
         content
-        .onChange(of: navigationRequest, initial: true) { _, request in
-            guard let request else { return }
-            navigationRequest = nil
-            closeDrawer(refocusingMenu: false)
-            open(request)
-        }
-        .onChange(of: routeRequest, initial: true) { _, route in
-            guard let route else { return }
-            routeRequest = nil
-            closeDrawer(refocusingMenu: false)
-            navigation.open(route)
-        }
-        .onChange(of: intents.routes, initial: true) {
-            for queued in intents.takeRoutes(openableOn: coordinator) {
+            .onChange(of: navigationRequest, initial: true) { _, request in
+                guard let request else { return }
+                navigationRequest = nil
                 closeDrawer(refocusingMenu: false)
-                navigation.open(
-                    queued.route,
-                    startsVoice: queued.startsVoice,
-                    startsCamera: queued.startsCamera
-                )
+                open(request)
             }
-        }
-        .onChange(of: tabRequest, initial: true) { _, tab in
-            guard let tab else { return }
-            tabRequest = nil
-            closeDrawer(refocusingMenu: false)
-            // Pairing stays open: leaving it mid-scan would lose the person's place.
-            if case .runningChats? = activeSheet { activeSheet = nil }
-            navigation.selectTabRoot(tab)
-        }
-        .onChange(of: coordinator.defaultInstanceId) { _, _ in
-            navigation.leaveSelectedMachineRoutes()
-        }
+            .onChange(of: routeRequest, initial: true) { _, route in
+                guard let route else { return }
+                routeRequest = nil
+                closeDrawer(refocusingMenu: false)
+                navigation.open(route)
+            }
+            .onChange(of: intents.routes, initial: true) {
+                for queued in intents.takeRoutes(openableOn: coordinator) {
+                    closeDrawer(refocusingMenu: false)
+                    navigation.open(
+                        queued.route,
+                        startsVoice: queued.startsVoice,
+                        startsCamera: queued.startsCamera
+                    )
+                }
+            }
+            .onChange(of: tabRequest, initial: true) { _, tab in
+                guard let tab else { return }
+                tabRequest = nil
+                closeDrawer(refocusingMenu: false)
+                // Pairing stays open: leaving it mid-scan would lose the person's place.
+                if case .runningChats? = activeSheet { activeSheet = nil }
+                navigation.selectTabRoot(tab)
+            }
+            .onChange(of: coordinator.defaultInstanceId) { _, _ in
+                navigation.leaveSelectedMachineRoutes()
+            }
     }
 
     private var shellContent: some View {
@@ -468,7 +471,8 @@ struct AidenAppShellView: View {
         // window's, so the window's frame is taken into that space to compare.
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-                  let screen = (note.object as? UIScreen) ?? window.scene?.screen else { return }
+                let screen = (note.object as? UIScreen) ?? window.scene?.screen
+            else { return }
             let next = AidenTabChrome.keyboardTakesBottomEdge(
                 keyboard: frame, screen: screen.bounds,
                 window: window.frame(in: screen.coordinateSpace) ?? screen.bounds)
@@ -489,19 +493,21 @@ struct AidenAppShellView: View {
         .id(navigation.besideList)
         // At compact width the tabs slide aside to show the drawer under them.
         .modifier(AidenDrawerPush(reveal: drawerReveal, isEnabled: drawerPushesContent))
-        .modifier(DrawerEdge(
-            navigation: navigation,
-            isAllowed: allowsDrawerEdge,
-            swipe: { atRoot in
-                AidenDrawerEdgeSwipe(
-                    isEnabled: atRoot,
-                    layoutDirection: layoutDirection,
-                    onBegan: beginDrawerSwipe,
-                    onChanged: trackDrawerSwipe,
-                    onEnded: endDrawerSwipe
-                )
-            }
-        ))
+        .modifier(
+            DrawerEdge(
+                navigation: navigation,
+                isAllowed: allowsDrawerEdge,
+                swipe: { atRoot in
+                    AidenDrawerEdgeSwipe(
+                        isEnabled: atRoot,
+                        layoutDirection: layoutDirection,
+                        onBegan: beginDrawerSwipe,
+                        onChanged: trackDrawerSwipe,
+                        onEnded: endDrawerSwipe
+                    )
+                }
+            )
+        )
         // The drawer is modal: a clear full-screen presentation, so UIKit
         // takes everything under it (the tabs' hosts, bars, side rail and
         // accessory) out of VoiceOver's reach. Attached after the `.id`, so
@@ -558,11 +564,14 @@ struct AidenAppShellView: View {
             source: { [coordinator] id in AidenWorkspaceSettingsSource.current(for: id, on: coordinator) },
             onRemoved: { [navigation] id in navigation.leave(.workspace(id)) }
         )
-        .sheet(item: $activeSheet, onDismiss: {
-            guard let route = routeAfterSheet else { return }
-            routeAfterSheet = nil
-            navigation.open(route)
-        }) { sheet in
+        .sheet(
+            item: $activeSheet,
+            onDismiss: {
+                guard let route = routeAfterSheet else { return }
+                routeAfterSheet = nil
+                navigation.open(route)
+            }
+        ) { sheet in
             switch sheet {
             case .runningChats:
                 AidenRunningChatsSheet(store: inboxStore) { route in
@@ -617,7 +626,8 @@ struct AidenAppShellView: View {
         // An iPhone turning sideways changes both size classes; only the
         // pair says whether the layout moves (`AidenTabChrome.besideList`).
         .onChange(of: SizeClasses(horizontal: horizontalSizeClass, vertical: verticalSizeClass)) { _, sizeClasses in
-            let besideList = AidenTabChrome.besideList(horizontal: sizeClasses.horizontal, vertical: sizeClasses.vertical)
+            let besideList = AidenTabChrome.besideList(
+                horizontal: sizeClasses.horizontal, vertical: sizeClasses.vertical)
             guard besideList != navigation.besideList else { return }
             for columns in [chatsColumns, inboxColumns, botsColumns, workspacesColumns] { columns.visibility = .all }
             chatScreens.rebuilding()
@@ -766,7 +776,9 @@ struct AidenAppShellView: View {
             content
                 // Home, on the Chats tab, reads the same snapshots the Inbox does,
                 // and so does the drawer's recent list while it's open on any tab.
-                .onChange(of: navigation.tab == .inbox || navigation.tab == .chats || navigation.showsChatList, initial: true) { _, isOnScreen in
+                .onChange(
+                    of: navigation.tab == .inbox || navigation.tab == .chats || navigation.showsChatList, initial: true
+                ) { _, isOnScreen in
                     inboxStore.setInboxVisible(isOnScreen)
                 }
                 .onChange(of: navigation.inboxOpenChat, initial: true) { _, chat in
@@ -897,14 +909,15 @@ struct AidenAppShellView: View {
             hasNoComputers: hasNoComputers,
             onAddComputer: openAddComputer,
             selection: selection,
-            header: AnyView(AidenHomeHeader(
-                coordinator: coordinator,
-                store: inboxStore,
-                feedModel: homeFeed,
-                onOpen: openFromHome,
-                onOpenBots: { navigation.selectTabRoot(.bots) },
-                onSeeAll: seeAllFromHome
-            )),
+            header: AnyView(
+                AidenHomeHeader(
+                    coordinator: coordinator,
+                    store: inboxStore,
+                    feedModel: homeFeed,
+                    onOpen: openFromHome,
+                    onOpenBots: { navigation.selectTabRoot(.bots) },
+                    onSeeAll: seeAllFromHome
+                )),
             showsAmbientBackground: showsHome,
             onRefresh: {
                 // A pull reads the Bots' news too, even news read a moment ago.
@@ -1089,7 +1102,8 @@ struct AidenAppShellView: View {
                                     for: tab,
                                     store: inboxStore,
                                     isArchived: { archive.isArchived(workspaceID: $1, instanceID: $0) },
-                                    canStart: !hasNoComputers && !newWork.isUnavailable(offeringHidden: tab == .workspaces)
+                                    canStart: !hasNoComputers
+                                        && !newWork.isUnavailable(offeringHidden: tab == .workspaces)
                                 )
                             },
                             onOpen: { tab, route in
@@ -1388,12 +1402,13 @@ struct AidenAppShellView: View {
     private func endDrawerSwipe(_ movement: AidenDrawerEdgeSwipe.Movement?) {
         guard drawerReveal.isTracking else { return }
         drawerReveal.isTracking = false
-        let staysOpen = movement.map {
-            AidenDrawerGeometry.settlesOpen(
-                progress: drawerReveal.progress, velocity: $0.velocity, width: drawerReveal.travel,
-                rightToLeft: layoutDirection == .rightToLeft
-            )
-        } ?? false
+        let staysOpen =
+            movement.map {
+                AidenDrawerGeometry.settlesOpen(
+                    progress: drawerReveal.progress, velocity: $0.velocity, width: drawerReveal.travel,
+                    rightToLeft: layoutDirection == .rightToLeft
+                )
+            } ?? false
         if staysOpen {
             dismissKeyboard()
             if keyboardIsUp {
@@ -1528,7 +1543,10 @@ struct AidenAppShellView: View {
             hideOverlaidList(on: .chats)
             return nil
         case .needsChoice:
-            return String(localized: "That computer can’t start a chat without a workspace yet. Choose a workspace from New chat instead.")
+            return String(
+                localized:
+                    "That computer can’t start a chat without a workspace yet. Choose a workspace from New chat instead."
+            )
         case .failed(let reason):
             return reason
         }
@@ -1613,7 +1631,8 @@ final class AidenChatRouteModel {
     func load(coordinator: AidenRemoteCoordinator) async {
         if case .ready = state { return }
         guard let owner = try? coordinator.ownerContext(for: id.instanceId), owner.deviceId == id.deviceId else {
-            state = .unavailable(String(localized: "This computer is no longer paired. Pair it again to open this chat."))
+            state = .unavailable(
+                String(localized: "This computer is no longer paired. Pair it again to open this chat."))
             return
         }
         if let receipt {
@@ -1622,20 +1641,22 @@ final class AidenChatRouteModel {
         }
         // Saved transcript first: the chat opens at once and refreshes itself.
         if let saved = await cache.admittedChat(instanceId: id.instanceId, chatId: id.objectId) {
-            await present(await cache.presenting(saved, instanceId: id.instanceId), owner: owner, coordinator: coordinator)
+            await present(
+                await cache.presenting(saved, instanceId: id.instanceId), owner: owner, coordinator: coordinator)
             return
         }
         do {
             let chat = try await coordinator.remoteClient(for: owner).chat(id: id.objectId)
             await present(chat, owner: owner, coordinator: coordinator)
-        } catch where Task.isCancelled || error is CancellationError {
+        } catch  where Task.isCancelled || error is CancellationError {
             // A newer load is under way. A request the machine's pin refused
             // also reports itself cancelled (URLError.cancelled), but nothing
             // loads again after that, so it says so below.
             return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: owner) {
-                state = .unavailable(String(localized: "This computer is no longer paired. Pair it again to open this chat."))
+                state = .unavailable(
+                    String(localized: "This computer is no longer paired. Pair it again to open this chat."))
                 return
             }
             // The view loads again once the machine settles.
@@ -1644,7 +1665,8 @@ final class AidenChatRouteModel {
         }
     }
 
-    private func present(_ chat: AidenChat, owner: AidenRemoteRequestContext, coordinator: AidenRemoteCoordinator) async {
+    private func present(_ chat: AidenChat, owner: AidenRemoteRequestContext, coordinator: AidenRemoteCoordinator) async
+    {
         guard coordinator.isLive(owner), chat.id == id.objectId else {
             state = .unavailable(String(localized: "This chat is no longer available."))
             return
@@ -1663,7 +1685,8 @@ final class AidenChatRouteModel {
         }
         // Cancelled: a newer load is under way, and that load decides.
         guard !Task.isCancelled else { return }
-        state = coordinator.isLive(owner)
+        state =
+            coordinator.isLive(owner)
             ? .ready(chat, owner: owner)
             : .unavailable(String(localized: "This chat is no longer available."))
     }
@@ -1672,10 +1695,14 @@ final class AidenChatRouteModel {
     /// can say a workspace is gone, so a saved chat stays readable while it's away.
     private func workspaceRefusal(of chat: AidenChat, coordinator: AidenRemoteCoordinator) async -> String? {
         if coordinator.workspaceArchiveStore.isArchived(workspaceID: chat.workspaceId, instanceID: id.instanceId) {
-            return String(localized: "That chat belongs to a workspace archived on this device. Unarchive it from Workspaces to open the chat.")
+            return String(
+                localized:
+                    "That chat belongs to a workspace archived on this device. Unarchive it from Workspaces to open the chat."
+            )
         }
         guard let connection = coordinator.hosts.connection(for: id.instanceId),
-              connection.connectionState == .connected else { return nil }
+            connection.connectionState == .connected
+        else { return nil }
         func isListed() -> Bool { connection.workspaces.contains { $0.id == chat.workspaceId } }
         guard !isListed() else { return nil }
         // A chat started without a workspace can sit in a hidden folder made
@@ -1874,7 +1901,8 @@ final class AidenChatScreens {
 
     private func forget(_ id: AidenHostObjectID) {
         guard let screen = screens[id], !screen.chat.isShowing, !isOpen(id),
-              !screen.chat.hasLaunchSend else { return }
+            !screen.chat.hasLaunchSend
+        else { return }
         screens[id] = nil
     }
 
@@ -1948,7 +1976,7 @@ final class AidenSplitColumns {
     /// while already selected. Tiled columns are left as they are.
     func hideOverlaidList(besideList: Bool, hasSelection: Bool) {
         guard besideList, visibility != .detailOnly, hasSelection,
-              AidenSplitNavigationPath.listIsOverlaid(detailFrame: detailFrame, splitFrame: splitFrame)
+            AidenSplitNavigationPath.listIsOverlaid(detailFrame: detailFrame, splitFrame: splitFrame)
         else { return }
         visibility = .detailOnly
     }
@@ -1962,7 +1990,8 @@ final class AidenSplitColumns {
     }
 
     private func updateListCoversDetail() {
-        let covers = visibility != .detailOnly
+        let covers =
+            visibility != .detailOnly
             && AidenSplitNavigationPath.listIsOverlaid(detailFrame: detailFrame, splitFrame: splitFrame)
         if covers != listCoversDetail { listCoversDetail = covers }
     }
@@ -2028,13 +2057,15 @@ private struct AidenListTab<List: View>: View {
     // MARK: Compact
 
     private var stack: some View {
-        NavigationStack(path: Binding(
-            get: { path },
-            // Only the showing tab's stack is the person's to move. One
-            // the deck lets go of pops to nothing as it's taken down, and
-            // that mustn't empty the path it's built from next time.
-            set: { if navigation.tab == tab { write($0, besideList: false) } }
-        )) {
+        NavigationStack(
+            path: Binding(
+                get: { path },
+                // Only the showing tab's stack is the person's to move. One
+                // the deck lets go of pops to nothing as it's taken down, and
+                // that mustn't empty the path it's built from next time.
+                set: { if navigation.tab == tab { write($0, besideList: false) } }
+            )
+        ) {
             // The dock stands in for the system tab bar on a stack, on the
             // list and every screen pushed over it, with the running chats
             // above it. It's each screen's own bar, inside the stack: an
@@ -2074,13 +2105,23 @@ private struct AidenListTab<List: View>: View {
                 .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 420)
         } detail: {
             detail
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { columns.detailFrame = $0 }
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .global)
+                } action: {
+                    columns.detailFrame = $0
+                }
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { columns.splitFrame = $0 }
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: {
+            columns.splitFrame = $0
+        }
         // Turning the device brings the list back. Other resizes leave the
         // columns as the person set them; opening or closing an iPhone Duo
         // changes the size class, which the shell handles.
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+        .onGeometryChange(for: CGSize.self) {
+            $0.size
+        } action: { size in
             columns.showListIfTurned(landscape: window.isLandscape ?? (size.width > size.height))
         }
         // A row chosen any other way: a link, a Search result, Catch Up's Next.
@@ -2113,14 +2154,16 @@ private struct AidenListTab<List: View>: View {
     /// tabs up, as the list beside it does.
     private var detail: some View {
         let selection = AidenSplitNavigationPath(path).selection
-        return NavigationStack(path: Binding(
-            get: { AidenSplitNavigationPath(path).detailPath },
-            set: { detailPath in
-                var split = AidenSplitNavigationPath(path)
-                split.setDetailPath(detailPath)
-                write(split.path, besideList: true)
-            }
-        )) {
+        return NavigationStack(
+            path: Binding(
+                get: { AidenSplitNavigationPath(path).detailPath },
+                set: { detailPath in
+                    var split = AidenSplitNavigationPath(path)
+                    split.setDetailPath(detailPath)
+                    write(split.path, besideList: true)
+                }
+            )
+        ) {
             Group {
                 if let selection {
                     screen(selection, true)
@@ -2326,7 +2369,9 @@ private struct AidenListScrollKeeper: ViewModifier {
                     // Coming to rest, and each change of phase on the way.
                     if old.isScrolling { record(context.geometry) }
                 }
-                .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
+                .onScrollGeometryChange(for: ScrollGeometry.self) {
+                    $0
+                } action: { _, geometry in
                     if rowFrames.moving { record(geometry) }
                 }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -2385,7 +2430,8 @@ private struct AidenWindowReader: UIViewRepresentable {
         /// The window's orientation, or nil before there is one.
         var isLandscape: Bool? {
             guard let orientation = scene?.effectiveGeometry.interfaceOrientation,
-                  orientation != .unknown else { return nil }
+                orientation != .unknown
+            else { return nil }
             return orientation.isLandscape
         }
     }
@@ -2413,11 +2459,12 @@ private struct AidenWindowReader: UIViewRepresentable {
             super.init(frame: frame)
             isUserInteractionEnabled = false
             #if canImport(UIKit, _version: 9127.0.85)
-            if #available(iOS 27.1, *) {
-                registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (view: TraitView, _) in
-                    view.report()
+                if #available(iOS 27.1, *) {
+                    registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
+                        (view: TraitView, _) in
+                        view.report()
+                    }
                 }
-            }
             #endif
         }
 
@@ -2446,9 +2493,9 @@ private struct AidenWindowReader: UIViewRepresentable {
         /// still build; there, and before iOS 27.1, it's never shown.
         private static func showsVerticalBar(_ traits: UITraitCollection) -> Bool {
             #if canImport(UIKit, _version: 9127.0.85)
-            if #available(iOS 27.1, *) {
-                return traits.verticalBarEdge != .unspecified
-            }
+                if #available(iOS 27.1, *) {
+                    return traits.verticalBarEdge != .unspecified
+                }
             #endif
             return false
         }
@@ -2499,4 +2546,3 @@ private struct AidenBottomChromeFadeBackdrop: View {
         }
     }
 }
-

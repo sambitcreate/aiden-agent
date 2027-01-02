@@ -97,7 +97,8 @@ final class AidenBotChatToolsModel {
         hostAllowsMutations: Bool
     ) -> AidenBotConversationFileGrant? {
         guard let grant = fileGrant(coordinator: coordinator, hostAllowsMutations: hostAllowsMutations),
-              coordinator.holds(grant.context) else { return nil }
+            coordinator.holds(grant.context)
+        else { return nil }
         return grant
     }
 
@@ -111,12 +112,13 @@ final class AidenBotChatToolsModel {
             if loadToken == token { isLoading = false }
         }
         if let installation = coordinator.botInstallation(on: machine),
-           let cached = await cache.load(
-               instanceId: installation.id,
-               deviceId: installation.deviceId
-           ), loadToken == token,
-           coordinator.botInstallation(on: machine)?.id == installation.id,
-           coordinator.botInstallation(on: machine)?.deviceId == installation.deviceId {
+            let cached = await cache.load(
+                instanceId: installation.id,
+                deviceId: installation.deviceId
+            ), loadToken == token,
+            coordinator.botInstallation(on: machine)?.id == installation.id,
+            coordinator.botInstallation(on: machine)?.deviceId == installation.deviceId
+        {
             bot = cached.details.first(where: { $0.id == botID })
             catalog = cached.catalog(forBotID: botID)
         }
@@ -154,12 +156,14 @@ final class AidenBotChatToolsModel {
             return
         } catch {
             if let context = capturedContext,
-               await coordinator.handleCredentialRevocation(error, context: context) {
+                await coordinator.handleCredentialRevocation(error, context: context)
+            {
                 if loadToken == token { clearLoadedState() }
                 return
             }
             guard loadToken == token,
-                  capturedContext.map(coordinator.holds) ?? true else { return }
+                capturedContext.map(coordinator.holds) ?? true
+            else { return }
             loadIdentity = nil
             errorMessage = error.localizedDescription
         }
@@ -219,10 +223,11 @@ final class AidenBotConversationFilesModel {
             async let filesRequest = client.botConversationFiles(chatId: grant.chatID)
             let (bot, catalog, files) = try await (botRequest, catalogRequest, filesRequest)
             guard coordinator.holds(grant.context),
-                  bot.id == grant.botID,
-                  bot.access.revision == grant.botPolicyRevision,
-                  catalog.revision == grant.catalogRevision,
-                  AidenBotFilesPresentation.hasFiles(botAccess: bot.access, catalog: catalog) else {
+                bot.id == grant.botID,
+                bot.access.revision == grant.botPolicyRevision,
+                catalog.revision == grant.catalogRevision,
+                AidenBotFilesPresentation.hasFiles(botAccess: bot.access, catalog: catalog)
+            else {
                 throw AidenRemoteClientError.invalidResponse
             }
             index = files
@@ -255,7 +260,8 @@ final class AidenBotConversationFilesModel {
 
     func save(coordinator: AidenRemoteCoordinator) async -> Bool {
         guard grant.allowsWrites, coordinator.botConnectionState(on: machine) == .connected,
-              coordinator.holds(grant.context), !isSaving, let document else { return false }
+            coordinator.holds(grant.context), !isSaving, let document
+        else { return false }
         isSaving = true
         errorMessage = nil
         offersReload = false
@@ -283,7 +289,8 @@ final class AidenBotConversationFilesModel {
 
     func reloadDocument(coordinator: AidenRemoteCoordinator) async {
         guard let document,
-              let entry = index?.entries.first(where: { $0.id == document.id }) else { return }
+            let entry = index?.entries.first(where: { $0.id == document.id })
+        else { return }
         _ = await open(entry, coordinator: coordinator)
     }
 
@@ -296,11 +303,12 @@ final class AidenBotConversationFilesModel {
         async let catalogRequest = client.botCapabilityCatalog(botId: grant.botID)
         let (bot, catalog) = try await (botRequest, catalogRequest)
         guard coordinator.holds(grant.context),
-              bot.id == grant.botID,
-              bot.access.revision == grant.botPolicyRevision,
-              catalog.revision == grant.catalogRevision,
-              (!requiresWrite || bot.health == .ready),
-              AidenBotFilesPresentation.hasFiles(botAccess: bot.access, catalog: catalog) else {
+            bot.id == grant.botID,
+            bot.access.revision == grant.botPolicyRevision,
+            catalog.revision == grant.catalogRevision,
+            !requiresWrite || bot.health == .ready,
+            AidenBotFilesPresentation.hasFiles(botAccess: bot.access, catalog: catalog)
+        else {
             throw AidenRemoteClientError.invalidResponse
         }
     }
@@ -315,7 +323,8 @@ final class AidenBotConversationFilesModel {
         }
         guard coordinator.holds(grant.context) else { return }
         if case AidenRemoteClientError.server(_, let body) = error,
-           body.code.rawValue == "revision_conflict" {
+            body.code.rawValue == "revision_conflict"
+        {
             errorMessage = "This file changed on your computer. Reload it before saving again."
             offersReload = true
         } else if error is AidenRemoteClientError {
@@ -393,7 +402,8 @@ struct AidenBotConversationFilesView: View {
                 } else {
                     ForEach(entries) { entry in
                         fileRow(entry)
-                        .disabled(entry.kind != .file || coordinator.botConnectionState(on: model.machine) != .connected)
+                            .disabled(
+                                entry.kind != .file || coordinator.botConnectionState(on: model.machine) != .connected)
                     }
                 }
             }
@@ -432,13 +442,13 @@ struct AidenBotConversationFilesView: View {
 
     @ViewBuilder
     private var fileOverlay: some View {
-            if !model.isLoading, model.index?.entries.isEmpty == true {
-                ContentUnavailableView(
-                    "No Files Yet",
-                    systemImage: "folder",
-                    description: Text("Files this Bot creates for your chats appear here.")
-                )
-            }
+        if !model.isLoading, model.index?.entries.isEmpty == true {
+            ContentUnavailableView(
+                "No Files Yet",
+                systemImage: "folder",
+                description: Text("Files this Bot creates for your chats appear here.")
+            )
+        }
     }
 }
 
@@ -447,15 +457,19 @@ struct AidenBotConversationFilesView: View {
 struct AidenBotFilesLoadingRows: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
 
-    private static let widths: [(name: CGFloat, path: CGFloat)] = [(140, 200), (110, 170), (160, 220), (96, 150), (128, 190)]
+    private static let widths: [(name: CGFloat, path: CGFloat)] = [
+        (140, 200), (110, 170), (160, 220), (96, 150), (128, 190),
+    ]
 
     var body: some View {
         ForEach(Self.widths.indices, id: \.self) { index in
             HStack(spacing: 12) {
                 AidenBotSkeletonBlock(width: 22, height: 22, radius: 6, reduceMotion: reduceMotion)
                 VStack(alignment: .leading, spacing: 6) {
-                    AidenBotSkeletonBlock(width: Self.widths[index].name, height: 14, radius: 7, reduceMotion: reduceMotion)
-                    AidenBotSkeletonBlock(width: Self.widths[index].path, height: 10, radius: 5, reduceMotion: reduceMotion)
+                    AidenBotSkeletonBlock(
+                        width: Self.widths[index].name, height: 14, radius: 7, reduceMotion: reduceMotion)
+                    AidenBotSkeletonBlock(
+                        width: Self.widths[index].path, height: 10, radius: 5, reduceMotion: reduceMotion)
                 }
             }
             .padding(.vertical, 4)
@@ -489,54 +503,54 @@ private struct AidenBotConversationFileEditorView: View {
                     .accessibilityLabel("Read only file")
                 }
             }
-                .font(.system(.body, design: .monospaced))
-                .padding(.horizontal, 8)
-                .navigationTitle(model.document?.displayPath ?? "File")
-                .navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge: .bottom) {
-                    if !model.grant.allowsWrites {
-                        Label("Read Only", systemImage: "lock.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding()
-                            .frame(maxWidth: .infinity)
-                            .background(.regularMaterial)
-                    } else if coordinator.botConnectionState(on: model.machine) != .connected {
-                        Label("Offline — reconnect to save changes.", systemImage: "wifi.slash")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding()
-                            .frame(maxWidth: .infinity)
-                            .background(.regularMaterial)
-                    } else if let message = model.errorMessage {
-                        VStack(spacing: 8) {
-                            Text(message).font(.footnote).foregroundStyle(.secondary)
-                            if model.offersReload {
-                                Button("Reload from your computer") {
-                                    Task { await model.reloadDocument(coordinator: coordinator) }
-                                }
-                            }
-                        }
+            .font(.system(.body, design: .monospaced))
+            .padding(.horizontal, 8)
+            .navigationTitle(model.document?.displayPath ?? "File")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) {
+                if !model.grant.allowsWrites {
+                    Label("Read Only", systemImage: "lock.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                         .padding()
                         .frame(maxWidth: .infinity)
                         .background(.regularMaterial)
+                } else if coordinator.botConnectionState(on: model.machine) != .connected {
+                    Label("Offline — reconnect to save changes.", systemImage: "wifi.slash")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding()
+                        .frame(maxWidth: .infinity)
+                        .background(.regularMaterial)
+                } else if let message = model.errorMessage {
+                    VStack(spacing: 8) {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                        if model.offersReload {
+                            Button("Reload from your computer") {
+                                Task { await model.reloadDocument(coordinator: coordinator) }
+                            }
+                        }
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(.regularMaterial)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        if isDirty && model.grant.allowsWrites { isConfirmingDiscard = true } else { dismiss() }
                     }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") {
-                            if isDirty && model.grant.allowsWrites { isConfirmingDiscard = true }
-                            else { dismiss() }
-                        }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(model.isSaving ? "Saving…" : "Save") {
+                        Task { _ = await model.save(coordinator: coordinator) }
                     }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(model.isSaving ? "Saving…" : "Save") {
-                            Task { _ = await model.save(coordinator: coordinator) }
-                        }
-                        .disabled(!isDirty || model.isSaving || !model.grant.allowsWrites
+                    .disabled(
+                        !isDirty || model.isSaving || !model.grant.allowsWrites
                             || coordinator.botConnectionState(on: model.machine) != .connected)
-                    }
                 }
+            }
         }
         .interactiveDismissDisabled(isDirty && model.grant.allowsWrites)
         .confirmationDialog("Discard unsaved changes?", isPresented: $isConfirmingDiscard) {

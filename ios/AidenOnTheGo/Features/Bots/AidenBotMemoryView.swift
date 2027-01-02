@@ -141,13 +141,14 @@ final class AidenBotMemoryModel {
         defer { isLoading = false }
         let requestFence = cacheScope.map { readSnapshotCache.currentFence(for: $0.instanceId) }
         if memory == nil, let cacheScope,
-           let cached = await readSnapshotCache.load(
-               AidenBotMemory.self,
-               key: AidenReadSnapshotKey.botMemory(botId: botID),
-               instanceId: cacheScope.instanceId,
-               deviceId: cacheScope.deviceId
-           ),
-           memory == nil, cached.payload.botId == botID {
+            let cached = await readSnapshotCache.load(
+                AidenBotMemory.self,
+                key: AidenReadSnapshotKey.botMemory(botId: botID),
+                instanceId: cacheScope.instanceId,
+                deviceId: cacheScope.deviceId
+            ),
+            memory == nil, cached.payload.botId == botID
+        {
             memory = cached.payload
             loadError = nil
         }
@@ -244,7 +245,8 @@ final class AidenBotMemoryModel {
             return nil
         } catch {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedEdit = nil }
-            let message = error is CancellationError
+            let message =
+                error is CancellationError
                 ? AidenBotMemoryCopy.notSaved
                 : message(for: AidenBotMemoryEditFailure(error), edit: edit)
             // The Mac's view is the truth; without it, what showed before the edit.
@@ -260,10 +262,11 @@ final class AidenBotMemoryModel {
         case .entryNotFound:
             return AidenBotMemoryCopy.entryChanged
         case .overBudget:
-            let target: AidenBotMemoryTarget = switch edit {
-            case let .replace(target, _, _), let .remove(target, _): target
-            case .clear: .user
-            }
+            let target: AidenBotMemoryTarget =
+                switch edit {
+                case .replace(let target, _, _), .remove(let target, _): target
+                case .clear: .user
+                }
             return AidenBotMemoryCopy.overBudget(group: AidenBotMemoryCopy.groupTitle(target, botName: botName))
         case .other:
             return AidenBotMemoryCopy.notSaved

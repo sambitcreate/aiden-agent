@@ -47,11 +47,12 @@ extension View {
         in shape: GlassShape,
         reduceTransparency: Bool? = nil
     ) -> some View {
-        modifier(AidenChromeGlassModifier(
-            isInteractive: isInteractive,
-            shape: shape,
-            reduceTransparency: reduceTransparency
-        ))
+        modifier(
+            AidenChromeGlassModifier(
+                isInteractive: isInteractive,
+                shape: shape,
+                reduceTransparency: reduceTransparency
+            ))
     }
 }
 

@@ -173,14 +173,16 @@ final class AidenSimulatorViewerTests: XCTestCase {
 
     func testFrameDecoderDecodesARealJPEG() throws {
         let data = NSMutableData()
-        let context = try XCTUnwrap(CGContext(
-            data: nil, width: 6, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ))
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 6, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
         context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: 6, height: 4))
         let image = try XCTUnwrap(context.makeImage())
-        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil))
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
 
@@ -243,7 +245,8 @@ final class AidenSimulatorViewerTests: XCTestCase {
             let start = Double(round) * 100
             budget.succeeded(at: start)
             let used = budget.ended(at: start + AidenSimulatorRetryBudget.stableInterval + 1)
-            XCTAssertEqual(Policy.decision(closeCode: 1001, httpStatus: 101, retriesUsed: used), .retry(after: 1), "drop \(round)")
+            XCTAssertEqual(
+                Policy.decision(closeCode: 1001, httpStatus: 101, retriesUsed: used), .retry(after: 1), "drop \(round)")
             budget.spend()
         }
 
@@ -268,11 +271,13 @@ final class AidenSimulatorViewerTests: XCTestCase {
         XCTAssertNil(tracker.changed(inside: nil, clamped: CGPoint(x: 0, y: 0.5)))
         XCTAssertNil(tracker.ended(clamped: CGPoint(x: 0, y: 0.5)))
 
-        XCTAssertEqual(tracker.changed(inside: CGPoint(x: 0.2, y: 0.3), clamped: CGPoint(x: 0.2, y: 0.3)),
-                       Touch(phase: .begin, point: CGPoint(x: 0.2, y: 0.3)))
+        XCTAssertEqual(
+            tracker.changed(inside: CGPoint(x: 0.2, y: 0.3), clamped: CGPoint(x: 0.2, y: 0.3)),
+            Touch(phase: .begin, point: CGPoint(x: 0.2, y: 0.3)))
         // Once down, the finger follows the clamped point off the frame's edge.
-        XCTAssertEqual(tracker.changed(inside: nil, clamped: CGPoint(x: 1, y: 0.4)),
-                       Touch(phase: .move, point: CGPoint(x: 1, y: 0.4)))
+        XCTAssertEqual(
+            tracker.changed(inside: nil, clamped: CGPoint(x: 1, y: 0.4)),
+            Touch(phase: .move, point: CGPoint(x: 1, y: 0.4)))
 
         // The system cancels the gesture (edge swipe, Notification Center): no onEnded.
         // The finger is lifted where it last was, exactly once.
@@ -281,16 +286,19 @@ final class AidenSimulatorViewerTests: XCTestCase {
         XCTAssertNil(tracker.ended(clamped: CGPoint(x: 1, y: 0.4)))
 
         // The next touch begins again rather than moving a finger the helper already lifted.
-        XCTAssertEqual(tracker.changed(inside: CGPoint(x: 0.5, y: 0.5), clamped: CGPoint(x: 0.5, y: 0.5))?.phase, .begin)
+        XCTAssertEqual(
+            tracker.changed(inside: CGPoint(x: 0.5, y: 0.5), clamped: CGPoint(x: 0.5, y: 0.5))?.phase, .begin)
         // A normal end followed by the gesture state reset sends one end, not two.
-        XCTAssertEqual(tracker.ended(clamped: CGPoint(x: 0.6, y: 0.5)), Touch(phase: .end, point: CGPoint(x: 0.6, y: 0.5)))
+        XCTAssertEqual(
+            tracker.ended(clamped: CGPoint(x: 0.6, y: 0.5)), Touch(phase: .end, point: CGPoint(x: 0.6, y: 0.5)))
         XCTAssertNil(tracker.cancel())
 
         // A dropped socket forgets the contact without sending anything.
         _ = tracker.changed(inside: CGPoint(x: 0.1, y: 0.1), clamped: CGPoint(x: 0.1, y: 0.1))
         tracker.reset()
         XCTAssertFalse(tracker.isTracking)
-        XCTAssertEqual(tracker.changed(inside: CGPoint(x: 0.1, y: 0.2), clamped: CGPoint(x: 0.1, y: 0.2))?.phase, .begin)
+        XCTAssertEqual(
+            tracker.changed(inside: CGPoint(x: 0.1, y: 0.2), clamped: CGPoint(x: 0.1, y: 0.2))?.phase, .begin)
     }
 
     func testTouchesAreClampedToTheFrame() throws {
@@ -310,9 +318,10 @@ final class AidenSimulatorViewerTests: XCTestCase {
             XCTAssertEqual(decoded, try screen(from: vector["screen"]), "\(vector)")
         }
         XCTAssertNil(AidenSimulatorHelperMessage.screenConfig(from: Data([0x82]) + Data("not json".utf8)))
-        XCTAssertNil(AidenSimulatorHelperMessage.screenConfig(
-            from: Data([0x82]) + Data(#"{"width":true,"height":10,"orientation":"portrait"}"#.utf8)
-        ))
+        XCTAssertNil(
+            AidenSimulatorHelperMessage.screenConfig(
+                from: Data([0x82]) + Data(#"{"width":true,"height":10,"orientation":"portrait"}"#.utf8)
+            ))
     }
 
     func testInputCloseRefusalsStopAndOtherClosesRetryOnce() {
@@ -353,17 +362,20 @@ final class AidenSimulatorViewerTests: XCTestCase {
         XCTAssertFalse(off.showsChatDeviceButton)
         XCTAssertNil(off.defaultViewerDeviceId)
 
-        let opened = try AidenRemoteJSONDecoder.decode(AidenSimulatorOpenResponse.self, from: fixtureData("openResponse"))
+        let opened = try AidenRemoteJSONDecoder.decode(
+            AidenSimulatorOpenResponse.self, from: fixtureData("openResponse"))
         XCTAssertTrue(opened.device.booted)
         XCTAssertEqual(opened.device.kind, .ipad)
-        XCTAssertTrue(try AidenRemoteJSONDecoder.decode(
-            AidenSimulatorShutdownResponse.self,
-            from: fixtureData("shutdownResponse")
-        ).ok)
-        XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(
-            AidenSimulatorShutdownResponse.self,
-            from: Data(#"{"ok":false}"#.utf8)
-        ))
+        XCTAssertTrue(
+            try AidenRemoteJSONDecoder.decode(
+                AidenSimulatorShutdownResponse.self,
+                from: fixtureData("shutdownResponse")
+            ).ok)
+        XCTAssertThrowsError(
+            try AidenRemoteJSONDecoder.decode(
+                AidenSimulatorShutdownResponse.self,
+                from: Data(#"{"ok":false}"#.utf8)
+            ))
     }
 
     private func mutatedListing(_ mutate: (inout [String: Any]) -> Void) throws -> Data {
@@ -408,10 +420,16 @@ final class AidenSimulatorViewerTests: XCTestCase {
     func testListingSkipsDevicesItCannotUseAndKeepsTheRest() throws {
         let skipped: [(String, Data)] = [
             ("bad id", try mutatedListing { listing in mutateFirstDevice(&listing) { $0["id"] = "../etc/passwd" } }),
-            ("long id", try mutatedListing { listing in
-                mutateFirstDevice(&listing) { $0["id"] = String(repeating: "a", count: 129) }
-            }),
-            ("missing platform", try mutatedListing { listing in mutateFirstDevice(&listing) { $0["platform"] = nil } }),
+            (
+                "long id",
+                try mutatedListing { listing in
+                    mutateFirstDevice(&listing) { $0["id"] = String(repeating: "a", count: 129) }
+                }
+            ),
+            (
+                "missing platform",
+                try mutatedListing { listing in mutateFirstDevice(&listing) { $0["platform"] = nil } }
+            ),
             ("missing booted", try mutatedListing { listing in mutateFirstDevice(&listing) { $0["booted"] = nil } }),
         ]
         for (label, data) in skipped {
@@ -464,7 +482,9 @@ final class AidenSimulatorViewerTests: XCTestCase {
             from: mutatedListing { listing in
                 listing["chatDeviceIds"] = nil
                 listing["toolVersions"] = nil
-                listing["devices"] = (listing["devices"] as? [[String: Any]])?.filter { $0["id"] as? String != "emulator-5554" }
+                listing["devices"] = (listing["devices"] as? [[String: Any]])?.filter {
+                    $0["id"] as? String != "emulator-5554"
+                }
             }
         )
         let merged = refreshed.keepingChatDevices(of: chatListing)
@@ -485,12 +505,14 @@ final class AidenSimulatorViewerTests: XCTestCase {
     }
 
     private static func response(_ request: URLRequest, status: Int = 200, data: Data) -> (HTTPURLResponse, Data) {
-        (HTTPURLResponse(
-            url: request.url!,
-            statusCode: status,
-            httpVersion: nil,
-            headerFields: ["Content-Type": "application/json"]
-        )!, data)
+        (
+            HTTPURLResponse(
+                url: request.url!,
+                statusCode: status,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!, data
+        )
     }
 
     func testClientRoutesListOpenAndShutdownThroughTheSimulatorEndpoints() async throws {
@@ -529,19 +551,23 @@ final class AidenSimulatorViewerTests: XCTestCase {
         XCTAssertTrue(opened.booted)
         XCTAssertEqual(openBodies, [["deviceId": "5A0C1F3E-0000-4000-8000-000000000002"]])
         try await client.shutdownSimulator(deviceId: "5A0C1F3E-0000-4000-8000-000000000001")
-        XCTAssertEqual(requests, [
-            "GET /api/aiden/v1/simulators?chatId=chat_fixture_01",
-            "GET /api/aiden/v1/simulators?",
-            "POST /api/aiden/v1/simulators/open?",
-            "POST /api/aiden/v1/simulators/shutdown?",
-        ])
+        XCTAssertEqual(
+            requests,
+            [
+                "GET /api/aiden/v1/simulators?chatId=chat_fixture_01",
+                "GET /api/aiden/v1/simulators?",
+                "POST /api/aiden/v1/simulators/open?",
+                "POST /api/aiden/v1/simulators/shutdown?",
+            ])
 
         // An open response naming another device is a contract violation.
         do {
             _ = try await client.openSimulator(deviceId: "5A0C1F3E-0000-4000-8000-000000000009")
             XCTFail("Expected a mismatched device to be rejected")
         } catch {
-            XCTAssertEqual((error as? AidenRemoteClientError)?.errorDescription, AidenRemoteClientError.invalidResponse.errorDescription)
+            XCTAssertEqual(
+                (error as? AidenRemoteClientError)?.errorDescription,
+                AidenRemoteClientError.invalidResponse.errorDescription)
         }
         // An unsafe device id never reaches the network.
         let before = requests.count
@@ -556,9 +582,12 @@ final class AidenSimulatorViewerTests: XCTestCase {
         let refusal = try fixtureData("refusal")
         AidenSimulatorMockURLProtocol.handler = { request in
             if request.url?.path.hasSuffix("/shutdown") == true {
-                return Self.response(request, status: 404, data: Data(
-                    #"{"error":{"code":"not_found","message":"Simulator sharing is off on this Mac.","requestId":"r1","retryable":false}}"#.utf8
-                ))
+                return Self.response(
+                    request, status: 404,
+                    data: Data(
+                        #"{"error":{"code":"not_found","message":"Simulator sharing is off on this Mac.","requestId":"r1","retryable":false}}"#
+                            .utf8
+                    ))
             }
             return Self.response(request, status: 403, data: refusal)
         }
@@ -576,9 +605,15 @@ final class AidenSimulatorViewerTests: XCTestCase {
             XCTAssertEqual(AidenSimulatorViewerCopy.message(for: error), AidenSimulatorViewerCopy.sharingOff)
         }
         XCTAssertEqual(AidenSimulatorViewerCopy.message(for: URLError(.timedOut)), AidenSimulatorViewerCopy.generic)
-        XCTAssertEqual(AidenSimulatorViewerCopy.message(for: AidenSimulatorStreamFailure(httpStatus: 403)), AidenSimulatorViewerCopy.refused)
-        XCTAssertEqual(AidenSimulatorViewerCopy.message(for: AidenSimulatorStreamFailure(httpStatus: 404)), AidenSimulatorViewerCopy.sharingOff)
-        XCTAssertEqual(AidenSimulatorViewerCopy.message(for: AidenSimulatorStreamFailure(httpStatus: 429)), AidenSimulatorViewerCopy.generic)
+        XCTAssertEqual(
+            AidenSimulatorViewerCopy.message(for: AidenSimulatorStreamFailure(httpStatus: 403)),
+            AidenSimulatorViewerCopy.refused)
+        XCTAssertEqual(
+            AidenSimulatorViewerCopy.message(for: AidenSimulatorStreamFailure(httpStatus: 404)),
+            AidenSimulatorViewerCopy.sharingOff)
+        XCTAssertEqual(
+            AidenSimulatorViewerCopy.message(for: AidenSimulatorStreamFailure(httpStatus: 429)),
+            AidenSimulatorViewerCopy.generic)
     }
 
     func testHubRelayRequestsCarryCredentialsAndNoOrigin() throws {
@@ -616,11 +651,11 @@ final class AidenSimulatorViewerTests: XCTestCase {
     func testServerAdvertisesTheViewerOnlyWithItsFeatureToken() throws {
         func server(features: [String]) throws -> AidenServer {
             let json = """
-            {"protocolVersion":1,"instanceId":"instance-sim","name":"Sim Mac","appVersion":"1.0",
-            "capabilities":["server:read","simulators:mobile"],"serverCapabilities":["server:read","simulators:mobile"],
-            "features":\(String(decoding: try JSONSerialization.data(withJSONObject: features), as: UTF8.self)),
-            "connectionMode":"lan","serverTime":"2026-10-08T10:00:00Z"}
-            """
+                {"protocolVersion":1,"instanceId":"instance-sim","name":"Sim Mac","appVersion":"1.0",
+                "capabilities":["server:read","simulators:mobile"],"serverCapabilities":["server:read","simulators:mobile"],
+                "features":\(String(decoding: try JSONSerialization.data(withJSONObject: features), as: UTF8.self)),
+                "connectionMode":"lan","serverTime":"2026-10-08T10:00:00Z"}
+                """
             return try AidenRemoteJSONDecoder.decode(AidenServer.self, from: Data(json.utf8))
         }
         let feature = try XCTUnwrap(fixture()["feature"] as? String)
@@ -702,19 +737,22 @@ final class AidenSimulatorViewerTests: XCTestCase {
             AidenSimulatorTouchMapping.fittedRect(imageSize: imageSize, in: container),
             CGRect(x: 75, y: 0, width: 150, height: 300)
         )
-        let center = try XCTUnwrap(AidenSimulatorTouchMapping.normalizedPoint(
-            CGPoint(x: 150, y: 150), imageSize: imageSize, container: container
-        ))
+        let center = try XCTUnwrap(
+            AidenSimulatorTouchMapping.normalizedPoint(
+                CGPoint(x: 150, y: 150), imageSize: imageSize, container: container
+            ))
         XCTAssertEqual(center.x, 0.5, accuracy: 0.0001)
         XCTAssertEqual(center.y, 0.5, accuracy: 0.0001)
-        let corner = try XCTUnwrap(AidenSimulatorTouchMapping.normalizedPoint(
-            CGPoint(x: 112.5, y: 225), imageSize: imageSize, container: container
-        ))
+        let corner = try XCTUnwrap(
+            AidenSimulatorTouchMapping.normalizedPoint(
+                CGPoint(x: 112.5, y: 225), imageSize: imageSize, container: container
+            ))
         XCTAssertEqual(corner.x, 0.25, accuracy: 0.0001)
         XCTAssertEqual(corner.y, 0.75, accuracy: 0.0001)
-        XCTAssertNil(AidenSimulatorTouchMapping.normalizedPoint(
-            CGPoint(x: 20, y: 150), imageSize: imageSize, container: container
-        ), "letterbox touches never reach the device")
+        XCTAssertNil(
+            AidenSimulatorTouchMapping.normalizedPoint(
+                CGPoint(x: 20, y: 150), imageSize: imageSize, container: container
+            ), "letterbox touches never reach the device")
         XCTAssertEqual(
             AidenSimulatorTouchMapping.normalizedPoint(
                 CGPoint(x: 20, y: 400), imageSize: imageSize, container: container, clamped: true
@@ -722,9 +760,10 @@ final class AidenSimulatorViewerTests: XCTestCase {
             CGPoint(x: 0, y: 1),
             "a drag that leaves the frame stays pinned to its edge"
         )
-        XCTAssertNil(AidenSimulatorTouchMapping.normalizedPoint(
-            CGPoint(x: 1, y: 1), imageSize: .zero, container: container
-        ))
+        XCTAssertNil(
+            AidenSimulatorTouchMapping.normalizedPoint(
+                CGPoint(x: 1, y: 1), imageSize: .zero, container: container
+            ))
     }
 
     func testRawPortraitFramesAreShownTurnedToTheDeviceOrientation() {
@@ -771,7 +810,8 @@ final class AidenSimulatorViewerTests: XCTestCase {
             let screen = AidenSimulatorScreenConfig(width: raw.width, height: raw.height, orientation: orientation)
             let rotation = AidenSimulatorDisplayRotation(screen: screen)
             let shown = AidenSimulatorTouchMapping.displayRect(imageSize: raw, rotation: rotation, in: container)
-            let drawn = rotation.isSideways
+            let drawn =
+                rotation.isSideways
                 ? CGSize(width: shown.height, height: shown.width)
                 : shown.size
             let turn = CGAffineTransform(rotationAngle: rotation.degrees * .pi / 180)
@@ -779,9 +819,10 @@ final class AidenSimulatorViewerTests: XCTestCase {
                 let offset = CGPoint(x: (rawPoint.x - 0.5) * drawn.width, y: (rawPoint.y - 0.5) * drawn.height)
                     .applying(turn)
                 let location = CGPoint(x: shown.midX + offset.x, y: shown.midY + offset.y)
-                let tap = try XCTUnwrap(AidenSimulatorTouchMapping.normalizedPoint(
-                    location, imageSize: raw, rotation: rotation, container: container
-                ), "\(orientation) \(rawPoint)")
+                let tap = try XCTUnwrap(
+                    AidenSimulatorTouchMapping.normalizedPoint(
+                        location, imageSize: raw, rotation: rotation, container: container
+                    ), "\(orientation) \(rawPoint)")
                 let encoded = AidenSimulatorHelperMessage.touch(.begin, x: tap.x, y: tap.y, screen: screen)
                 let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded.dropFirst()) as? [String: Any])
                 XCTAssertEqual(try XCTUnwrap(payload["x"] as? Double), rawPoint.x, accuracy: 0.0001, "\(orientation)")
@@ -796,7 +837,9 @@ final class AidenSimulatorViewerTests: XCTestCase {
         var checked = 0
         for vector in vectors {
             let command = try XCTUnwrap(vector["command"] as? [String: Any])
-            guard command["kind"] as? String == "touch", let screen = try screen(from: vector["screen"]) else { continue }
+            guard command["kind"] as? String == "touch", let screen = try screen(from: vector["screen"]) else {
+                continue
+            }
             let phase = try XCTUnwrap(AidenSimulatorTouchPhase(rawValue: XCTUnwrap(command["phase"] as? String)))
             // The fixture's command point is in the displayed frame.
             let imageSize = CGSize(width: screen.width, height: screen.height)
@@ -805,15 +848,18 @@ final class AidenSimulatorViewerTests: XCTestCase {
             let shownX = try XCTUnwrap(command["x"] as? Double)
             let shownY = try XCTUnwrap(command["y"] as? Double)
             let location = CGPoint(x: shown.minX + shownX * shown.width, y: shown.minY + shownY * shown.height)
-            let tap = try XCTUnwrap(AidenSimulatorTouchMapping.normalizedPoint(
-                location, imageSize: imageSize, rotation: rotation, container: container
-            ))
+            let tap = try XCTUnwrap(
+                AidenSimulatorTouchMapping.normalizedPoint(
+                    location, imageSize: imageSize, rotation: rotation, container: container
+                ))
             let encoded = AidenSimulatorHelperMessage.touch(phase, x: tap.x, y: tap.y, screen: screen)
             let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded.dropFirst()) as? [String: Any])
             let expected = try XCTUnwrap(vector["payload"] as? [String: Any])
             XCTAssertEqual(payload["type"] as? String, expected["type"] as? String)
-            XCTAssertEqual(try XCTUnwrap(payload["x"] as? Double), try XCTUnwrap(expected["x"] as? Double), accuracy: 0.0001)
-            XCTAssertEqual(try XCTUnwrap(payload["y"] as? Double), try XCTUnwrap(expected["y"] as? Double), accuracy: 0.0001)
+            XCTAssertEqual(
+                try XCTUnwrap(payload["x"] as? Double), try XCTUnwrap(expected["x"] as? Double), accuracy: 0.0001)
+            XCTAssertEqual(
+                try XCTUnwrap(payload["y"] as? Double), try XCTUnwrap(expected["y"] as? Double), accuracy: 0.0001)
             checked += 1
         }
         XCTAssertGreaterThanOrEqual(checked, 5, "every orientation vector is exercised")
@@ -842,7 +888,7 @@ final class AidenSimulatorViewerTests: XCTestCase {
     }
 }
 
-private final class AidenSimulatorMockURLProtocol: URLProtocol, @unchecked Sendable {
+private final class AidenSimulatorMockURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
 
     override class func canInit(with request: URLRequest) -> Bool { true }

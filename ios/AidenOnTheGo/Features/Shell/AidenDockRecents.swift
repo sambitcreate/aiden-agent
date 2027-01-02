@@ -139,7 +139,8 @@ enum AidenDockRecents {
                 if newestChat[workspace].map({ $0 < chat.updatedAt }) ?? true {
                     newestChat[workspace] = chat.updatedAt
                 }
-                let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: chat.id)
+                let id = AidenHostObjectID(
+                    instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: chat.id)
                 if running.contains(id) { withRunningChat.insert(workspace) }
             }
         }

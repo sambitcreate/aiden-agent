@@ -12,7 +12,10 @@ private actor ResumeUnitHost: AidenBotResumeTransport {
     var holdStatus = false
     var heldStatus: CheckedContinuation<AidenBotResumeStatus, Error>?
 
-    func setRequiresUnknownCost(_ value: Bool, submissionId: String = "9007199254740993", receiptId: String = "cost_" + String(repeating: "a", count: 64)) {
+    func setRequiresUnknownCost(
+        _ value: Bool, submissionId: String = "9007199254740993",
+        receiptId: String = "cost_" + String(repeating: "a", count: 64)
+    ) {
         requiresUnknownCost = value
         interruptedSubmissionId = submissionId
         costReceiptId = receiptId

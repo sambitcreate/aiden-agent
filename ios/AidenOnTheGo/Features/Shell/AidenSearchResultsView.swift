@@ -54,9 +54,12 @@ struct AidenSearchResultsView: View {
                 let positions = AidenListCardPosition.positions(chats.map(\.id))
                 Section {
                     ForEach(chats) { row in
-                        let machine = roster.searchMachineName(for: row.id.instanceId, else: details.machineName(for: row))
+                        let machine =
+                            roster.searchMachineName(for: row.id.instanceId, else: details.machineName(for: row))
                             ?? String(localized: "Unknown computer")
-                        Button { open(row.route) } label: {
+                        Button {
+                            open(row.route)
+                        } label: {
                             AidenSearchTitleRow(
                                 title: row.chatTitle,
                                 detail: AidenSearchRowDetail.text(
@@ -85,7 +88,9 @@ struct AidenSearchResultsView: View {
                     ForEach(bots) { bot in
                         let machine = roster.searchMachineName(for: bot.id.instanceId, else: bot.machineName)
                         let botIsOnline = !roster.isOffline(bot.id.instanceId)
-                        Button { open(bot.route) } label: {
+                        Button {
+                            open(bot.route)
+                        } label: {
                             AidenSearchTitleRow(
                                 title: bot.name,
                                 detail: AidenSearchRowDetail.text(
@@ -112,12 +117,14 @@ struct AidenSearchResultsView: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(AidenSearchRowDetail.botLabel(
-                            name: bot.name,
-                            machine: machine,
-                            matchedConversation: bot.matchedConversation,
-                            isOnline: botIsOnline
-                        ))
+                        .accessibilityLabel(
+                            AidenSearchRowDetail.botLabel(
+                                name: bot.name,
+                                machine: machine,
+                                matchedConversation: bot.matchedConversation,
+                                isOnline: botIsOnline
+                            )
+                        )
                         .accessibilityValue(bot.preview ?? "")
                         .aidenListCardRow(positions[bot.id])
                     }
@@ -177,11 +184,17 @@ struct AidenSearchResultsView: View {
     private var emptyDescription: String {
         switch model.scope {
         case .chats:
-            String(localized: "Chats searches the titles of the chats Aiden has loaded. A chat that hasn’t loaded yet won’t appear here.")
+            String(
+                localized:
+                    "Chats searches the titles of the chats Aiden has loaded. A chat that hasn’t loaded yet won’t appear here."
+            )
         case .bots:
             String(localized: "Bots searches Bot names and Bot conversations on connected computers.")
         case .all, .files:
-            String(localized: "Search covers the chats Aiden has loaded and Bot conversations on connected computers. A chat that hasn’t loaded yet won’t appear here.")
+            String(
+                localized:
+                    "Search covers the chats Aiden has loaded and Bot conversations on connected computers. A chat that hasn’t loaded yet won’t appear here."
+            )
         }
     }
 
@@ -208,7 +221,9 @@ enum AidenSearchTime {
         if seconds < 24 * 60 * 60 {
             return AidenInboxDuration.text(since: date, now: now)
         }
-        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        let days =
+            calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day
+            ?? 0
         var style: Date.FormatStyle
         if days < 7 {
             style = Date.FormatStyle().weekday(.abbreviated)
@@ -305,8 +320,8 @@ private struct AidenSearchTitleRow<Mark: View>: View {
     }
 }
 
-private extension AidenSearchTitleRow where Mark == EmptyView {
-    init(title: String, detail: String?, time: String?, hasSeparator: Bool) {
+extension AidenSearchTitleRow where Mark == EmptyView {
+    fileprivate init(title: String, detail: String?, time: String?, hasSeparator: Bool) {
         self.init(title: title, detail: detail, time: time, hasSeparator: hasSeparator) { EmptyView() }
     }
 }
@@ -359,22 +374,22 @@ struct AidenChatListRowView: View {
     }
 }
 
-private extension AidenUnifiedInboxRow {
-    var chatTitle: String {
+extension AidenUnifiedInboxRow {
+    fileprivate var chatTitle: String {
         guard case .chat(let summary, _) = content else { return "" }
         return summary.title
     }
 
-    var chatUpdatedAt: Date? {
+    fileprivate var chatUpdatedAt: Date? {
         guard case .chat(let summary, _) = content else { return nil }
         return summary.updatedAt
     }
 }
 
-private extension View {
+extension View {
     /// Dragging the results lets go of the search field's focus, which puts the
     /// keyboard away and keeps the query.
-    func putsKeyboardAwayOnDrag(searchIsFocused: FocusState<Bool>.Binding) -> some View {
+    fileprivate func putsKeyboardAwayOnDrag(searchIsFocused: FocusState<Bool>.Binding) -> some View {
         scrollDismissesKeyboard(.immediately)
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { searchIsFocused.wrappedValue = false }

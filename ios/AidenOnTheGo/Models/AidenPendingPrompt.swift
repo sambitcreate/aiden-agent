@@ -17,7 +17,8 @@ struct AidenPendingPromptAccess: Equatable, Sendable {
     /// `questions:respond` and `runs:control`.
     var canRespondToQuestions: Bool
 
-    static let none = Self(canObserve: false, canRespondToApprovals: false, canWriteSchedules: false, canRespondToQuestions: false)
+    static let none = Self(
+        canObserve: false, canRespondToApprovals: false, canWriteSchedules: false, canRespondToQuestions: false)
 
     init(canObserve: Bool, canRespondToApprovals: Bool, canWriteSchedules: Bool, canRespondToQuestions: Bool) {
         self.canObserve = canObserve
@@ -29,10 +30,12 @@ struct AidenPendingPromptAccess: Equatable, Sendable {
     /// From a machine's negotiated grants. A Mac without phone run control
     /// offers nothing to read.
     init(installation: AidenInstallation, server: AidenServer?) {
-        let observe = server?.canObserveForeignRuns == true
+        let observe =
+            server?.canObserveForeignRuns == true
             && installation.hasNegotiatedAccess(to: .runsObserve)
             && installation.deviceCapabilities.contains(.chatRead)
-        let control = observe
+        let control =
+            observe
             && server?.canControlForeignRuns == true
             && installation.hasNegotiatedAccess(to: .runsControl)
         self.init(
@@ -154,7 +157,8 @@ enum AidenPendingPrompt: Equatable, Sendable {
         var allows: [AidenPendingPromptChoice] = []
         if let card {
             let button = card.denyButton
-            deny = AidenPendingPromptChoice(label: button.label, decision: .deny, scope: nil, answered: button.answered, detail: nil)
+            deny = AidenPendingPromptChoice(
+                label: button.label, decision: .deny, scope: nil, answered: button.answered, detail: nil)
             if canAllow {
                 allows = card.allowButtons(sendable: Set(sendable)).map { button in
                     let scope = button.offeredScope
@@ -212,7 +216,8 @@ enum AidenPendingPrompt: Equatable, Sendable {
         let note = card?.allowOnMac ?? limit?.text
 
         let command = card?.body.flatMap { $0.format == .command ? $0.text : nil }
-        let headline = [card?.explanation, card?.title, approval.summary]
+        let headline =
+            [card?.explanation, card?.title, approval.summary]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty } ?? AidenApprovalPresentation.title(for: kind)
 
@@ -235,10 +240,12 @@ enum AidenPendingPrompt: Equatable, Sendable {
         let first = prompt.questions.first
         var replies: [AidenPendingQuestionReply] = []
         if prompt.questions.count == 1, let first, !first.multiSelect,
-           (1...maxQuickReplies).contains(first.options.count) {
+            (1...maxQuickReplies).contains(first.options.count)
+        {
             replies = first.options.map { option in
                 let shown = AidenQuestionAnswerDraft.recommendedLabel(option.label)
-                return AidenPendingQuestionReply(text: shown.text, answer: option.label, isRecommended: shown.recommended)
+                return AidenPendingQuestionReply(
+                    text: shown.text, answer: option.label, isRecommended: shown.recommended)
             }
         }
         return AidenPendingQuestionPrompt(

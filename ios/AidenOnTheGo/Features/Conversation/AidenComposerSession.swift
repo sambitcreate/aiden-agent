@@ -51,16 +51,24 @@ func aidenTranscribeSpeech(
         throw NSError(
             domain: "AidenVoiceInput",
             code: 1,
-            userInfo: [NSLocalizedDescriptionKey: status.engine.error ?? String(localized: "The computer’s speech engine is unavailable.")]
+            userInfo: [
+                NSLocalizedDescriptionKey: status.engine.error
+                    ?? String(localized: "The computer’s speech engine is unavailable.")
+            ]
         )
     }
-    guard let model = status.models.first(where: { $0.id == status.selectedModelId && $0.installed })
-        ?? status.models.first(where: { $0.installed && $0.recommended })
-        ?? status.models.first(where: { $0.installed }) else {
+    guard
+        let model = status.models.first(where: { $0.id == status.selectedModelId && $0.installed })
+            ?? status.models.first(where: { $0.installed && $0.recommended })
+            ?? status.models.first(where: { $0.installed })
+    else {
         throw NSError(
             domain: "AidenVoiceInput",
             code: 2,
-            userInfo: [NSLocalizedDescriptionKey: String(localized: "Download a computer speech model in Settings before using this option.")]
+            userInfo: [
+                NSLocalizedDescriptionKey: String(
+                    localized: "Download a computer speech model in Settings before using this option.")
+            ]
         )
     }
     if status.selectedModelId != model.id { _ = try await speech.selectSpeechModel(model.id) }
@@ -230,7 +238,12 @@ final class AidenComposerSession {
         NSError(
             domain: "AidenVoiceInput",
             code: 3,
-            userInfo: [NSLocalizedDescriptionKey: String(localized: "Choose a computer to turn your voice into text, or switch voice input to this iPhone in App settings.")]
+            userInfo: [
+                NSLocalizedDescriptionKey: String(
+                    localized:
+                        "Choose a computer to turn your voice into text, or switch voice input to this iPhone in App settings."
+                )
+            ]
         )
     }
 

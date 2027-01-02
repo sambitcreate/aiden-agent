@@ -10,17 +10,18 @@ final class AidenChatViewModel {
             cache: AidenChatCache,
             liveActivities: AidenRemoteLiveActivityManager
         )
-#if DEBUG
-        case readOnlyFixture
-#endif
+        #if DEBUG
+            case readOnlyFixture
+        #endif
     }
 
     let readAloud = AidenReadAloudPlayback()
     var readAloudCandidateID: String? {
         guard !isReadOnlyPresentation, !isStarting, streamState?.isTerminal != false,
-              ownerServer?.features.contains("tts-v1") == true,
-              let last = chat.messages.last, last.role == .assistant,
-              last.isReadAloudEligible else { return nil }
+            ownerServer?.features.contains("tts-v1") == true,
+            let last = chat.messages.last, last.role == .assistant,
+            last.isReadAloudEligible
+        else { return nil }
         return last.id
     }
     /// Quotes `selection` into the composer draft for a follow-up question.
@@ -28,17 +29,23 @@ final class AidenChatViewModel {
     @discardableResult
     func askAbout(_ selection: String) -> Bool {
         guard !isReadOnlyPresentation,
-              let next = AidenSelectionQuote.draft(quoting: selection, into: draft) else { return false }
+            let next = AidenSelectionQuote.draft(quoting: selection, into: draft)
+        else { return false }
         draft = next
         return true
     }
 
     func toggleReadAloud(_ messageID: String) {
-        if readAloud.activeMessageID != nil { readAloud.stop(); return }
+        if readAloud.activeMessageID != nil {
+            readAloud.stop()
+            return
+        }
         guard let context = liveOwner,
-              let client = try? coordinator.remoteClient(for: context) else { return }
+            let client = try? coordinator.remoteClient(for: context)
+        else { return }
         NotificationCenter.default.post(name: .aidenStopDictationForReadAloud, object: nil)
-        readAloud.start(client: client, chatID: chat.id, messageID: messageID,
+        readAloud.start(
+            client: client, chatID: chat.id, messageID: messageID,
             current: { [weak coordinator] in coordinator?.isLive(context) == true })
     }
 
@@ -227,7 +234,8 @@ final class AidenChatViewModel {
     /// the send outlives the view that started it.
     @ObservationIgnored private var launchSendTask: Task<Void, Never>?
     @ObservationIgnored private var uploadTask: Task<Int, Never>?
-    @ObservationIgnored var ownedUploadReferences: [String: (AidenAttachmentReference, AidenRemoteRequestContext, AidenRemoteClient)] = [:]
+    @ObservationIgnored var ownedUploadReferences:
+        [String: (AidenAttachmentReference, AidenRemoteRequestContext, AidenRemoteClient)] = [:]
     @ObservationIgnored private var attachmentCleanupTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var uploadRevocation: (AidenRemoteClientError, AidenRemoteRequestContext)?
     @ObservationIgnored private var uploadRevocationTask: Task<Void, Never>?
@@ -405,9 +413,9 @@ final class AidenChatViewModel {
     var presentedError: String?
 
     var isReadOnlyFixture: Bool {
-#if DEBUG
-        if case .readOnlyFixture = runtime { return true }
-#endif
+        #if DEBUG
+            if case .readOnlyFixture = runtime { return true }
+        #endif
         return false
     }
 
@@ -552,25 +560,25 @@ final class AidenChatViewModel {
         }
     }
 
-#if DEBUG
-    init(readOnlyFixture chat: AidenChat) {
-        runtime = .readOnlyFixture
-        owner = .noMachine
-        networkPath = nil
-        self.chat = chat
-        allowsMutations = false
-        draftStore = .shared
-        pendingSendCoordinator = AidenPendingSendCoordinator(draftStore: .shared)
-        visualDocumentCache = .shared
-        modelPreferenceStore = .shared
-        hapticScope = UUID()
-        onChatUpdated = { _ in }
-        onChatActivityChanged = { _, _ in }
-        streamingRevealTick = { try await Task.sleep(for: AidenStreamingRevealGate.tick) }
-        selectedProviderId = chat.providerId
-        selectedModelId = chat.modelId
-    }
-#endif
+    #if DEBUG
+        init(readOnlyFixture chat: AidenChat) {
+            runtime = .readOnlyFixture
+            owner = .noMachine
+            networkPath = nil
+            self.chat = chat
+            allowsMutations = false
+            draftStore = .shared
+            pendingSendCoordinator = AidenPendingSendCoordinator(draftStore: .shared)
+            visualDocumentCache = .shared
+            modelPreferenceStore = .shared
+            hapticScope = UUID()
+            onChatUpdated = { _ in }
+            onChatActivityChanged = { _, _ in }
+            streamingRevealTick = { try await Task.sleep(for: AidenStreamingRevealGate.tick) }
+            selectedProviderId = chat.providerId
+            selectedModelId = chat.modelId
+        }
+    #endif
 
     deinit {
         pendingStreamingScrollTriggerTask?.cancel()
@@ -630,7 +638,10 @@ final class AidenChatViewModel {
         let removedForeignRunID = foreignRunIsLive ? foreignRun?.runId : nil
         stopForeignRunObservation()
         if let removedForeignRunID {
-            Task { await liveActivities.updateStatus(instanceID: instanceId, streamID: removedForeignRunID, state: .cancelled) }
+            Task {
+                await liveActivities.updateStatus(
+                    instanceID: instanceId, streamID: removedForeignRunID, state: .cancelled)
+            }
         }
         let removedStreamID = activeStreamID
         activeStreamID = nil
@@ -643,7 +654,9 @@ final class AidenChatViewModel {
         networkWaitStreamID = nil
         clearRecoveryWarning()
         if let removedStreamID {
-            Task { await liveActivities.updateStatus(instanceID: instanceId, streamID: removedStreamID, state: .cancelled) }
+            Task {
+                await liveActivities.updateStatus(instanceID: instanceId, streamID: removedStreamID, state: .cancelled)
+            }
         }
     }
 
@@ -792,12 +805,14 @@ final class AidenChatViewModel {
     /// commits. Without the grant, or when the read fails, the Mac decides.
     func refreshNewWorktreeRepository() async {
         guard !isReadOnlyPresentation, !chat.isBotChat, chat.messages.isEmpty,
-              ownerServer?.capabilities.contains(.chatNewWorktree) == true,
-              ownerServer?.capabilities.contains(.gitRead) == true,
-              let context = liveOwner else { return }
+            ownerServer?.capabilities.contains(.chatNewWorktree) == true,
+            ownerServer?.capabilities.contains(.gitRead) == true,
+            let context = liveOwner
+        else { return }
         let workspaceId = chat.workspaceId
         guard let result = try? await coordinator.remoteClient(for: context).gitBranches(workspaceId: workspaceId),
-              !isRemoved, coordinator.isLive(context), chat.workspaceId == workspaceId else { return }
+            !isRemoved, coordinator.isLive(context), chat.workspaceId == workspaceId
+        else { return }
         workspaceHasCommits = AidenNewWorktreeAvailability.hasCommits(result)
     }
 
@@ -833,7 +848,8 @@ final class AidenChatViewModel {
             chat.revision = updated.revision
             chat.localTitleOverride = admitted.localTitleOverride
             if reportsChanges { onChatUpdated(chat) }
-            coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "chat-rename:\(updated.id):\(updated.revision)")
+            coordinator.haptics.play(
+                .success, scope: hapticScope, dedupeKey: "chat-rename:\(updated.id):\(updated.revision)")
         } catch let error where aidenIsCancellation(error) {
             guard !isRemoved, coordinator.isLive(context) else { return }
             chat.localTitleOverride = previousOverride
@@ -858,9 +874,10 @@ final class AidenChatViewModel {
 
     var canSend: Bool {
         guard !isReadOnlyPresentation, !isRemoved, pendingSend == nil, sendRecoveryError == nil else { return false }
-        return (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty) &&
-        isConnected && coordinator.isLive(owner)
-            && !isStarting && !isRestoringStream && activeStreamID == nil && !isPreparingAttachments && !isUploadingAttachment && stagingAttachments.isEmpty && !isStreaming && hasTurnModelAuthority
+        return (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty)
+            && isConnected && coordinator.isLive(owner)
+            && !isStarting && !isRestoringStream && activeStreamID == nil && !isPreparingAttachments
+            && !isUploadingAttachment && stagingAttachments.isEmpty && !isStreaming && hasTurnModelAuthority
     }
 
     var selectedProvider: AidenProvider? {
@@ -946,29 +963,32 @@ final class AidenChatViewModel {
         if active { reportChatViewed(chat) }
     }
 
-    /** Tell the paired machine which displayed message was last seen. */
+    /// Tell the paired machine which displayed message was last seen.
     private func reportChatViewed(_ snapshot: AidenChat) {
-        guard AidenChatReadAdmission.shouldReportRead(
-            isChatVisible: isChatForegrounded,
-            sceneIsActive: isSceneActive
-        ),
-        !snapshot.isBotChat,
-        !isReadOnlyPresentation,
-        ownerServer?.supportsChatReadState == true,
-        reportedReadRevision != snapshot.revision,
-        let throughMessageId = snapshot.lastViewedMessageId,
-        let context = liveOwner else { return }
+        guard
+            AidenChatReadAdmission.shouldReportRead(
+                isChatVisible: isChatForegrounded,
+                sceneIsActive: isSceneActive
+            ),
+            !snapshot.isBotChat,
+            !isReadOnlyPresentation,
+            ownerServer?.supportsChatReadState == true,
+            reportedReadRevision != snapshot.revision,
+            let throughMessageId = snapshot.lastViewedMessageId,
+            let context = liveOwner
+        else { return }
 
         reportedReadRevision = snapshot.revision
         Task { @MainActor [weak self] in
             guard let self else { return }
             guard self.chat.id == snapshot.id,
-                  self.chat.revision == snapshot.revision,
-                  AidenChatReadAdmission.shouldReportRead(
+                self.chat.revision == snapshot.revision,
+                AidenChatReadAdmission.shouldReportRead(
                     isChatVisible: self.isChatForegrounded,
                     sceneIsActive: self.isSceneActive
-                  ),
-                  self.coordinator.isLive(context) else {
+                ),
+                self.coordinator.isLive(context)
+            else {
                 if self.reportedReadRevision == snapshot.revision {
                     self.reportedReadRevision = nil
                 }
@@ -1014,10 +1034,12 @@ final class AidenChatViewModel {
     }
 
     func publishLiveActivityStatus(streamID: String, state: AidenStreamState) async {
-        guard AidenQuietOpenChat.publishesStatus(
-            state,
-            isChatForegrounded: isAmbientSurfaceQuiet
-        ) else { return }
+        guard
+            AidenQuietOpenChat.publishesStatus(
+                state,
+                isChatForegrounded: isAmbientSurfaceQuiet
+            )
+        else { return }
         await liveActivities.updateStatus(instanceID: instanceId, streamID: streamID, state: state)
     }
 
@@ -1044,7 +1066,8 @@ final class AidenChatViewModel {
         }
         let observationGeneration = progressObservationGeneration
         let restorationGeneration = composerGeneration
-        let approvalStreamToRefresh = (pendingApproval != nil || streamState == .waitingForApproval || isRespondingToApproval)
+        let approvalStreamToRefresh =
+            (pendingApproval != nil || streamState == .waitingForApproval || isRespondingToApproval)
             ? activeStreamID : nil
         isLoading = true
         isRestoringStream = activeStreamID == nil
@@ -1067,8 +1090,10 @@ final class AidenChatViewModel {
                 // The launch send owns the composer: the stored copy becomes
                 // whatever the composer holds now (empty once it has sent).
                 _ = try? await draftStore.save(draft, session: session)
-            } else if draft.isEmpty, pendingAttachments.isEmpty, !isPreparingAttachments, !isUploadingAttachment, !isStarting,
-               let savedDraft = await draftStore.load(session: session) {
+            } else if draft.isEmpty, pendingAttachments.isEmpty, !isPreparingAttachments, !isUploadingAttachment,
+                !isStarting,
+                let savedDraft = await draftStore.load(session: session)
+            {
                 guard !isRemoved, coordinator.isLive(context), draftSession == session else { return }
                 // Disk access yields the main actor while the composer remains
                 // editable. Text edits, uploads, attachment removal and Send
@@ -1087,14 +1112,17 @@ final class AidenChatViewModel {
         // Once a network window has settled, the transcript on screen already
         // holds everything the cache does plus earlier pages the reader loaded;
         // presenting the cache again would drop those pages before the merge.
-        let keepsSettledWindow = hasSettledTranscriptWindow
+        let keepsSettledWindow =
+            hasSettledTranscriptWindow
             && ownerServer?.supportsChatMessagesWindow == true
         if !keepsSettledWindow,
-           let cached = await cache.loadChat(instanceId: instanceId, chatId: chat.id) {
+            let cached = await cache.loadChat(instanceId: instanceId, chatId: chat.id)
+        {
             guard !isRemoved, coordinator.isLive(context) else { return }
             if cacheGeneration == transcriptGeneration, !isStarting {
                 let presented = await cache.presenting(cached, instanceId: instanceId)
-                guard !isRemoved, coordinator.isLive(context), cacheGeneration == transcriptGeneration, !isStarting else { return }
+                guard !isRemoved, coordinator.isLive(context), cacheGeneration == transcriptGeneration, !isStarting
+                else { return }
                 chat = presented
                 resolveModelSelection()
             }
@@ -1138,7 +1166,8 @@ final class AidenChatViewModel {
             startForeignRunProbeIfNeeded()
         }
         guard observeProgress,
-              isCurrentProgressObservation(observationGeneration, context: context) else { return }
+            isCurrentProgressObservation(observationGeneration, context: context)
+        else { return }
         // A running observer already owns a live progress channel whose
         // snapshots supersede a one-off fetch, so a reload does not duplicate it.
         guard progressTask == nil else { return }
@@ -1156,12 +1185,13 @@ final class AidenChatViewModel {
         // superseded load unwinding must not send without the Agent Slider stop.
         hasSettledModelCatalog = false
         if catalog == nil,
-           let cached = await coordinator.readSnapshotCache.load(
-               AidenModelCatalog.self,
-               key: AidenReadSnapshotKey.modelCatalog,
-               instanceId: context.instanceId,
-               deviceId: context.deviceId
-           ) {
+            let cached = await coordinator.readSnapshotCache.load(
+                AidenModelCatalog.self,
+                key: AidenReadSnapshotKey.modelCatalog,
+                instanceId: context.instanceId,
+                deviceId: context.deviceId
+            )
+        {
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
             if catalog == nil {
                 catalog = cached.payload
@@ -1219,22 +1249,25 @@ final class AidenChatViewModel {
 
     var canReadTaskProgress: Bool {
         guard let server = ownerServer,
-              server.supportsChatTasks,
-              let installation = ownerInstallation else { return false }
+            server.supportsChatTasks,
+            let installation = ownerInstallation
+        else { return false }
         return installation.hasNegotiatedAccess(to: .tasksRead)
     }
 
     /// Used only to fence an open inspector when the active pairing changes.
     var agentNavigationConnectionIdentity: [String] {
         guard !isReadOnlyPresentation,
-              let installation = ownerInstallation else { return [] }
+            let installation = ownerInstallation
+        else { return [] }
         return [installation.instanceId, installation.deviceId]
     }
 
     var canReadAgentRoster: Bool {
         guard let server = ownerServer,
-              server.supportsChatAgents,
-              let installation = ownerInstallation else { return false }
+            server.supportsChatAgents,
+            let installation = ownerInstallation
+        else { return false }
         return installation.hasNegotiatedAccess(to: .agentsRead)
     }
 
@@ -1243,21 +1276,24 @@ final class AidenChatViewModel {
     /// chats) the same Bot write access as stopping the whole run.
     var canInterruptAgents: Bool {
         guard !isReadOnlyPresentation, canReadAgentRoster,
-              ownerServer?.supportsChatAgentInterrupt == true,
-              let installation = ownerInstallation,
-              installation.instanceId == instanceId,
-              installation.deviceCapabilities.contains(.chatWrite) else { return false }
-        return chat.botId == nil || (installation.hasNegotiatedAccess(to: .botRead)
-            && installation.hasNegotiatedAccess(to: .botWrite))
+            ownerServer?.supportsChatAgentInterrupt == true,
+            let installation = ownerInstallation,
+            installation.instanceId == instanceId,
+            installation.deviceCapabilities.contains(.chatWrite)
+        else { return false }
+        return chat.botId == nil
+            || (installation.hasNegotiatedAccess(to: .botRead)
+                && installation.hasNegotiatedAccess(to: .botWrite))
     }
 
     /// Only a still-running agent in the current turn can be stopped. Earlier
     /// turns are history, and terminal agents have nothing left to stop.
     func canInterrupt(_ agent: AidenRemoteChatAgent) -> Bool {
         guard canInterruptAgents, !agent.state.isTerminal,
-              !interruptingAgentIds.contains(agent.agentId),
-              let current = agentRoster,
-              current.agents.contains(where: { $0.agentId == agent.agentId }) else { return false }
+            !interruptingAgentIds.contains(agent.agentId),
+            let current = agentRoster,
+            current.agents.contains(where: { $0.agentId == agent.agentId })
+        else { return false }
         return true
     }
 
@@ -1266,8 +1302,9 @@ final class AidenChatViewModel {
     @discardableResult
     func interruptAgent(_ agent: AidenRemoteChatAgent) async -> Bool {
         guard canInterrupt(agent), !isRemoved,
-              let context = liveOwner,
-              coordinator.isLive(context) else { return false }
+            let context = liveOwner,
+            coordinator.isLive(context)
+        else { return false }
         let agentId = agent.agentId
         interruptingAgentIds.insert(agentId)
         defer { interruptingAgentIds.remove(agentId) }
@@ -1334,7 +1371,8 @@ final class AidenChatViewModel {
 
     private func isProgressAccessDenied(_ error: Error) -> Bool {
         guard let clientError = error as? AidenRemoteClientError,
-              case .server(_, let body) = clientError else { return false }
+            case .server(_, let body) = clientError
+        else { return false }
         return body.code.rawValue == "capability_denied"
     }
 
@@ -1345,14 +1383,16 @@ final class AidenChatViewModel {
         var seen = Set<String>()
         let knownRosters = ([agentRoster].compactMap { $0 } + historicalAgentRosters)
         let advertisedTurns = knownRosters.flatMap { $0.previousTurns.map(\.turnId) }
-        return ([agentRoster].compactMap { $0?.turnId } + advertisedTurns + historicalAgentRosters.compactMap { $0.turnId })
+        return
+            ([agentRoster].compactMap { $0?.turnId } + advertisedTurns + historicalAgentRosters.compactMap { $0.turnId })
             .filter { seen.insert($0).inserted }
     }
 
     func turnLabel(_ turnId: String) -> String {
         if let turn = ([agentRoster].compactMap { $0 } + historicalAgentRosters)
             .flatMap({ $0.previousTurns })
-            .first(where: { $0.turnId == turnId }) {
+            .first(where: { $0.turnId == turnId })
+        {
             return turn.startedAt.date.formatted(date: .abbreviated, time: .shortened)
         }
         // Opaque turn IDs never surface in display text. Fall back to the
@@ -1380,7 +1420,8 @@ final class AidenChatViewModel {
         startForeignRunProbeIfNeeded()
         clearProgressStateForLostAccess()
         guard progressTask == nil,
-              canReadTaskProgress || canReadAgentRoster || canReadAppControls else { return }
+            canReadTaskProgress || canReadAgentRoster || canReadAppControls
+        else { return }
         progressObservationGeneration &+= 1
         let generation = progressObservationGeneration
         progressTask = Task { [weak self] in
@@ -1414,7 +1455,8 @@ final class AidenChatViewModel {
         observationGeneration: UInt64? = nil
     ) async {
         guard isCurrentProgressObservation(observationGeneration, context: context),
-              canReadTaskProgress || canReadAgentRoster || canReadAppControls else { return }
+            canReadTaskProgress || canReadAgentRoster || canReadAppControls
+        else { return }
         var taskFetchFailed = false
         var rosterFetchFailed = false
         do {
@@ -1472,7 +1514,8 @@ final class AidenChatViewModel {
                 return
             }
             guard isCurrentProgressObservation(generation, context: context),
-                  canReadTaskProgress || canReadAgentRoster || canReadAppControls else { return }
+                canReadTaskProgress || canReadAgentRoster || canReadAppControls
+            else { return }
             do {
                 _ = try await recovery.shouldProbeAfterStreamFailure(onWaiting: { _ in })
             } catch { return }
@@ -1491,7 +1534,9 @@ final class AidenChatViewModel {
                     onOpen: { [weak self] resumed in
                         guard let self else { return }
                         await MainActor.run {
-                            guard resumed, self.isCurrentProgressObservation(generation, context: context) else { return }
+                            guard resumed, self.isCurrentProgressObservation(generation, context: context) else {
+                                return
+                            }
                             self.isTaskProgressStale = false
                             self.isAgentRosterStale = false
                         }
@@ -1500,7 +1545,8 @@ final class AidenChatViewModel {
                 for try await event in events {
                     try Task.checkCancellation()
                     guard isCurrentProgressObservation(generation, context: context),
-                          event.streamId == chat.id else { return }
+                        event.streamId == chat.id
+                    else { return }
                     // A delivered event proves the channel is healthy, so the
                     // next reconnect starts again from the shortest delay.
                     recovery.recordHealthy()
@@ -1582,8 +1628,11 @@ final class AidenChatViewModel {
                 return
             }
             guard let snapshot = event.taskProgress,
-                  snapshot.chatId == chat.id else { return }
-            if acceptTaskProgress(snapshot) || (taskProgress?.epoch == snapshot.epoch && taskProgress?.revision == snapshot.revision) {
+                snapshot.chatId == chat.id
+            else { return }
+            if acceptTaskProgress(snapshot)
+                || (taskProgress?.epoch == snapshot.epoch && taskProgress?.revision == snapshot.revision)
+            {
                 isTaskProgressStale = false
             }
         case .agentsUpdate:
@@ -1592,8 +1641,11 @@ final class AidenChatViewModel {
                 return
             }
             guard let snapshot = event.agentRoster,
-                  snapshot.chatId == chat.id else { return }
-            if acceptAgentRoster(snapshot) || (agentRoster?.epoch == snapshot.epoch && agentRoster?.revision == snapshot.revision) {
+                snapshot.chatId == chat.id
+            else { return }
+            if acceptAgentRoster(snapshot)
+                || (agentRoster?.epoch == snapshot.epoch && agentRoster?.revision == snapshot.revision)
+            {
                 isAgentRosterStale = false
             }
         case .appControlsChanged:
@@ -1614,12 +1666,14 @@ final class AidenChatViewModel {
     @discardableResult
     private func acceptTaskProgress(_ snapshot: AidenRemoteChatTaskProgress) -> Bool {
         guard snapshot.chatId == chat.id else { return false }
-        guard AidenProgressPresentation.acceptsSnapshot(
-            currentEpoch: taskProgress?.epoch,
-            currentRevision: taskProgress?.revision,
-            incomingEpoch: snapshot.epoch,
-            incomingRevision: snapshot.revision
-        ) else { return false }
+        guard
+            AidenProgressPresentation.acceptsSnapshot(
+                currentEpoch: taskProgress?.epoch,
+                currentRevision: taskProgress?.revision,
+                incomingEpoch: snapshot.epoch,
+                incomingRevision: snapshot.revision
+            )
+        else { return false }
         taskProgress = snapshot
         return true
     }
@@ -1653,12 +1707,14 @@ final class AidenChatViewModel {
         // new turn replaces the current roster. Fence stale responses before
         // considering turn transitions so an old turn can never roll back the
         // current view.
-        guard AidenProgressPresentation.acceptsSnapshot(
-            currentEpoch: current.epoch,
-            currentRevision: current.revision,
-            incomingEpoch: snapshot.epoch,
-            incomingRevision: snapshot.revision
-        ) else { return false }
+        guard
+            AidenProgressPresentation.acceptsSnapshot(
+                currentEpoch: current.epoch,
+                currentRevision: current.revision,
+                incomingEpoch: snapshot.epoch,
+                incomingRevision: snapshot.revision
+            )
+        else { return false }
         if current.epoch != snapshot.epoch {
             historicalAgentRosters = []
         }
@@ -1676,12 +1732,13 @@ final class AidenChatViewModel {
     private func upsertHistoricalRoster(_ roster: AidenRemoteChatAgentRoster) {
         guard roster.turnId != nil, roster.epoch == agentRoster?.epoch else { return }
         if let existing = historicalAgentRosters.first(where: { $0.turnId == roster.turnId }),
-           !AidenProgressPresentation.acceptsSnapshot(
-               currentEpoch: existing.epoch,
-               currentRevision: existing.revision,
-               incomingEpoch: roster.epoch,
-               incomingRevision: roster.revision
-           ) {
+            !AidenProgressPresentation.acceptsSnapshot(
+                currentEpoch: existing.epoch,
+                currentRevision: existing.revision,
+                incomingEpoch: roster.epoch,
+                incomingRevision: roster.revision
+            )
+        {
             return
         }
         historicalAgentRosters.removeAll { $0.turnId == roster.turnId }
@@ -1694,8 +1751,9 @@ final class AidenChatViewModel {
     func loadAgentRoster(turnId: String) async {
         clearProgressStateForLostAccess()
         guard canReadAgentRoster,
-              let context = liveOwner,
-              coordinator.isLive(context) else {
+            let context = liveOwner,
+            coordinator.isLive(context)
+        else {
             clearAgentProgressState()
             return
         }
@@ -1705,9 +1763,10 @@ final class AidenChatViewModel {
                 turnId: turnId
             )
             guard !isRemoved, coordinator.isLive(context),
-                  snapshot.chatId == chat.id,
-                  snapshot.turnId == turnId,
-                  snapshot.epoch == agentRoster?.epoch else { return }
+                snapshot.chatId == chat.id,
+                snapshot.turnId == turnId,
+                snapshot.epoch == agentRoster?.epoch
+            else { return }
             upsertHistoricalRoster(snapshot)
         } catch let error where aidenIsCancellation(error) {
             return
@@ -1738,15 +1797,18 @@ final class AidenChatViewModel {
 
     private func scheduleDraftPersistence() {
         // Retained, not live: a re-paired machine is still paired, so its text stays.
-        guard !isReadOnlyPresentation, !isRemoved, coordinator.isRetained(owner), let session = draftSession else { return }
+        guard !isReadOnlyPresentation, !isRemoved, coordinator.isRetained(owner), let session = draftSession else {
+            return
+        }
         let text = draft
         draftPersistenceTask?.cancel()
         draftPersistenceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self, !self.isRemoved,
-                  self.coordinator.isRetained(self.owner),
-                  self.draftSession == session,
-                  self.draft == text else { return }
+                self.coordinator.isRetained(self.owner),
+                self.draftSession == session,
+                self.draft == text
+            else { return }
             _ = try? await self.draftStore.save(text, session: session)
         }
     }
@@ -1778,7 +1840,8 @@ final class AidenChatViewModel {
         hasExplicitModelSelection = true
         hasUnsentModelPick = true
         guard !isReadOnlyFixture, !isRemoved, !chat.isBotChat,
-              let context = liveOwner else { return }
+            let context = liveOwner
+        else { return }
         let selection = AidenChatModelSelection(
             providerId: selectedProviderId,
             modelId: selectedModelId,
@@ -1806,7 +1869,8 @@ final class AidenChatViewModel {
         presentedError = Self.botCannotSeePhotosMessage
     }
 
-    static let botCannotSeePhotosMessage = "This Bot can’t look at photos yet. You can pick a photo model in its Profile under ••• → Advanced."
+    static let botCannotSeePhotosMessage =
+        "This Bot can’t look at photos yet. You can pick a photo model in its Profile under ••• → Advanced."
 
     func selectModel(providerId: String, modelId: String, thinkingLevel: String?) {
         guard !chat.isBotChat else { return }
@@ -1830,7 +1894,10 @@ final class AidenChatViewModel {
             // A person's own send or Retry replaces a scheduled resend.
             pendingSendCoordinator.cancelAutomaticRetryForManualAction()
         }
-        if retry, let mode = pendingSend?.inputMode { await submitRunInput(mode, retry: true); return }
+        if retry, let mode = pendingSend?.inputMode {
+            await submitRunInput(mode, retry: true)
+            return
+        }
         guard !isReadOnlyPresentation else { return }
         let retryAttempt = retry ? pendingSend : nil
         guard retry ? canRetrySend : canSend else { return }
@@ -1846,7 +1913,8 @@ final class AidenChatViewModel {
             presentedError = Self.botCannotSeePhotosMessage
             return
         case .chooseImageCapableModel:
-            presentedError = String(localized: "The selected model can’t read images. Choose an image-capable model, then try again.")
+            presentedError = String(
+                localized: "The selected model can’t read images. Choose an image-capable model, then try again.")
             return
         }
         // The chat stopped qualifying while the chip was on: keep the message
@@ -1857,7 +1925,8 @@ final class AidenChatViewModel {
             return
         }
         guard let context = authority ?? liveOwner,
-              coordinator.isLive(context) else { return }
+            coordinator.isLive(context)
+        else { return }
         // A saved send is only ever sent with the device credential it was made under.
         if let retryAttempt, retryAttempt.deviceId != context.deviceId { return }
         let submittedAttachments = retryAttempt?.attachments ?? pendingAttachments
@@ -1870,33 +1939,39 @@ final class AidenChatViewModel {
         // this turn only. Decided once, when the send is built: a retry keeps
         // the answer its first attempt got, even if a refresh has filled the
         // chat since.
-        let keepsSelection = retryAttempt.map { $0.keepsSelection == true }
+        let keepsSelection =
+            retryAttempt.map { $0.keepsSelection == true }
             ?? (!chat.isBotChat && (hasUnsentModelPick || chat.messages.isEmpty))
         // What the send keeps: the pick it carries, or, with no pick made,
         // where a new chat starts. Captured here, before the optimistic
         // message fills the chat, and resolved against the catalog whenever
         // it lands.
-        let startsWhereNewChatsStart = retryAttempt.map { $0.startsWhereNewChatsStart == true }
+        let startsWhereNewChatsStart =
+            retryAttempt.map { $0.startsWhereNewChatsStart == true }
             ?? (keepsSelection && !hasUnsentModelPick)
         // Where new chats start, frozen now: a pick in another new chat can
         // change the remembered choice while this send waits.
-        let newChatStart = retryAttempt.map(\.newChatStart)
+        let newChatStart =
+            retryAttempt.map(\.newChatStart)
             ?? (startsWhereNewChatsStart && !isReadOnlyFixture ? modelPreferenceStore.selection(for: instanceId) : nil)
         // A retry counts picks from when its send was first built, so a pick
         // made while it waited still wins.
-        let pickGeneration = retryAttempt.map { retry in
-            sendPickGeneration.flatMap { $0.key == retry.key ? $0.generation : nil } ?? 0
-        } ?? modelPickGeneration
+        let pickGeneration =
+            retryAttempt.map { retry in
+                sendPickGeneration.flatMap { $0.key == retry.key ? $0.generation : nil } ?? 0
+            } ?? modelPickGeneration
         let savesSelection = agentSlider != nil && keepsSelection
-        let request = retryAttempt?.request ?? AidenTurnRequestBuilder.make(
-            text: text,
-            providerId: modelSelection.providerId,
-            modelId: modelSelection.modelId,
-            thinkingLevel: modelSelection.thinkingLevel,
-            attachments: submittedAttachments,
-            skill: submittedSkill.map(AidenSkillInvocation.init(entry:)),
-            saveSelection: savesSelection
-        )
+        let request =
+            retryAttempt?.request
+            ?? AidenTurnRequestBuilder.make(
+                text: text,
+                providerId: modelSelection.providerId,
+                modelId: modelSelection.modelId,
+                thinkingLevel: modelSelection.thinkingLevel,
+                attachments: submittedAttachments,
+                skill: submittedSkill.map(AidenSkillInvocation.init(entry:)),
+                saveSelection: savesSelection
+            )
         let makesWorktree = retryAttempt == nil && startsInNewWorktree && offersNewWorktree
         let previousUpdatedAt = chat.updatedAt
         let optimisticID = "local-\(UUID().uuidString.lowercased())"
@@ -1928,7 +2003,9 @@ final class AidenChatViewModel {
         defer {
             isStarting = false
             transcriptGeneration &+= 1
-            if !isRemoved, coordinator.isLive(context), chat.isTitlePending { schedulePendingTitleRefresh(context: context) }
+            if !isRemoved, coordinator.isLive(context), chat.isTitlePending {
+                schedulePendingTitleRefresh(context: context)
+            }
         }
         presentedError = nil
         draftPersistenceTask?.cancel()
@@ -1936,18 +2013,22 @@ final class AidenChatViewModel {
         if retryAttempt == nil || draft == text { draft = "" }
         suppressesDraftPersistence = false
         let clearedDraftGeneration = draftGeneration
-        pendingAttachments = retryAttempt == nil ? [] : pendingAttachments.filter { attachment in !submittedAttachments.contains { $0.id == attachment.id } }
+        pendingAttachments =
+            retryAttempt == nil
+            ? [] : pendingAttachments.filter { attachment in !submittedAttachments.contains { $0.id == attachment.id } }
         chat.messages.append(optimisticMessage)
         chat.updatedAt = now
         streamState = .queued
-        let attempt = retryAttempt ?? pendingSendCoordinator.makeTurnAttempt(
-            deviceId: context.deviceId,
-            request: request,
-            attachments: submittedAttachments,
-            keepsSelection: keepsSelection,
-            startsWhereNewChatsStart: startsWhereNewChatsStart,
-            newChatStart: newChatStart
-        )
+        let attempt =
+            retryAttempt
+            ?? pendingSendCoordinator.makeTurnAttempt(
+                deviceId: context.deviceId,
+                request: request,
+                attachments: submittedAttachments,
+                keepsSelection: keepsSelection,
+                startsWhereNewChatsStart: startsWhereNewChatsStart,
+                newChatStart: newChatStart
+            )
         sendPickGeneration = (attempt.key, pickGeneration)
         sendInFlight = attempt
         defer { if sendInFlight?.key == attempt.key { sendInFlight = nil } }
@@ -1987,7 +2068,8 @@ final class AidenChatViewModel {
                 let shouldContinue = try await mutationSubMachines.worktreeSetup.execute(
                     text: text,
                     operation: { key in
-                        try await client.moveChatToNewWorktree(id: chatId, revision: revision, text: text, idempotencyKey: key)
+                        try await client.moveChatToNewWorktree(
+                            id: chatId, revision: revision, text: text, idempotencyKey: key)
                     },
                     onMoved: { moved in
                         guard !self.isRemoved, self.coordinator.isLive(context) else {
@@ -2008,8 +2090,9 @@ final class AidenChatViewModel {
                 guard shouldContinue else { return }
             }
             let session: AidenChatDraftStore.Session
-            if let existing = draftSession { session = existing }
-            else {
+            if let existing = draftSession {
+                session = existing
+            } else {
                 session = await draftStore.beginSession(instanceId: instanceId, chatId: chat.id)
                 draftSession = session
             }
@@ -2034,13 +2117,16 @@ final class AidenChatViewModel {
             // where new chats start, or a plain send that kept nothing. A send
             // that carried a pick restores that same pick, so it isn't newer.
             // A record from before `keepsSelection` was saved can't tell.
-            let pickPostdatesSend = modelPickGeneration != pickGeneration
+            let pickPostdatesSend =
+                modelPickGeneration != pickGeneration
                 || (restoredChatPick && (attempt.startsWhereNewChatsStart == true || attempt.keepsSelection == false))
-            let pickUndelivered = pickPostdatesSend && agentSlider != nil
+            let pickUndelivered =
+                pickPostdatesSend && agentSlider != nil
                 && request.saveSelection != true && request.thinkingLevel != nil
             // Otherwise the Mac now holds this pick as the chat's own model.
             if !pickUndelivered, request.providerId == selectedProviderId, request.modelId == selectedModelId,
-               request.thinkingLevel == selectedThinkingLevel {
+                request.thinkingLevel == selectedThinkingLevel
+            {
                 hasUnsentModelPick = false
             }
             if !chat.isBotChat, !pickUndelivered {
@@ -2063,9 +2149,10 @@ final class AidenChatViewModel {
             // Custom, and the next send asks the Mac to keep it. A pick the
             // person made while this send was out wins.
             if keepsSelection, agentSlider != nil, request.saveSelection != true, !chat.isBotChat,
-               !hasUnsentModelPick, modelPickGeneration == pickGeneration, !isRemoved,
-               !(restoredChatPick && attempt.startsWhereNewChatsStart == true),
-               let sent = keptSelection(for: attempt) {
+                !hasUnsentModelPick, modelPickGeneration == pickGeneration, !isRemoved,
+                !(restoredChatPick && attempt.startsWhereNewChatsStart == true),
+                let sent = keptSelection(for: attempt)
+            {
                 selectedProviderId = sent.providerId
                 selectedModelId = sent.modelId
                 selectedThinkingLevel = sent.thinkingLevel
@@ -2101,7 +2188,8 @@ final class AidenChatViewModel {
             let retained = await coordinator.withRetainedInstallationData(for: context) {
                 guard !isRemoved else { return }
                 await draftStore.settlePendingSend(key: attempt.key, session: session)
-                accepted = (try? await cache.saveChat(acceptedChat, instanceId: instanceId, writeToken: writeToken)) ?? true
+                accepted =
+                    (try? await cache.saveChat(acceptedChat, instanceId: instanceId, writeToken: writeToken)) ?? true
                 while !accepted {
                     guard !isRemoved else { return }
                     // Rebase the receipt on the winning local snapshot. This
@@ -2111,21 +2199,30 @@ final class AidenChatViewModel {
                     // have failed, leaving no file or an older snapshot.
                     let retryToken = cache.reserveChatWrite()
                     guard var current = await cache.admittedChat(instanceId: instanceId, chatId: chat.id),
-                          !isRemoved, coordinator.isRetained(context) else { return }
+                        !isRemoved, coordinator.isRetained(context)
+                    else { return }
                     if !current.messages.contains(where: { $0.id == response.message.id }) {
                         current.messages.append(response.message)
                     }
-                    accepted = (try? await cache.saveChat(current, instanceId: instanceId, writeToken: retryToken)) ?? true
-                    if accepted { acceptedChat = current; acceptedWriteToken = retryToken }
+                    accepted =
+                        (try? await cache.saveChat(current, instanceId: instanceId, writeToken: retryToken)) ?? true
+                    if accepted {
+                        acceptedChat = current
+                        acceptedWriteToken = retryToken
+                    }
                 }
-                accepted = (try? await cache.saveActiveStream(stream, instanceId: instanceId, chatId: chat.id, chatWriteToken: acceptedWriteToken)) ?? true
+                accepted =
+                    (try? await cache.saveActiveStream(
+                        stream, instanceId: instanceId, chatId: chat.id, chatWriteToken: acceptedWriteToken)) ?? true
                 guard accepted else { return }
                 if let draftSession,
-                   draftGeneration == clearedDraftGeneration,
-                   draft.isEmpty {
+                    draftGeneration == clearedDraftGeneration,
+                    draft.isEmpty
+                {
                     _ = try? await draftStore.save("", session: draftSession)
                 }
-                guard !isRemoved, cache.isChatWriteRetained(acceptedWriteToken, instanceId: instanceId, chatId: chat.id) else {
+                guard !isRemoved, cache.isChatWriteRetained(acceptedWriteToken, instanceId: instanceId, chatId: chat.id)
+                else {
                     accepted = false
                     return
                 }
@@ -2139,11 +2236,13 @@ final class AidenChatViewModel {
                     machineName: ownerMachineName
                 )
             }
-            accepted = accepted && cache.isChatWriteRetained(acceptedWriteToken, instanceId: instanceId, chatId: chat.id)
+            accepted =
+                accepted && cache.isChatWriteRetained(acceptedWriteToken, instanceId: instanceId, chatId: chat.id)
             await beforeConsumerAdmission?()
             guard retained, accepted, !isRemoved else {
                 if startedActivity {
-                    await liveActivities.updateStatus(instanceID: instanceId, streamID: stream.streamId, state: .cancelled)
+                    await liveActivities.updateStatus(
+                        instanceID: instanceId, streamID: stream.streamId, state: .cancelled)
                 }
                 if coordinator.isLive(context) {
                     chat.messages.removeAll { $0.id == optimisticID }
@@ -2184,28 +2283,30 @@ final class AidenChatViewModel {
             guard !told, !isRemoved, coordinator.isLive(context) else { return }
             restoreFailedSend()
             if let rateLimit = error as? AidenRemoteClientError, rateLimit.isRetryableRateLimit,
-               let session = draftSession,
-               await pendingSendCoordinator.scheduleRateLimitedSendRetry(
-                   replacing: attempt,
-                   error: rateLimit,
-                   session: session,
-                   isContextLive: { self.coordinator.isLive(context) },
-                   onReplaced: { freshKey in
-                       // The resend still loses to a pick made while it waited.
-                       if let carried = self.sendPickGeneration, carried.key == attempt.key {
-                           self.sendPickGeneration = (freshKey, carried.generation)
-                       }
-                   },
-                   onRetry: { [weak self] in
-                       await self?.send(retry: true, automatic: true, authority: context)
-                   }
-               ) {
+                let session = draftSession,
+                await pendingSendCoordinator.scheduleRateLimitedSendRetry(
+                    replacing: attempt,
+                    error: rateLimit,
+                    session: session,
+                    isContextLive: { self.coordinator.isLive(context) },
+                    onReplaced: { freshKey in
+                        // The resend still loses to a pick made while it waited.
+                        if let carried = self.sendPickGeneration, carried.key == attempt.key {
+                            self.sendPickGeneration = (freshKey, carried.generation)
+                        }
+                    },
+                    onRetry: { [weak self] in
+                        await self?.send(retry: true, automatic: true, authority: context)
+                    }
+                )
+            {
                 // The Mac was only busy: keep the send and try it again.
                 return
             }
             if case AidenRemoteClientError.server(let status, let body) = error,
-               AidenDraftSendReconciliation.refusalSettlesSend(status: status, code: body.code),
-               let session = draftSession {
+                AidenDraftSendReconciliation.refusalSettlesSend(status: status, code: body.code),
+                let session = draftSession
+            {
                 await pendingSendCoordinator.settleDefinitiveRefusal(key: attempt.key, session: session)
             }
             continueInNewChatRefusal = AidenContinueInNewChatRefusal(error: error)
@@ -2231,13 +2332,15 @@ final class AidenChatViewModel {
         } catch let error as CocoaError where error.code == .userCancelled {
             return nil
         } catch {
-            presentedError = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
+            presentedError = String(
+                localized: "One selected attachment could not be added. Other attachments are still ready to send.")
             return nil
         }
         let capacity = max(0, 10 - pendingAttachments.count)
         guard !selections.isEmpty, capacity > 0,
-              isConnected, !isPreparingAttachments, !isUploadingAttachment, !isStarting, !isStreaming,
-              let context = liveOwner else { return nil }
+            isConnected, !isPreparingAttachments, !isUploadingAttachment, !isStarting, !isStreaming,
+            let context = liveOwner
+        else { return nil }
         composerGeneration &+= 1
         let preparationID = UUID()
         attachmentPreparationID = preparationID
@@ -2262,14 +2365,22 @@ final class AidenChatViewModel {
                 }
             }
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  attachmentPreparationID == preparationID else { return }
+                attachmentPreparationID == preparationID
+            else { return }
             failures += await upload(uploads)
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  attachmentPreparationID == preparationID else { return }
+                attachmentPreparationID == preparationID
+            else { return }
             if failures > 0 {
-                presentedError = failures == 1
-                    ? String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
-                    : String(localized: "\(failures) selected attachments could not be added. Other attachments are still ready to send.")
+                presentedError =
+                    failures == 1
+                    ? String(
+                        localized:
+                            "One selected attachment could not be added. Other attachments are still ready to send.")
+                    : String(
+                        localized:
+                            "\(failures) selected attachments could not be added. Other attachments are still ready to send."
+                    )
             }
         }
         attachmentPreparationTask = task
@@ -2283,10 +2394,11 @@ final class AidenChatViewModel {
         guard !isReadOnlyPresentation, !isRemoved, !items.isEmpty else { return nil }
         let capacity = max(0, 10 - pendingAttachments.count - attachmentStagingStore.count)
         guard capacity > 0,
-              isConnected, !isPreparingAttachments, !isUploadingAttachment, attachmentStagingStore.isEmpty,
-              !isStarting, !isStreaming,
-              let context = liveOwner,
-              let uploadClient = try? coordinator.remoteClient(for: context) else { return nil }
+            isConnected, !isPreparingAttachments, !isUploadingAttachment, attachmentStagingStore.isEmpty,
+            !isStarting, !isStreaming,
+            let context = liveOwner,
+            let uploadClient = try? coordinator.remoteClient(for: context)
+        else { return nil }
 
         let accepted = Array(items.prefix(capacity))
         let overflowFailures = max(0, items.count - capacity)
@@ -2414,16 +2526,17 @@ final class AidenChatViewModel {
                 let percentGate = AidenMonotonicPercentGate()
 
                 let uploadCancelBox = AidenStageCancelBox()
+                let chatId = chat.id
                 let itemUploadTask = Task {
                     try await uploadClient.uploadAttachment(
-                        chatId: chat.id,
+                        chatId: chatId,
                         upload: upload,
                         rawImages: rawImages,
-                        progress: { [weak self] fraction in
+                        progress: { fraction in
                             guard let acceptedFraction = percentGate.accept(fraction) else { return }
                             Task { @MainActor in
-                                self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
-                                self?.attachmentStagingStore.setPhase(.uploading(acceptedFraction), for: item.id)
+                                self.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                                self.attachmentStagingStore.setPhase(.uploading(acceptedFraction), for: item.id)
                             }
                         }
                     )
@@ -2458,7 +2571,8 @@ final class AidenChatViewModel {
 
                     var fallbackPreview: UIImage?
                     if attachmentStagingStore.item(for: item.id)?.previewImage == nil,
-                       case .image(_, _, let data) = upload {
+                        case .image(_, _, let data) = upload
+                    {
                         fallbackPreview = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data)
                     }
                     if attachmentStagingStore.isCancelled(item.id) {
@@ -2553,11 +2667,18 @@ final class AidenChatViewModel {
             }
 
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  activeStagingBatchID == preparationID else { return }
+                activeStagingBatchID == preparationID
+            else { return }
             if failedCount > 0 {
-                presentedError = failedCount == 1
-                    ? String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
-                    : String(localized: "\(failedCount) selected attachments could not be added. Other attachments are still ready to send.")
+                presentedError =
+                    failedCount == 1
+                    ? String(
+                        localized:
+                            "One selected attachment could not be added. Other attachments are still ready to send.")
+                    : String(
+                        localized:
+                            "\(failedCount) selected attachments could not be added. Other attachments are still ready to send."
+                    )
                 coordinator.haptics.play(promotedReferences.isEmpty ? .error : .warning, scope: hapticScope)
             }
         }
@@ -2594,7 +2715,8 @@ final class AidenChatViewModel {
         }
         // User Stop / leaving chat preserves already-promoted items (even if Send
         // already moved them out of `pendingAttachments`); removal/revocation cleans all.
-        let keepPromoted = !isRemoved
+        let keepPromoted =
+            !isRemoved
             && coordinator.isLive(context)
             && batchesKeepingStagedOnCancel.contains(batchID)
         guard !keepPromoted else { return }
@@ -2774,9 +2896,12 @@ final class AidenChatViewModel {
             }
         }
         if failedCount > 0 {
-            presentedError = failedCount == 1
+            presentedError =
+                failedCount == 1
                 ? String(localized: "One attachment could not be uploaded. Other attachments are still ready to send.")
-                : String(localized: "\(failedCount) attachments could not be uploaded. Other attachments are still ready to send.")
+                : String(
+                    localized:
+                        "\(failedCount) attachments could not be uploaded. Other attachments are still ready to send.")
             coordinator.haptics.play(acceptedReferences.isEmpty ? .error : .warning, scope: hapticScope)
         }
         return failedCount
@@ -2785,7 +2910,8 @@ final class AidenChatViewModel {
     /// A late report from an earlier upload or batch never moves the bar back.
     private func recordUploadProgress(_ fraction: Double, index: Int, id: UUID) {
         guard uploadProgressID == id, let current = uploadProgress, current.index == index,
-              let next = current.advanced(to: fraction) else { return }
+            let next = current.advanced(to: fraction)
+        else { return }
         uploadProgress = next
     }
 
@@ -2809,12 +2935,16 @@ final class AidenChatViewModel {
     }
 
     private func cleanupOwnedAttachment(_ id: String) async {
-        if let cleanup = attachmentCleanupTasks[id] { await cleanup.value; return }
+        if let cleanup = attachmentCleanupTasks[id] {
+            await cleanup.value
+            return
+        }
         guard let (reference, context, cleanupClient) = ownedUploadReferences.removeValue(forKey: id) else { return }
         pendingAttachments.removeAll { $0.id == id }
         attachmentStagingStore.removePendingMetadata(for: id)
         let cleanup = Task { @MainActor [self] in
-            await cache.removeAttachmentImage(instanceId: instanceId, deviceId: context.deviceId, chatId: chat.id, attachmentId: reference.id)
+            await cache.removeAttachmentImage(
+                instanceId: instanceId, deviceId: context.deviceId, chatId: chat.id, attachmentId: reference.id)
             do {
                 try await cleanupClient.removeAttachment(chatId: chat.id, attachmentId: reference.id)
             } catch {
@@ -2843,7 +2973,8 @@ final class AidenChatViewModel {
 
     func removeAttachment(_ attachment: AidenAttachmentReference) async {
         guard !isReadOnlyPresentation, !isStarting, !isRemoved,
-              pendingAttachments.contains(where: { $0.id == attachment.id }) else { return }
+            pendingAttachments.contains(where: { $0.id == attachment.id })
+        else { return }
         await cleanupOwnedAttachment(attachment.id)
         await joinDeferredUploadRevocation()
     }
@@ -2855,7 +2986,7 @@ final class AidenChatViewModel {
     func attachmentImageData(for attachment: AidenMessageAttachment) async -> Data? {
         guard !isReadOnlyFixture, !isRemoved else { return nil }
         guard attachment.kind == .image,
-              let context = liveOwner
+            let context = liveOwner
         else { return nil }
         let imageWriteToken = cache.reserveChatWrite()
         if let cached = await cache.attachmentImage(
@@ -2874,22 +3005,23 @@ final class AidenChatViewModel {
                 attachmentId: attachment.id
             )
             guard !isRemoved, coordinator.isLive(context),
-                  content.mimeType == attachment.mimeType,
-                  let data = await AidenAttachmentImageDecoding.validatedData(
-                      content.data,
-                      mimeType: content.mimeType,
-                      declaredSize: attachment.size
-                  )
+                content.mimeType == attachment.mimeType,
+                let data = await AidenAttachmentImageDecoding.validatedData(
+                    content.data,
+                    mimeType: content.mimeType,
+                    declaredSize: attachment.size
+                )
             else { return nil }
             guard !isRemoved, coordinator.isLive(context) else { return nil }
-            let accepted = (try? await cache.saveAttachmentImage(
-                data,
-                instanceId: instanceId,
-                deviceId: context.deviceId,
-                chatId: chat.id,
-                attachment: attachment,
-                writeToken: imageWriteToken
-            )) ?? true
+            let accepted =
+                (try? await cache.saveAttachmentImage(
+                    data,
+                    instanceId: instanceId,
+                    deviceId: context.deviceId,
+                    chatId: chat.id,
+                    attachment: attachment,
+                    writeToken: imageWriteToken
+                )) ?? true
             guard accepted, !isRemoved, coordinator.isLive(context) else { return nil }
             return data
         } catch {
@@ -2903,24 +3035,27 @@ final class AidenChatViewModel {
 
     func pendingAttachmentImageData(for attachment: AidenAttachmentReference) async -> Data? {
         guard attachment.kind == .image else { return nil }
-        return await attachmentImageData(for: AidenMessageAttachment(
-            id: attachment.id,
-            name: attachment.name,
-            mimeType: attachment.mimeType,
-            kind: attachment.kind,
-            size: attachment.size
-        ))
+        return await attachmentImageData(
+            for: AidenMessageAttachment(
+                id: attachment.id,
+                name: attachment.name,
+                mimeType: attachment.mimeType,
+                kind: attachment.kind,
+                size: attachment.size
+            ))
     }
 
     var canControlCurrentRun: Bool {
         if activeStreamID == nil, foreignRun != nil { return canControlForeignRun }
         guard !isReadOnlyPresentation, isConnected, isStreaming,
-              activeStreamID != nil,
-              let installation = ownerInstallation,
-              installation.instanceId == instanceId,
-              installation.deviceCapabilities.contains(.chatWrite) else { return false }
-        return chat.botId == nil || (installation.hasNegotiatedAccess(to: .botRead)
-            && installation.hasNegotiatedAccess(to: .botWrite))
+            activeStreamID != nil,
+            let installation = ownerInstallation,
+            installation.instanceId == instanceId,
+            installation.deviceCapabilities.contains(.chatWrite)
+        else { return false }
+        return chat.botId == nil
+            || (installation.hasNegotiatedAccess(to: .botRead)
+                && installation.hasNegotiatedAccess(to: .botWrite))
     }
 
     /// A launch intent belongs to the chat lifetime, not a removable composer.
@@ -2929,7 +3064,8 @@ final class AidenChatViewModel {
         guard requested, !didConsumeVoiceLaunch else { return }
         didConsumeVoiceLaunch = true
         guard !isReadOnlyPresentation, !isRemoved, isConnected, !isStreaming, pendingQuestion == nil,
-              liveOwner != nil, !Task.isCancelled else { return }
+            liveOwner != nil, !Task.isCancelled
+        else { return }
         await start()
     }
 
@@ -2959,9 +3095,11 @@ final class AidenChatViewModel {
     func sendForLaunch() {
         guard let prompt = launchSendPrompt, isReadyForLaunchSend else { return }
         launchSendPrompt = nil
-        guard draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 == prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-              pendingAttachments.isEmpty else { return }
+            pendingAttachments.isEmpty
+        else { return }
         // Not the composer's task: the send outlives the view that started it.
         launchSendTask = Task { await self.send() }
     }
@@ -2973,7 +3111,8 @@ final class AidenChatViewModel {
         guard requested, !didConsumeCameraLaunch else { return }
         didConsumeCameraLaunch = true
         guard !isReadOnlyPresentation, !isRemoved, isConnected, !isStreaming, pendingQuestion == nil,
-              liveOwner != nil, acceptsImageAttachments else { return }
+            liveOwner != nil, acceptsImageAttachments
+        else { return }
         start()
     }
 
@@ -2981,8 +3120,9 @@ final class AidenChatViewModel {
     func stop() async -> Bool {
         if activeStreamID == nil, foreignRun != nil, !isRemoved { return await stopForeignRun() }
         guard canControlCurrentRun, !isStopping, !isReadOnlyPresentation,
-              !isRemoved, let streamID = activeStreamID,
-              let context = liveOwner else { return false }
+            !isRemoved, let streamID = activeStreamID,
+            let context = liveOwner
+        else { return false }
         // Reserve before the cache read yields so simultaneous taps cannot both
         // dispatch, and keep the current run visible until the Mac confirms Stop.
         isStopping = true
@@ -2997,13 +3137,15 @@ final class AidenChatViewModel {
         context: AidenRemoteRequestContext
     ) async -> Bool {
         guard let stream = await cache.loadActiveStream(instanceId: instanceId, chatId: chat.id),
-              !isRemoved, coordinator.isLive(context), canControlCurrentRun,
-              activeStreamID == expectedStreamID, stream.streamId == expectedStreamID,
-              stream.deviceId == context.deviceId, streamState?.isTerminal != true else { return false }
+            !isRemoved, coordinator.isLive(context), canControlCurrentRun,
+            activeStreamID == expectedStreamID, stream.streamId == expectedStreamID,
+            stream.deviceId == context.deviceId, streamState?.isTerminal != true
+        else { return false }
         do {
             let status = try await coordinator.remoteClient(for: context).cancelStream(id: stream.streamId)
             guard !isRemoved, coordinator.isLive(context), activeStreamID == stream.streamId,
-                  streamState?.isTerminal != true else { return false }
+                streamState?.isTerminal != true
+            else { return false }
             guard status.streamId == stream.streamId, status.chatId == chat.id else {
                 presentedError = String(localized: "Stop was not confirmed. Check the current run before trying again.")
                 return false
@@ -3018,7 +3160,8 @@ final class AidenChatViewModel {
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return false }
             guard !isRemoved, coordinator.isLive(context), activeStreamID == stream.streamId,
-                  streamState?.isTerminal != true else { return false }
+                streamState?.isTerminal != true
+            else { return false }
             presentedError = String(localized: "Stop was not confirmed. Check the current run before trying again.")
             coordinator.haptics.play(.error, scope: hapticScope)
             return false
@@ -3042,7 +3185,8 @@ final class AidenChatViewModel {
     }
 
     var canSubmitRunInput: Bool {
-        showsRunInputOptions && pendingSend == nil && sendRecoveryError == nil && pendingAttachments.isEmpty && selectedSkill == nil && !isSubmittingRunInput && !isStopping
+        showsRunInputOptions && pendingSend == nil && sendRecoveryError == nil && pendingAttachments.isEmpty
+            && selectedSkill == nil && !isSubmittingRunInput && !isStopping
             && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -3057,12 +3201,14 @@ final class AidenChatViewModel {
     func submitRunInput(_ mode: AidenStreamInputMode, retry: Bool = false) async {
         let saved = retry ? pendingSend : nil
         let text = saved?.request.text ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (retry ? canRetrySend : canSubmitRunInput), !text.isEmpty,
-              let streamID = saved?.streamId ?? activeStreamID,
-              let context = liveOwner else { return }
+        guard retry ? canRetrySend : canSubmitRunInput, !text.isEmpty,
+            let streamID = saved?.streamId ?? activeStreamID,
+            let context = liveOwner
+        else { return }
         let key: UUID
-        if let saved { key = saved.key }
-        else if AidenRunInputPresentation.reusesIdempotencyKey(
+        if let saved {
+            key = saved.key
+        } else if AidenRunInputPresentation.reusesIdempotencyKey(
             last: lastRunInputAttempt, streamId: streamID, mode: mode, text: text
         ), let last = lastRunInputAttempt {
             key = last.key
@@ -3090,10 +3236,17 @@ final class AidenChatViewModel {
         }
         do {
             let session: AidenChatDraftStore.Session
-            if let existing = draftSession { session = existing }
-            else { session = await draftStore.beginSession(instanceId: instanceId, chatId: chat.id); draftSession = session }
-            let pending = saved ?? AidenChatDraftStore.PendingSend(deviceId: context.deviceId, request: AidenTurnStart(text: text), key: key,
-                createdAt: Date(), attachments: [], streamId: streamID, inputMode: mode)
+            if let existing = draftSession {
+                session = existing
+            } else {
+                session = await draftStore.beginSession(instanceId: instanceId, chatId: chat.id)
+                draftSession = session
+            }
+            let pending =
+                saved
+                ?? AidenChatDraftStore.PendingSend(
+                    deviceId: context.deviceId, request: AidenTurnStart(text: text), key: key,
+                    createdAt: Date(), attachments: [], streamId: streamID, inputMode: mode)
             try await pendingSendCoordinator.persistBeforeSend(pending, session: session)
             pendingSendCoordinator.adoptPersistedAttempt(pending)
             guard pending.canRetry(), coordinator.isLive(context) else { throw AidenRemoteClientError.invalidResponse }
@@ -3107,7 +3260,9 @@ final class AidenChatViewModel {
             guard result.streamId == streamID, result.chatId == chat.id, result.mode == mode else {
                 guard coordinator.isLive(context) else { return }
                 restoreDraft()
-                presentedError = String(localized: "The run input was not confirmed. Your draft is back — check the chat before trying again.")
+                presentedError = String(
+                    localized:
+                        "The run input was not confirmed. Your draft is back — check the chat before trying again.")
                 return
             }
             let retained = await coordinator.withRetainedInstallationData(for: context) {
@@ -3159,16 +3314,18 @@ final class AidenChatViewModel {
             }
             guard !told, coordinator.isLive(context) else { return }
             restoreDraft()
-            presentedError = String(localized: "The run input was not confirmed. Your draft is back — check the chat before trying again.")
+            presentedError = String(
+                localized: "The run input was not confirmed. Your draft is back — check the chat before trying again.")
             coordinator.haptics.play(.error, scope: hapticScope)
         }
     }
 
     var canReadAppControls: Bool {
         guard !isReadOnlyFixture, chat.botId == nil,
-              ownerServer?.features.contains("chat-ui-panels-enabled-v1") == true,
-              let installation = ownerInstallation,
-              installation.instanceId == instanceId else { return false }
+            ownerServer?.features.contains("chat-ui-panels-enabled-v1") == true,
+            let installation = ownerInstallation,
+            installation.instanceId == instanceId
+        else { return false }
         return installation.hasNegotiatedAccess(to: .appControlsRead)
     }
     var canRespondAppControls: Bool {
@@ -3185,11 +3342,17 @@ final class AidenChatViewModel {
         let context = owner
         let client = try coordinator.remoteClient(for: context)
         let value = try await client.appControls(chatId: chat.id, panelId: panel.id)
-        guard coordinator.isLive(context), canReadAppControls, panel.workspaceId == chat.workspaceId else { throw CancellationError() }
+        guard coordinator.isLive(context), canReadAppControls, panel.workspaceId == chat.workspaceId else {
+            throw CancellationError()
+        }
         return value
     }
-    func applyAppControl(_ panel: AidenAppControlPanel, operation: AidenAppControlOperation) async throws -> AidenAppControlReceipt {
-        guard canReadAppControls, ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true, panel.workspaceId == chat.workspaceId else { throw AidenRemoteClientError.invalidResponse }
+    func applyAppControl(_ panel: AidenAppControlPanel, operation: AidenAppControlOperation) async throws
+        -> AidenAppControlReceipt
+    {
+        guard canReadAppControls, ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true,
+            panel.workspaceId == chat.workspaceId
+        else { throw AidenRemoteClientError.invalidResponse }
         let context = owner
         let client = try coordinator.remoteClient(for: context)
         let value = try await client.applyAppControl(chatId: chat.id, panelId: panel.id, operation: operation)
@@ -3208,8 +3371,12 @@ final class AidenChatViewModel {
         guard coordinator.isLive(context), canReadAppProposals else { throw CancellationError() }
         return value
     }
-    func respondAppProposal(_ proposal: AidenAppProposalRef, decision: AidenAppProposalDecision) async throws -> AidenAppProposalView {
-        guard canReadAppProposals, ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true else { throw AidenRemoteClientError.invalidResponse }
+    func respondAppProposal(_ proposal: AidenAppProposalRef, decision: AidenAppProposalDecision) async throws
+        -> AidenAppProposalView
+    {
+        guard canReadAppProposals, ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true else {
+            throw AidenRemoteClientError.invalidResponse
+        }
         let context = owner
         let client = try coordinator.remoteClient(for: context)
         let value = try await client.respondAppProposal(chatId: chat.id, proposalId: proposal.id, decision: decision)
@@ -3275,7 +3442,9 @@ final class AidenChatViewModel {
     /// failed send keeps it.
     private func restoreRunInputDraft(submitted: String, previous: String, consumedTo remaining: String) {
         guard previous != remaining else { return }
-        let restored = draft == remaining ? previous : AidenDraftSendReconciliation.failedDraft(submitted: submitted, current: draft)
+        let restored =
+            draft == remaining
+            ? previous : AidenDraftSendReconciliation.failedDraft(submitted: submitted, current: draft)
         guard restored != draft else { return }
         draftPersistenceTask?.cancel()
         suppressesDraftPersistence = true
@@ -3304,8 +3473,9 @@ final class AidenChatViewModel {
     /// the decision and scope it offers. Its `answered` line shows at once.
     func respondToApproval(button: AidenApprovalCardButton, approvalID: String) async {
         guard let approval = pendingApproval, approval.id == approvalID,
-              let card = approval.card, card.buttons.contains(button),
-              button.decision == .deny || button.offeredScope == .once || approval.scopes.contains(button.offeredScope) else { return }
+            let card = approval.card, card.buttons.contains(button),
+            button.decision == .deny || button.offeredScope == .once || approval.scopes.contains(button.offeredScope)
+        else { return }
         await respondToApproval(button.decision, approvalID: approvalID, scope: button.offeredScope) {
             self.approvalAnsweredButton = button
         }
@@ -3324,7 +3494,8 @@ final class AidenChatViewModel {
         onSend: (() -> Void)? = nil
     ) async {
         guard !isReadOnlyPresentation, isConnected, !isRespondingToApproval, !isStopping,
-              let approval = pendingApproval, approval.id == approvalID else { return }
+            let approval = pendingApproval, approval.id == approvalID
+        else { return }
         guard approval.expiresAt > Date() else {
             pendingApproval = nil
             return
@@ -3334,7 +3505,8 @@ final class AidenChatViewModel {
             return
         }
         guard let streamID = activeStreamID,
-              let context = liveOwner else { return }
+            let context = liveOwner
+        else { return }
         isRespondingToApproval = true
         defer { isRespondingToApproval = false }
         let capabilities = approvalCapabilities(for: context)
@@ -3342,24 +3514,31 @@ final class AidenChatViewModel {
             approval: approval, decision: decision, capabilities: capabilities
         )
         guard authorization == .allowed else {
-            presentedError = switch authorization {
-            case .allowed:
-                nil
-            case .approvalResponseRequired:
-                String(localized: "Approval response access was removed from this paired device. The request has been refreshed without sending a decision.")
-            case .scheduleWriteRequired:
-                String(localized: "Schedule write access was removed from this paired device. The task was not approved.")
-            case .hostApprovalRequired:
-                String(localized: "This request can only be approved on your paired computer.")
-            }
+            presentedError =
+                switch authorization {
+                case .allowed:
+                    nil
+                case .approvalResponseRequired:
+                    String(
+                        localized:
+                            "Approval response access was removed from this paired device. The request has been refreshed without sending a decision."
+                    )
+                case .scheduleWriteRequired:
+                    String(
+                        localized:
+                            "Schedule write access was removed from this paired device. The task was not approved.")
+                case .hostApprovalRequired:
+                    String(localized: "This request can only be approved on your paired computer.")
+                }
             pendingApproval = nil
             streamState = .reconciling
             await restorePendingApproval(streamID: streamID, context: context)
             return
         }
         // Only a scope the Mac offered for this exact approval is ever sent.
-        let requestedScope: AidenApprovalScope? = decision == .allow && scope != .once
-            && approval.scopes.contains(scope) ? scope : nil
+        let requestedScope: AidenApprovalScope? =
+            decision == .allow && scope != .once
+                && approval.scopes.contains(scope) ? scope : nil
         pendingApproval = nil
         onSend?()
         streamState = .running
@@ -3370,19 +3549,24 @@ final class AidenChatViewModel {
                 scope: requestedScope
             )
             guard !isRemoved, coordinator.isLive(context), activeStreamID == streamID,
-                  streamState?.isTerminal != true else { return }
+                streamState?.isTerminal != true
+            else { return }
             guard response.approvalId == approval.id, response.decision == decision else {
-                presentedError = String(localized: "The approval response was not confirmed. Refreshing the current request from your computer.")
+                presentedError = String(
+                    localized:
+                        "The approval response was not confirmed. Refreshing the current request from your computer.")
                 retractApprovalAnsweredLine()
                 if pendingApproval == nil {
                     await restorePendingApproval(streamID: streamID, context: context, isFallback: true)
                 }
                 return
             }
-            coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
+            coordinator.haptics.play(
+                .selection, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
         } catch let error where aidenIsCancellation(error) {
             guard !isRemoved, coordinator.isLive(context), activeStreamID == streamID,
-                  streamState?.isTerminal != true else { return }
+                streamState?.isTerminal != true
+            else { return }
             // The decision may already have reached the Mac. Resolve current
             // authority without resurrecting the captured card or showing an error.
             retractApprovalAnsweredLine()
@@ -3392,8 +3576,11 @@ final class AidenChatViewModel {
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
             guard !isRemoved, coordinator.isLive(context), activeStreamID == streamID,
-                  streamState?.isTerminal != true else { return }
-            presentedError = String(localized: "The approval response was not confirmed. Refreshing the current request from your computer.")
+                streamState?.isTerminal != true
+            else { return }
+            presentedError = String(
+                localized: "The approval response was not confirmed. Refreshing the current request from your computer."
+            )
             retractApprovalAnsweredLine()
             if pendingApproval == nil {
                 await restorePendingApproval(streamID: streamID, context: context, isFallback: true)
@@ -3411,12 +3598,16 @@ final class AidenChatViewModel {
         idempotencyKey: UUID
     ) async {
         guard !isReadOnlyPresentation, isConnected, !isRespondingToQuestion, !isStopping,
-              let question = pendingQuestion, question.id == promptID, question.canRespond else { return }
+            let question = pendingQuestion, question.id == promptID, question.canRespond
+        else { return }
         guard question.expiresAt > Date() else {
             pendingQuestion = nil
             // The Mac stopped waiting at expiresAt and the agent continued on
             // its own judgement; say so instead of silently dropping the answer.
-            presentedError = String(localized: "This question expired, so Aiden continued with its best judgement. Send your answer as a message if it should change course.")
+            presentedError = String(
+                localized:
+                    "This question expired, so Aiden continued with its best judgement. Send your answer as a message if it should change course."
+            )
             return
         }
         if activeStreamID == nil, foreignRun != nil {
@@ -3424,7 +3615,8 @@ final class AidenChatViewModel {
             return
         }
         guard let streamID = activeStreamID,
-              let context = liveOwner else { return }
+            let context = liveOwner
+        else { return }
         isRespondingToQuestion = true
         defer { isRespondingToQuestion = false }
         pendingQuestion = nil
@@ -3436,9 +3628,12 @@ final class AidenChatViewModel {
                 idempotencyKey: idempotencyKey
             )
             guard coordinator.isLive(context), activeStreamID == streamID,
-                  streamState?.isTerminal != true else { return }
+                streamState?.isTerminal != true
+            else { return }
             guard response.promptId == question.id else {
-                presentedError = String(localized: "The question response was not confirmed. Refreshing the current prompt from your computer.")
+                presentedError = String(
+                    localized:
+                        "The question response was not confirmed. Refreshing the current prompt from your computer.")
                 if pendingQuestion == nil {
                     await restorePendingQuestion(streamID: streamID, context: context)
                 }
@@ -3448,8 +3643,10 @@ final class AidenChatViewModel {
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
             guard coordinator.isLive(context), activeStreamID == streamID,
-                  streamState?.isTerminal != true else { return }
-            presentedError = String(localized: "The question response was not confirmed. Refreshing the current prompt from your computer.")
+                streamState?.isTerminal != true
+            else { return }
+            presentedError = String(
+                localized: "The question response was not confirmed. Refreshing the current prompt from your computer.")
             // Never resurrect the captured card or retry a possibly accepted answer.
             if pendingQuestion == nil {
                 await restorePendingQuestion(streamID: streamID, context: context)
@@ -3471,9 +3668,11 @@ final class AidenChatViewModel {
     /// chat is then its own.
     private func keptSelection(for attempt: AidenChatDraftStore.PendingSend) -> AidenChatModelSelection? {
         guard attempt.keepsSelection == true, !chat.isBotChat, let slider = agentSlider, let catalog,
-              let providerId = attempt.request.providerId,
-              let modelId = attempt.request.modelId else { return nil }
-        let sent = AidenChatModelSelection(providerId: providerId, modelId: modelId, thinkingLevel: attempt.request.thinkingLevel)
+            let providerId = attempt.request.providerId,
+            let modelId = attempt.request.modelId
+        else { return nil }
+        let sent = AidenChatModelSelection(
+            providerId: providerId, modelId: modelId, thinkingLevel: attempt.request.thinkingLevel)
         let model = catalog.providers.first { $0.id == providerId }?.models.first { $0.id == modelId }
         if sent.thinkingLevel != nil || (model != nil && model?.thinkingLevels?.isEmpty != false) {
             return sent
@@ -3484,11 +3683,12 @@ final class AidenChatViewModel {
         // Mac's `defaults`, which can change while the send waits, are never
         // read here.
         guard attempt.startsWhereNewChatsStart == true, chat.thinkingLevel == nil,
-              chat.providerId == nil || chat.providerId == providerId,
-              chat.modelId == nil || chat.modelId == modelId,
-              let start = AidenChatModelAuthority.rememberedSelection(attempt.newChatStart, in: catalog, exactLevels: true),
-              start.providerId == providerId, start.modelId == modelId,
-              AidenAgentSliderState(slider: slider, catalog: catalog, selection: start).currentStop != nil
+            chat.providerId == nil || chat.providerId == providerId,
+            chat.modelId == nil || chat.modelId == modelId,
+            let start = AidenChatModelAuthority.rememberedSelection(
+                attempt.newChatStart, in: catalog, exactLevels: true),
+            start.providerId == providerId, start.modelId == modelId,
+            AidenAgentSliderState(slider: slider, catalog: catalog, selection: start).currentStop != nil
         else { return nil }
         return start
     }
@@ -3513,7 +3713,8 @@ final class AidenChatViewModel {
         // An unsent pick made in this chat before it was last closed wins
         // like a pick made now.
         if !hasExplicitModelSelection, !isReadOnlyFixture, !chat.isBotChat, !chat.messages.isEmpty,
-           let pick = modelPreferenceStore.chatSelection(for: instanceId, chatID: chat.id) {
+            let pick = modelPreferenceStore.chatSelection(for: instanceId, chatID: chat.id)
+        {
             selectedProviderId = pick.providerId
             selectedModelId = pick.modelId
             selectedThinkingLevel = pick.thinkingLevel
@@ -3539,8 +3740,9 @@ final class AidenChatViewModel {
         // since wins, and so does a level or model the Mac has given the chat
         // since (`keptSelection` then holds nothing).
         if !hasExplicitModelSelection, let attempt = sendInFlight ?? pendingSend,
-           attempt.startsWhereNewChatsStart == true, attempt.request.saveSelection != true,
-           attempt.request.thinkingLevel == nil, let kept = keptSelection(for: attempt) {
+            attempt.startsWhereNewChatsStart == true, attempt.request.saveSelection != true,
+            attempt.request.thinkingLevel == nil, let kept = keptSelection(for: attempt)
+        {
             selection = kept
         }
         resolvedWithAgentSlider = agentSlider != nil
@@ -3578,7 +3780,8 @@ final class AidenChatViewModel {
         do {
             let status = try await coordinator.remoteClient(for: context).streamStatus(id: stream.streamId)
             guard !isRemoved, coordinator.isLive(context), activeStreamID == nil,
-                  !isStarting, generation == transcriptGeneration else { return }
+                !isStarting, generation == transcriptGeneration
+            else { return }
             clearRecoveryWarning()
             activeStreamID = stream.streamId
             if !status.state.isTerminal {
@@ -3592,7 +3795,10 @@ final class AidenChatViewModel {
                 )
             }
             guard !isRemoved, activeStreamID == stream.streamId else {
-                if isRemoved { await liveActivities.updateStatus(instanceID: instanceId, streamID: stream.streamId, state: .cancelled) }
+                if isRemoved {
+                    await liveActivities.updateStatus(
+                        instanceID: instanceId, streamID: stream.streamId, state: .cancelled)
+                }
                 return
             }
             await apply(
@@ -3602,7 +3808,8 @@ final class AidenChatViewModel {
                 feedbackPolicy: .restoredStream
             )
             guard !isRemoved, coordinator.isLive(context), activeStreamID == stream.streamId,
-                  !isStarting, generation == transcriptGeneration else { return }
+                !isStarting, generation == transcriptGeneration
+            else { return }
             // A terminal status can become visible before its final SSE event is
             // consumed. Keep the durable cursor and replay first so cancellation
             // and provider-failure details are never skipped on reopen.
@@ -3614,7 +3821,8 @@ final class AidenChatViewModel {
             showRecoveryWarning(error.localizedDescription)
             await liveActivities.markStale(instanceID: instanceId, streamID: stream.streamId)
             guard !isRemoved, coordinator.isLive(context), activeStreamID == nil,
-                  !isStarting, generation == transcriptGeneration else { return }
+                !isStarting, generation == transcriptGeneration
+            else { return }
             // Retain and resume the stream identity even if the first status
             // probe happens while the phone is offline.
             startStreaming(stream, context: context, feedbackPolicy: .restoredStream)
@@ -3736,13 +3944,15 @@ final class AidenChatViewModel {
                     return
                 } catch {
                     if await coordinator.handleCredentialRevocation(error, context: context) { return }
-                    guard !isRemoved, !Task.isCancelled, coordinator.isLive(context), activeStreamID == stream.streamId else { return }
+                    guard !isRemoved, !Task.isCancelled, coordinator.isLive(context), activeStreamID == stream.streamId
+                    else { return }
                     if AidenTerminalReconciliation.isDefinitiveMissingStream(error),
-                       await reconcileMissingStream(
-                           stream,
-                           context: context,
-                           feedbackPolicy: feedbackPolicy
-                       ) {
+                        await reconcileMissingStream(
+                            stream,
+                            context: context,
+                            feedbackPolicy: feedbackPolicy
+                        )
+                    {
                         return
                     }
                     guard !isRemoved, !Task.isCancelled, activeStreamID == stream.streamId else { return }
@@ -3750,7 +3960,8 @@ final class AidenChatViewModel {
                     let message = error.localizedDescription
                     do {
                         _ = try await recovery.recoverAfterProbeFailure(
-                            minimumDelayMilliseconds: AidenStreamNetworkRecovery.serverRequestedDelayMilliseconds(after: error),
+                            minimumDelayMilliseconds: AidenStreamNetworkRecovery.serverRequestedDelayMilliseconds(
+                                after: error),
                             onBackoff: { [weak self] in
                                 guard let self, !self.isRemoved, self.activeStreamID == streamID else { return }
                                 self.showRecoveryWarning(message)
@@ -3839,8 +4050,9 @@ final class AidenChatViewModel {
         feedbackPolicy: AidenStreamFeedbackPolicy
     ) async {
         guard !isRemoved, coordinator.isLive(context),
-              activeStreamID == event.streamId,
-              event.shouldApply else { return }
+            activeStreamID == event.streamId,
+            event.shouldApply
+        else { return }
         // Text received before any other event is shown before it lands, so
         // tools, approvals and terminal states never overtake the reply.
         // `done` drains faster instead: the settled reply replaces the live
@@ -3910,7 +4122,8 @@ final class AidenChatViewModel {
                     break
                 }
                 if gapRecoveryStreamID == event.streamId,
-                   pendingApproval != nil || pendingQuestion != nil {
+                    pendingApproval != nil || pendingQuestion != nil
+                {
                     await restorePendingApproval(
                         streamID: event.streamId,
                         context: context,
@@ -3939,7 +4152,8 @@ final class AidenChatViewModel {
             receiveLiveText(payload.text ?? "")
             streamState = .running
             if AidenQuietOpenChat.publishesAmbientProgress(isChatForegrounded: isAmbientSurfaceQuiet) {
-                await liveActivities.appendResponse(payload.text ?? "", instanceID: instanceId, streamID: event.streamId)
+                await liveActivities.appendResponse(
+                    payload.text ?? "", instanceID: instanceId, streamID: event.streamId)
             }
         case .reasoningDelta:
             guard gapRecoveryStreamID != event.streamId else { break }
@@ -4014,8 +4228,9 @@ final class AidenChatViewModel {
             pendingApproval = nil
             pendingQuestion = nil
             if gapRecoveryStreamID == event.streamId,
-               let messageId = payload.messageId,
-               chat.messages.contains(where: { $0.id == messageId }) {
+                let messageId = payload.messageId,
+                chat.messages.contains(where: { $0.id == messageId })
+            {
                 clearLiveOutput()
             }
             streamState = .done
@@ -4040,15 +4255,17 @@ final class AidenChatViewModel {
         feedbackPolicy: AidenStreamFeedbackPolicy
     ) async {
         guard !isRemoved, coordinator.isLive(context),
-              activeStreamID == streamID,
-              streamState?.isTerminal != true else { return }
+            activeStreamID == streamID,
+            streamState?.isTerminal != true
+        else { return }
         do {
             let status = try await coordinator.remoteClient(for: context).streamStatus(id: streamID)
             guard !isRemoved, coordinator.isLive(context),
-                  activeStreamID == streamID,
-                  status.streamId == streamID,
-                  status.chatId == chat.id,
-                  streamState?.isTerminal != true else { return }
+                activeStreamID == streamID,
+                status.streamId == streamID,
+                status.chatId == chat.id,
+                streamState?.isTerminal != true
+            else { return }
             if status.state.isTerminal {
                 pendingApproval = nil
                 pendingQuestion = nil
@@ -4074,9 +4291,9 @@ final class AidenChatViewModel {
         feedbackPolicy: AidenStreamFeedbackPolicy
     ) async {
         guard activeStreamID == streamID,
-              status.streamId == streamID,
-              status.chatId == chat.id,
-              coordinator.isLive(context)
+            status.streamId == streamID,
+            status.chatId == chat.id,
+            coordinator.isLive(context)
         else { return }
         if status.state == .waitingForApproval {
             await restorePendingApproval(
@@ -4095,7 +4312,8 @@ final class AidenChatViewModel {
         default: break
         }
         if feedbackPolicy.allowsFeedback,
-           status.state == .error || status.state == .interrupted {
+            status.state == .error || status.state == .interrupted
+        {
             coordinator.haptics.play(
                 .error,
                 scope: hapticScope,
@@ -4112,37 +4330,45 @@ final class AidenChatViewModel {
         isFallback: Bool = false
     ) async {
         guard !isRemoved, coordinator.isLive(context), activeStreamID == streamID,
-              streamState?.isTerminal != true else { return }
-        let isInFlightContextLive = mutationSubMachines.approvalSnapshots.inFlight.map {
-            coordinator.isLive($0.context)
-        } ?? false
-        guard let token = mutationSubMachines.approvalSnapshots.begin(
-            streamID: streamID,
-            context: context,
-            pendingApproval: pendingApproval,
-            streamState: streamState,
-            isFallback: isFallback,
-            isInFlightContextLive: isInFlightContextLive
-        ) else { return }
+            streamState?.isTerminal != true
+        else { return }
+        let isInFlightContextLive =
+            mutationSubMachines.approvalSnapshots.inFlight.map {
+                coordinator.isLive($0.context)
+            } ?? false
+        guard
+            let token = mutationSubMachines.approvalSnapshots.begin(
+                streamID: streamID,
+                context: context,
+                pendingApproval: pendingApproval,
+                streamState: streamState,
+                isFallback: isFallback,
+                isInFlightContextLive: isInFlightContextLive
+            )
+        else { return }
         defer {
             mutationSubMachines.approvalSnapshots.finish(token)
         }
         do {
             let snapshot = try await coordinator.remoteClient(for: context).streamApproval(id: streamID)
-            guard mutationSubMachines.approvalSnapshots.accepts(
-                token,
-                activeStreamID: activeStreamID,
-                pendingApproval: pendingApproval,
-                streamState: streamState,
-                isRemoved: isRemoved,
-                isContextLive: coordinator.isLive(context)
-            ) else { return }
-            guard let approval = AidenPendingApprovalResolution.resolve(
-                snapshot.approval,
-                streamId: streamID,
-                chatId: chat.id,
-                capabilities: approvalCapabilities(for: context)
-            ) else {
+            guard
+                mutationSubMachines.approvalSnapshots.accepts(
+                    token,
+                    activeStreamID: activeStreamID,
+                    pendingApproval: pendingApproval,
+                    streamState: streamState,
+                    isRemoved: isRemoved,
+                    isContextLive: coordinator.isLive(context)
+                )
+            else { return }
+            guard
+                let approval = AidenPendingApprovalResolution.resolve(
+                    snapshot.approval,
+                    streamId: streamID,
+                    chatId: chat.id,
+                    capabilities: approvalCapabilities(for: context)
+                )
+            else {
                 pendingApproval = nil
                 // A pending question prompt shares the waiting_for_approval
                 // status; check its snapshot before declaring a reconcile gap.
@@ -4187,14 +4413,16 @@ final class AidenChatViewModel {
             )
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard mutationSubMachines.approvalSnapshots.accepts(
-                token,
-                activeStreamID: activeStreamID,
-                pendingApproval: pendingApproval,
-                streamState: streamState,
-                isRemoved: isRemoved,
-                isContextLive: coordinator.isLive(context)
-            ) else { return }
+            guard
+                mutationSubMachines.approvalSnapshots.accepts(
+                    token,
+                    activeStreamID: activeStreamID,
+                    pendingApproval: pendingApproval,
+                    streamState: streamState,
+                    isRemoved: isRemoved,
+                    isContextLive: coordinator.isLive(context)
+                )
+            else { return }
             if error is URLError {
                 // The Mac never answered, as when the app opens from its Live
                 // Activity before the link is back. The run may still be
@@ -4224,7 +4452,8 @@ final class AidenChatViewModel {
         marksStaleOnFailure: Bool = false
     ) async {
         guard coordinator.isLive(context), activeStreamID == streamID,
-              streamState?.isTerminal != true else { return }
+            streamState?.isTerminal != true
+        else { return }
         guard supportsQuestionPrompts(for: context) else {
             pendingQuestion = nil
             if reconcilesOnNil && pendingApproval == nil {
@@ -4240,19 +4469,23 @@ final class AidenChatViewModel {
         )
         do {
             let snapshot = try await coordinator.remoteClient(for: context).streamQuestion(id: streamID)
-            guard mutationSubMachines.questionSnapshots.accepts(
-                token,
-                activeStreamID: activeStreamID,
-                pendingQuestion: pendingQuestion,
-                streamState: streamState,
-                isContextLive: coordinator.isLive(context)
-            ) else { return }
-            guard let question = AidenPendingQuestionResolution.resolve(
-                snapshot.question,
-                streamId: streamID,
-                chatId: chat.id,
-                canRespond: canRespondToQuestions(for: context)
-            ) else {
+            guard
+                mutationSubMachines.questionSnapshots.accepts(
+                    token,
+                    activeStreamID: activeStreamID,
+                    pendingQuestion: pendingQuestion,
+                    streamState: streamState,
+                    isContextLive: coordinator.isLive(context)
+                )
+            else { return }
+            guard
+                let question = AidenPendingQuestionResolution.resolve(
+                    snapshot.question,
+                    streamId: streamID,
+                    chatId: chat.id,
+                    canRespond: canRespondToQuestions(for: context)
+                )
+            else {
                 pendingQuestion = nil
                 if reconcilesOnNil && pendingApproval == nil {
                     streamState = .reconciling
@@ -4292,13 +4525,15 @@ final class AidenChatViewModel {
             }
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard mutationSubMachines.questionSnapshots.accepts(
-                token,
-                activeStreamID: activeStreamID,
-                pendingQuestion: pendingQuestion,
-                streamState: streamState,
-                isContextLive: coordinator.isLive(context)
-            ) else { return }
+            guard
+                mutationSubMachines.questionSnapshots.accepts(
+                    token,
+                    activeStreamID: activeStreamID,
+                    pendingQuestion: pendingQuestion,
+                    streamState: streamState,
+                    isContextLive: coordinator.isLive(context)
+                )
+            else { return }
             if error is URLError {
                 // The Mac never answered; as for an approval, the question
                 // and its state stay for the next reload to ask again.
@@ -4321,15 +4556,17 @@ final class AidenChatViewModel {
         for context: AidenRemoteRequestContext
     ) -> AidenApprovalCapabilities {
         guard !isRemoved, coordinator.isLive(context),
-              let installation = ownerInstallation,
-              installation.instanceId == context.instanceId,
-              installation.deviceId == context.deviceId else {
+            let installation = ownerInstallation,
+            installation.instanceId == context.instanceId,
+            installation.deviceId == context.deviceId
+        else {
             return AidenApprovalCapabilities(canRespond: false, canWriteSchedules: false)
         }
         return AidenApprovalCapabilities(
             canRespond: installation.hasNegotiatedAccess(to: .approvalRespond)
-                && (chat.botId == nil || (installation.hasNegotiatedAccess(to: .botRead)
-                    && installation.hasNegotiatedAccess(to: .botWrite))),
+                && (chat.botId == nil
+                    || (installation.hasNegotiatedAccess(to: .botRead)
+                        && installation.hasNegotiatedAccess(to: .botWrite))),
             canWriteSchedules: installation.hasNegotiatedAccess(to: .scheduleWrite)
         )
     }
@@ -4347,14 +4584,16 @@ final class AidenChatViewModel {
         for context: AidenRemoteRequestContext
     ) -> Bool {
         guard coordinator.isLive(context),
-              let installation = ownerInstallation,
-              installation.instanceId == context.instanceId,
-              installation.deviceId == context.deviceId else {
+            let installation = ownerInstallation,
+            installation.instanceId == context.instanceId,
+            installation.deviceId == context.deviceId
+        else {
             return false
         }
         return installation.hasNegotiatedAccess(to: .questionsRespond)
-            && (chat.botId == nil || (installation.hasNegotiatedAccess(to: .botRead)
-                && installation.hasNegotiatedAccess(to: .botWrite)))
+            && (chat.botId == nil
+                || (installation.hasNegotiatedAccess(to: .botRead)
+                    && installation.hasNegotiatedAccess(to: .botWrite)))
     }
 
     @discardableResult
@@ -4376,7 +4615,9 @@ final class AidenChatViewModel {
             return true
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return false }
-            guard !isRemoved, coordinator.isLive(context), generation == transcriptGeneration, !isStarting else { return false }
+            guard !isRemoved, coordinator.isLive(context), generation == transcriptGeneration, !isStarting else {
+                return false
+            }
             showRecoveryWarning(error.localizedDescription)
             return false
         }
@@ -4435,29 +4676,31 @@ final class AidenChatViewModel {
         scheduleTitleRefresh: Bool = true
     ) async -> Bool {
         var hasOlder = latest.hasOlder
-        guard await acceptRemoteChat(
-            latest.chat,
-            context: context,
-            writeToken: writeToken,
-            scheduleTitleRefresh: scheduleTitleRefresh,
-            beforePublishing: { presented in
-                // Merge against the transcript on screen now, not when the
-                // read began: an earlier page loaded while the cache write was
-                // pending stays in front of the newest page.
-                guard let window = latest.mergeWindow, presented.revision == window.revision else {
-                    return presented
+        guard
+            await acceptRemoteChat(
+                latest.chat,
+                context: context,
+                writeToken: writeToken,
+                scheduleTitleRefresh: scheduleTitleRefresh,
+                beforePublishing: { presented in
+                    // Merge against the transcript on screen now, not when the
+                    // read began: an earlier page loaded while the cache write was
+                    // pending stays in front of the newest page.
+                    guard let window = latest.mergeWindow, presented.revision == window.revision else {
+                        return presented
+                    }
+                    let presentation = AidenTranscriptWindowing.mergingLatest(
+                        window,
+                        into: self.chat.messages,
+                        currentHasOlder: self.hasOlderMessages
+                    )
+                    hasOlder = presentation.hasOlder
+                    var merged = presented
+                    merged.messages = presentation.messages
+                    return merged
                 }
-                let presentation = AidenTranscriptWindowing.mergingLatest(
-                    window,
-                    into: self.chat.messages,
-                    currentHasOlder: self.hasOlderMessages
-                )
-                hasOlder = presentation.hasOlder
-                var merged = presented
-                merged.messages = presentation.messages
-                return merged
-            }
-        ) else { return false }
+            )
+        else { return false }
         hasOlderMessages = hasOlder
         hasSettledTranscriptWindow = true
         scheduleVisualSnapshotRefresh(context: context)
@@ -4475,13 +4718,15 @@ final class AidenChatViewModel {
             var attempt = 0
             while true {
                 guard !Task.isCancelled,
-                      let delay = self?.nextVisualSnapshotRefreshDelay(attempt: attempt),
-                      let sleep = self?.visualSnapshotRefreshSleep else { break }
+                    let delay = self?.nextVisualSnapshotRefreshDelay(attempt: attempt),
+                    let sleep = self?.visualSnapshotRefreshSleep
+                else { break }
                 attempt += 1
                 // The model is held only for the read, never across the wait.
                 do { try await sleep(delay) } catch { break }
                 guard !Task.isCancelled, let model = self,
-                      await model.rereadForVisualSnapshots(context: context) else { break }
+                    await model.rereadForVisualSnapshots(context: context)
+                else { break }
             }
             guard let model = self, model.visualSnapshotRefreshID == refreshID else { return }
             model.visualSnapshotRefreshTask = nil
@@ -4530,10 +4775,11 @@ final class AidenChatViewModel {
     /// longer has that message (`revision_conflict`), reload from the newest.
     func loadEarlierMessages() async {
         guard !isReadOnlyFixture, hasOlderMessages, !isLoadingEarlierMessages, !isRemoved,
-              ownerServer?.supportsChatMessagesWindow == true,
-              let context = liveOwner,
-              coordinator.isLive(context),
-              let cursor = AidenTranscriptWindowing.earlierCursor(in: chat.messages) else { return }
+            ownerServer?.supportsChatMessagesWindow == true,
+            let context = liveOwner,
+            coordinator.isLive(context),
+            let cursor = AidenTranscriptWindowing.earlierCursor(in: chat.messages)
+        else { return }
         isLoadingEarlierMessages = true
         defer { isLoadingEarlierMessages = false }
         do {
@@ -4544,7 +4790,8 @@ final class AidenChatViewModel {
             )
             // A reload that replaced the transcript meanwhile owns the screen.
             guard !isRemoved, coordinator.isLive(context),
-                  AidenTranscriptWindowing.earlierCursor(in: chat.messages) == cursor else { return }
+                AidenTranscriptWindowing.earlierCursor(in: chat.messages) == cursor
+            else { return }
             let presentation = AidenTranscriptWindowing.prepending(page, to: chat.messages)
             chat.messages = presentation.messages
             hasOlderMessages = presentation.hasOlder
@@ -4567,7 +4814,9 @@ final class AidenChatViewModel {
         let writeToken = cache.reserveChatWrite()
         do {
             let latest = try await fetchLatestTranscript(context: context, replacing: true)
-            guard !isRemoved, coordinator.isLive(context), generation == transcriptGeneration, !isStarting else { return }
+            guard !isRemoved, coordinator.isLive(context), generation == transcriptGeneration, !isStarting else {
+                return
+            }
             await acceptLatestTranscript(latest, context: context, writeToken: writeToken)
         } catch let error where aidenIsCancellation(error) {
             return
@@ -4596,7 +4845,9 @@ final class AidenChatViewModel {
         _ = try? await cache.saveFetchedChat(remote, instanceId: instanceId, writeToken: writeToken)
         guard let canonical = await cache.admittedChat(instanceId: instanceId, chatId: remote.id) else { return false }
         let admitted = await cache.presenting(canonical, instanceId: instanceId)
-        guard !isRemoved, coordinator.isLive(context), !isStarting, generation == transcriptGeneration else { return false }
+        guard !isRemoved, coordinator.isLive(context), !isStarting, generation == transcriptGeneration else {
+            return false
+        }
         let presented = beforePublishing(admitted)
         chat = presented
         resolveModelSelection()
@@ -4801,9 +5052,10 @@ struct AidenContinueInNewChatRefusal: Equatable {
     /// offer the action.
     init?(error: Error) {
         guard case AidenRemoteClientError.server(let status, let body) = error,
-              status == 409,
-              body.code == AidenRemoteErrorCode(rawValue: "workspace_unavailable"),
-              body.details?.canContinueInNewChat == true else { return nil }
+            status == 409,
+            body.code == AidenRemoteErrorCode(rawValue: "workspace_unavailable"),
+            body.details?.canContinueInNewChat == true
+        else { return nil }
         message = error.localizedDescription
         reason = body.details?.reason
     }
@@ -4835,17 +5087,19 @@ extension AidenChatViewModel {
     /// another workspace to continue in.
     var offersContinueInNewChat: Bool {
         guard let refusal = continueInNewChatRefusal, presentedError == refusal.message,
-              canContinueInNewChat else { return false }
+            canContinueInNewChat
+        else { return false }
         return !continueInNewChatWorkspaces.isEmpty
     }
 
     private var canContinueInNewChat: Bool {
         guard !isReadOnlyPresentation, !isRemoved, !chat.isBotChat, isConnected,
-              liveOwner != nil,
-              let server = ownerServer,
-              server.serverCapabilities?.contains(.chatContinueInNewChat) == true,
-              server.capabilities.contains(.chatContinueInNewChat),
-              server.capabilities.contains(.chatWrite) else { return false }
+            liveOwner != nil,
+            let server = ownerServer,
+            server.serverCapabilities?.contains(.chatContinueInNewChat) == true,
+            server.capabilities.contains(.chatContinueInNewChat),
+            server.capabilities.contains(.chatWrite)
+        else { return false }
         return true
     }
 
@@ -4854,9 +5108,10 @@ extension AidenChatViewModel {
     /// leaves the computer's message in `continueInNewChatError`.
     func continueInNewChat(workspaceId: String) async -> AidenChat? {
         guard continueInNewChatRefusal != nil, !isContinuingInNewChat, canContinueInNewChat,
-              continueInNewChatWorkspaces.contains(where: { $0.id == workspaceId }),
-              let context = liveOwner,
-              coordinator.isLive(context) else { return nil }
+            continueInNewChatWorkspaces.contains(where: { $0.id == workspaceId }),
+            let context = liveOwner,
+            coordinator.isLive(context)
+        else { return nil }
         isContinuingInNewChat = true
         defer { isContinuingInNewChat = false }
         continueInNewChatError = nil
@@ -4878,7 +5133,8 @@ extension AidenChatViewModel {
             guard !isRemoved, coordinator.isLive(context) else { return nil }
             let continued = result.chat
             guard !continued.isBotChat else {
-                continueInNewChatError = String(localized: "Aiden returned a conversation that is unavailable in Workspaces.")
+                continueInNewChatError = String(
+                    localized: "Aiden returned a conversation that is unavailable in Workspaces.")
                 coordinator.haptics.play(.error, scope: hapticScope)
                 return nil
             }

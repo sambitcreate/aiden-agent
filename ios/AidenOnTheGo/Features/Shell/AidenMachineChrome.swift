@@ -182,8 +182,10 @@ struct AidenMachineStrip: View {
 
         /// `offset` is the scroll view's content offset, which starts at minus
         /// the leading inset; the insets are the content margins.
-        init(offset: CGFloat = 0, contentWidth: CGFloat = 0, containerWidth: CGFloat = 0,
-             leadingInset: CGFloat = 0, trailingInset: CGFloat = 0) {
+        init(
+            offset: CGFloat = 0, contentWidth: CGFloat = 0, containerWidth: CGFloat = 0,
+            leadingInset: CGFloat = 0, trailingInset: CGFloat = 0
+        ) {
             let start = -leadingInset
             let end = contentWidth + trailingInset - containerWidth
             leading = offset > start + 1
@@ -269,7 +271,9 @@ struct AidenMachineStrip: View {
     ) -> some View {
         let isSelected = filter == choice
         let label = content()
-        return Button { filter = choice } label: {
+        return Button {
+            filter = choice
+        } label: {
             AidenMachineFilterChoiceLabel(isSelected: isSelected) { label }
         }
         .buttonStyle(.plain)
@@ -339,7 +343,8 @@ struct AidenMachineOfflineRow: View {
 
     var body: some View {
         // At the largest text sizes the button goes under the words, so they keep the width.
-        let layout = dynamicTypeSize.isAccessibilitySize
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
             : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
         layout {
@@ -369,7 +374,9 @@ struct AidenMachineOfflineRow: View {
         .padding(.trailing, AidenSpacing.s)
         .padding(.vertical, AidenSpacing.xs)
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-        .background(palette.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+        .background(
+            palette.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
+        )
         .accessibilityElement(children: .contain)
     }
 

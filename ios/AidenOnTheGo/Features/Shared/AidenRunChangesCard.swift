@@ -100,7 +100,10 @@ struct AidenRunChangesCard: View {
             }
         }
         .padding(AidenSpacing.l)
-        .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+        .background(
+            AidenSettingsTokens.cardFill(palette),
+            in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
+        )
         .accessibilityElement(children: .contain)
     }
 
@@ -127,9 +130,13 @@ struct AidenRunChangesCard: View {
         .frame(minHeight: AidenSettingsTokens.minimumHitSize)
         .contentShape(Rectangle())
         if let onOpenFile {
-            Button { onOpenFile(file) } label: { row }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
+            Button {
+                onOpenFile(file)
+            } label: {
+                row
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
         } else {
             row.accessibilityElement(children: .combine)
         }
@@ -177,7 +184,8 @@ struct AidenLineCounts: View {
 #Preview("Run changes") {
     AidenRunChangesCard(
         files: [
-            AidenRunChangedFile(path: "ios/AidenOnTheGo/Features/Shared/AidenRunChangesCard.swift", additions: 120, deletions: 0),
+            AidenRunChangedFile(
+                path: "ios/AidenOnTheGo/Features/Shared/AidenRunChangesCard.swift", additions: 120, deletions: 0),
             AidenRunChangedFile(path: "README.md", additions: 4, deletions: 2),
             AidenRunChangedFile(path: "docs/plans/ios.md", additions: 12, deletions: 5),
             AidenRunChangedFile(path: "package.json", additions: 1, deletions: 1),

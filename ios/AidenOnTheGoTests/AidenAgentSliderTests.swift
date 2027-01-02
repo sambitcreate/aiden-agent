@@ -19,9 +19,11 @@ final class AidenAgentSliderTests: XCTestCase {
             AidenModelCatalog.self, from: fixtureData(at: ["agentSlider", "models"])
         )
         let slider = try XCTUnwrap(catalog.agentSlider)
-        XCTAssertEqual(slider.stops.map(\.id), [
-            "stop_0a1b2c3d", "stop_1b2c3d4e", "stop_2c3d4e5f", "stop_3d4e5f6a", "stop_5f6a7b8c", "stop_4e5f6a7b",
-        ])
+        XCTAssertEqual(
+            slider.stops.map(\.id),
+            [
+                "stop_0a1b2c3d", "stop_1b2c3d4e", "stop_2c3d4e5f", "stop_3d4e5f6a", "stop_5f6a7b8c", "stop_4e5f6a7b",
+            ])
         XCTAssertEqual(slider.homeStopId, "stop_1b2c3d4e")
         XCTAssertEqual(AidenAgentSliderResolver.homeStopIndex(slider), 1)
         XCTAssertNil(slider.stops[0].thinkingLevel, "a stop on a model with no levels sets none")
@@ -54,7 +56,8 @@ final class AidenAgentSliderTests: XCTestCase {
         stops[2]["thinkingLevel"] = "ultra"
         slider["stops"] = stops
         raw["agentSlider"] = slider
-        let catalog = try AidenRemoteJSONDecoder.decode(AidenModelCatalog.self, from: JSONSerialization.data(withJSONObject: raw))
+        let catalog = try AidenRemoteJSONDecoder.decode(
+            AidenModelCatalog.self, from: JSONSerialization.data(withJSONObject: raw))
         let decoded = try XCTUnwrap(catalog.agentSlider)
         XCTAssertFalse(catalog.agentSliderUnreadable)
         XCTAssertEqual(decoded.stops.count, 6)
@@ -74,7 +77,8 @@ final class AidenAgentSliderTests: XCTestCase {
         let state = AidenAgentSliderState(
             slider: slider,
             catalog: catalog,
-            selection: AidenChatModelSelection(providerId: chat.providerId, modelId: chat.modelId, thinkingLevel: chat.thinkingLevel)
+            selection: AidenChatModelSelection(
+                providerId: chat.providerId, modelId: chat.modelId, thinkingLevel: chat.thinkingLevel)
         )
         XCTAssertEqual(state.currentStop?.label, "Deep")
 
@@ -88,7 +92,8 @@ final class AidenAgentSliderTests: XCTestCase {
             saveSelection: true
         )
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? NSDictionary
-        let expected = try JSONSerialization.jsonObject(with: fixtureData(at: ["agentSlider", "turnRequest"])) as? NSDictionary
+        let expected =
+            try JSONSerialization.jsonObject(with: fixtureData(at: ["agentSlider", "turnRequest"])) as? NSDictionary
         XCTAssertEqual(encoded, expected)
     }
 
@@ -109,48 +114,77 @@ final class AidenAgentSliderTests: XCTestCase {
         XCTAssertEqual(try decode().providers.map(\.id), ["provider_fixture"])
 
         let broken: [(String, ([String: Any]) -> [String: Any])] = [
-            ("home is not a stop", { var value = $0; value["homeStopId"] = "stop_gone"; return value }),
-            ("fewer than three stops", { var value = $0; value["stops"] = Array(($0["stops"] as? [Any] ?? []).prefix(2)); return value }),
-            ("a ready stop with no model", { value in
-                var value = value
-                var stops = value["stops"] as? [[String: Any]] ?? []
-                stops[1]["providerId"] = nil
-                stops[1]["modelId"] = nil
-                value["stops"] = stops
-                return value
-            }),
-            ("a model with no provider", { value in
-                var value = value
-                var stops = value["stops"] as? [[String: Any]] ?? []
-                stops[1]["providerId"] = nil
-                value["stops"] = stops
-                return value
-            }),
+            (
+                "home is not a stop",
+                {
+                    var value = $0
+                    value["homeStopId"] = "stop_gone"
+                    return value
+                }
+            ),
+            (
+                "fewer than three stops",
+                {
+                    var value = $0
+                    value["stops"] = Array(($0["stops"] as? [Any] ?? []).prefix(2))
+                    return value
+                }
+            ),
+            (
+                "a ready stop with no model",
+                { value in
+                    var value = value
+                    var stops = value["stops"] as? [[String: Any]] ?? []
+                    stops[1]["providerId"] = nil
+                    stops[1]["modelId"] = nil
+                    value["stops"] = stops
+                    return value
+                }
+            ),
+            (
+                "a model with no provider",
+                { value in
+                    var value = value
+                    var stops = value["stops"] as? [[String: Any]] ?? []
+                    stops[1]["providerId"] = nil
+                    value["stops"] = stops
+                    return value
+                }
+            ),
             // Revision 70 names a provider, a model and a level only on a stop
             // that can run, as the Mac and Android parsers require.
-            ("a stop that isn't signed in naming its provider and model", { value in
-                var value = value
-                var stops = value["stops"] as? [[String: Any]] ?? []
-                stops[3]["providerId"] = "provider_fixture"
-                stops[3]["modelId"] = "model_fixture"
-                value["stops"] = stops
-                return value
-            }),
-            ("a level on a stop that isn't signed in", { value in
-                var value = value
-                var stops = value["stops"] as? [[String: Any]] ?? []
-                stops[3]["thinkingLevel"] = "high"
-                value["stops"] = stops
-                return value
-            }),
-            ("a computer-only stop naming its provider and model", { value in
-                var value = value
-                var stops = value["stops"] as? [[String: Any]] ?? []
-                stops[4]["providerId"] = "provider_fixture"
-                stops[4]["modelId"] = "model_fixture"
-                value["stops"] = stops
-                return value
-            }),
+            (
+                "a stop that isn't signed in naming its provider and model",
+                { value in
+                    var value = value
+                    var stops = value["stops"] as? [[String: Any]] ?? []
+                    stops[3]["providerId"] = "provider_fixture"
+                    stops[3]["modelId"] = "model_fixture"
+                    value["stops"] = stops
+                    return value
+                }
+            ),
+            (
+                "a level on a stop that isn't signed in",
+                { value in
+                    var value = value
+                    var stops = value["stops"] as? [[String: Any]] ?? []
+                    stops[3]["thinkingLevel"] = "high"
+                    value["stops"] = stops
+                    return value
+                }
+            ),
+            (
+                "a computer-only stop naming its provider and model",
+                { value in
+                    var value = value
+                    var stops = value["stops"] as? [[String: Any]] ?? []
+                    stops[4]["providerId"] = "provider_fixture"
+                    stops[4]["modelId"] = "model_fixture"
+                    value["stops"] = stops
+                    return value
+                }
+            ),
         ]
         for (why, breakSlider) in broken {
             raw["agentSlider"] = breakSlider(slider)
@@ -173,10 +207,16 @@ final class AidenAgentSliderTests: XCTestCase {
     /// 3 Gone (provider removed), 4 Big (ready, no level).
     private static let slider = AidenAgentSlider(
         stops: [
-            AidenAgentSliderStop(id: "fast", label: "Fast", providerId: "acme", modelId: "small", thinkingLevel: "low", availability: .ready),
+            AidenAgentSliderStop(
+                id: "fast", label: "Fast", providerId: "acme", modelId: "small", thinkingLevel: "low",
+                availability: .ready),
             AidenAgentSliderStop(id: "off", label: "Off", availability: .unassigned),
-            AidenAgentSliderStop(id: "mid", label: "Mid", providerId: "acme", modelId: "small", thinkingLevel: "medium", availability: .ready),
-            AidenAgentSliderStop(id: "gone", label: "Gone", providerId: "old", modelId: "m", thinkingLevel: "high", availability: .providerMissing),
+            AidenAgentSliderStop(
+                id: "mid", label: "Mid", providerId: "acme", modelId: "small", thinkingLevel: "medium",
+                availability: .ready),
+            AidenAgentSliderStop(
+                id: "gone", label: "Gone", providerId: "old", modelId: "m", thinkingLevel: "high",
+                availability: .providerMissing),
             AidenAgentSliderStop(id: "big", label: "Big", providerId: "acme", modelId: "large", availability: .ready),
         ],
         homeStopId: "mid"
@@ -197,7 +237,8 @@ final class AidenAgentSliderTests: XCTestCase {
         XCTAssertEqual(state("acme", "small", "high").position, AidenAgentSliderPosition(stopIndex: nil, thumbIndex: 2))
         // Big sets no level: only a selection with no level sits on it.
         XCTAssertEqual(state("acme", "large", nil).position.stopIndex, 4)
-        XCTAssertNil(state("acme", "large", "high").position.stopIndex, "the model's default level is not the stop's nil")
+        XCTAssertNil(
+            state("acme", "large", "high").position.stopIndex, "the model's default level is not the stop's nil")
         XCTAssertNil(state("acme", "small", nil).position.stopIndex)
         XCTAssertNil(state(nil, nil, nil).position.stopIndex)
     }
@@ -205,7 +246,8 @@ final class AidenAgentSliderTests: XCTestCase {
     func testAStepSkipsStopsThatCantRunAndStopsAtTheEnds() {
         let views = state("acme", "small", "low").views
         func step(from stop: Int?, _ direction: Int) -> Int? {
-            AidenAgentSliderResolver.step(views, from: AidenAgentSliderPosition(stopIndex: stop, thumbIndex: stop ?? 2), direction: direction)
+            AidenAgentSliderResolver.step(
+                views, from: AidenAgentSliderPosition(stopIndex: stop, thumbIndex: stop ?? 2), direction: direction)
         }
         XCTAssertEqual(step(from: 0, 1), 2, "Off has no model")
         XCTAssertEqual(step(from: 2, 1), 4, "Gone's provider was removed")
@@ -221,8 +263,12 @@ final class AidenAgentSliderTests: XCTestCase {
         let slider = AidenAgentSlider(
             stops: [
                 AidenAgentSliderStop(id: "a", label: "A", availability: .unassigned),
-                AidenAgentSliderStop(id: "b", label: "B", providerId: "acme", modelId: "small", thinkingLevel: "low", availability: .ready),
-                AidenAgentSliderStop(id: "c", label: "C", providerId: "acme", modelId: "large", thinkingLevel: "low", availability: .hidden),
+                AidenAgentSliderStop(
+                    id: "b", label: "B", providerId: "acme", modelId: "small", thinkingLevel: "low",
+                    availability: .ready),
+                AidenAgentSliderStop(
+                    id: "c", label: "C", providerId: "acme", modelId: "large", thinkingLevel: "low",
+                    availability: .hidden),
             ],
             homeStopId: "b"
         )
@@ -230,7 +276,9 @@ final class AidenAgentSliderTests: XCTestCase {
         let custom = AidenAgentSliderPosition(stopIndex: nil, thumbIndex: 1)
         XCTAssertEqual(AidenAgentSliderResolver.step(views, from: custom, direction: -1), 1)
         XCTAssertEqual(AidenAgentSliderResolver.step(views, from: custom, direction: 1), 1)
-        XCTAssertNil(AidenAgentSliderResolver.step(views, from: AidenAgentSliderPosition(stopIndex: 1, thumbIndex: 1), direction: 1))
+        XCTAssertNil(
+            AidenAgentSliderResolver.step(
+                views, from: AidenAgentSliderPosition(stopIndex: 1, thumbIndex: 1), direction: 1))
     }
 
     /// The Mac may call a stop ready while this phone's catalog doesn't list
@@ -238,7 +286,9 @@ final class AidenAgentSliderTests: XCTestCase {
     func testAReadyStopWhoseModelThisPhoneCantSeeCantRun() {
         let slider = AidenAgentSlider(
             stops: [
-                AidenAgentSliderStop(id: "a", label: "A", providerId: "acme", modelId: "small", thinkingLevel: "low", availability: .ready),
+                AidenAgentSliderStop(
+                    id: "a", label: "A", providerId: "acme", modelId: "small", thinkingLevel: "low",
+                    availability: .ready),
                 AidenAgentSliderStop(id: "b", label: "B", providerId: "acme", modelId: "secret", availability: .ready),
                 AidenAgentSliderStop(id: "c", label: "C", providerId: "elsewhere", modelId: "x", availability: .ready),
             ],
@@ -249,14 +299,18 @@ final class AidenAgentSliderTests: XCTestCase {
         XCTAssertEqual(views[1].detail, "Its model isn't on your computer")
         XCTAssertEqual(views[1].modelLabel, "A model on your computer")
         XCTAssertNil(views[1].turnSelection)
-        XCTAssertEqual(views[0].turnSelection, AidenChatModelSelection(providerId: "acme", modelId: "small", thinkingLevel: "low"))
+        XCTAssertEqual(
+            views[0].turnSelection, AidenChatModelSelection(providerId: "acme", modelId: "small", thinkingLevel: "low"))
     }
 
     func testNoRunnableStopIsCustomAndResetNeedsARunnableHomeOffHome() {
         let slider = AidenAgentSlider(
             stops: [
-                AidenAgentSliderStop(id: "a", label: "A", providerId: "old", modelId: "m", availability: .providerMissing),
-                AidenAgentSliderStop(id: "b", label: "B", providerId: "acme", modelId: "small", thinkingLevel: "low", availability: .notSignedIn),
+                AidenAgentSliderStop(
+                    id: "a", label: "A", providerId: "old", modelId: "m", availability: .providerMissing),
+                AidenAgentSliderStop(
+                    id: "b", label: "B", providerId: "acme", modelId: "small", thinkingLevel: "low",
+                    availability: .notSignedIn),
                 AidenAgentSliderStop(id: "c", label: "C", availability: .unassigned),
             ],
             homeStopId: "b"
@@ -286,17 +340,21 @@ final class AidenAgentSliderTests: XCTestCase {
         )
         let custom = state("acme", "small", "high")
         XCTAssertEqual(
-            AidenAgentSliderResolver.valueText(custom.views, position: custom.position, customModelLabel: "Small · High"),
+            AidenAgentSliderResolver.valueText(
+                custom.views, position: custom.position, customModelLabel: "Small · High"),
             "Custom: Small · High"
         )
     }
 
     // MARK: - Selection policy
 
-    private func newChat(withMessage: Bool = false, providerId: String? = nil, modelId: String? = nil, level: String? = nil) throws -> AidenChat {
+    private func newChat(
+        withMessage: Bool = false, providerId: String? = nil, modelId: String? = nil, level: String? = nil
+    ) throws -> AidenChat {
         var json: [String: Any] = [
             "id": "chat-1", "workspaceId": "workspace-1", "title": "Chat",
-            "messages": withMessage ? [["id": "u1", "role": "user", "text": "Hi", "createdAt": "2026-11-24T12:00:00Z"]] : [],
+            "messages": withMessage
+                ? [["id": "u1", "role": "user", "text": "Hi", "createdAt": "2026-11-24T12:00:00Z"]] : [],
             "createdAt": "2026-11-24T12:00:00Z", "updatedAt": "2026-11-24T12:00:00Z", "revision": "r1",
         ]
         json["providerId"] = providerId
@@ -305,7 +363,8 @@ final class AidenAgentSliderTests: XCTestCase {
         return try AidenRemoteJSONDecoder.decode(AidenChat.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
-    private static let providersJSON = #"[{"id":"acme","label":"Acme","models":[{"id":"small","label":"Small","thinkingLevels":["low","medium","high"],"defaultThinkingLevel":"medium"},{"id":"large","label":"Large","thinkingLevels":["low","high"],"defaultThinkingLevel":"high"}]}]"#
+    private static let providersJSON =
+        #"[{"id":"acme","label":"Acme","models":[{"id":"small","label":"Small","thinkingLevels":["low","medium","high"],"defaultThinkingLevel":"medium"},{"id":"large","label":"Large","thinkingLevels":["low","high"],"defaultThinkingLevel":"high"}]}]"#
 
     private static let catalog = try! AidenRemoteJSONDecoder.decode(
         AidenModelCatalog.self,
@@ -324,7 +383,9 @@ final class AidenAgentSliderTests: XCTestCase {
     /// Plan decision 2: a new chat starts on the Mac's last model and level
     /// (`defaults`), not the home stop, which is only what Reset returns to.
     func testANewSliderChatWithNothingChosenOrRememberedStartsOnTheMacsLastModelAndLevel() throws {
-        func landed(_ catalog: AidenModelCatalog, remembered: AidenChatModelSelection? = nil, exact: Bool = true) throws -> AidenChatModelSelection {
+        func landed(_ catalog: AidenModelCatalog, remembered: AidenChatModelSelection? = nil, exact: Bool = true) throws
+            -> AidenChatModelSelection
+        {
             AidenChatModelAuthority.resolvedSelection(
                 chat: try newChat(), catalog: catalog,
                 selectedProviderId: nil, selectedModelId: nil, selectedThinkingLevel: nil,
@@ -332,8 +393,10 @@ final class AidenAgentSliderTests: XCTestCase {
             )
         }
         let macOnLarge = try catalog(defaults: ["providerId": "acme", "modelId": "large", "thinkingLevel": "low"])
-        XCTAssertEqual(try landed(macOnLarge), AidenChatModelSelection(providerId: "acme", modelId: "large", thinkingLevel: "low"))
-        let onSlider = AidenAgentSliderState(slider: Self.slider, catalog: macOnLarge, selection: try landed(macOnLarge))
+        XCTAssertEqual(
+            try landed(macOnLarge), AidenChatModelSelection(providerId: "acme", modelId: "large", thinkingLevel: "low"))
+        let onSlider = AidenAgentSliderState(
+            slider: Self.slider, catalog: macOnLarge, selection: try landed(macOnLarge))
         XCTAssertNil(onSlider.currentStop, "Large at Low is no stop, so the chat starts in Custom")
         XCTAssertTrue(onSlider.canResetToHome)
 
@@ -347,7 +410,8 @@ final class AidenAgentSliderTests: XCTestCase {
         XCTAssertNil(try landed(unfit).thinkingLevel)
         let levelless = try catalog(defaults: ["providerId": "acme", "modelId": "large"])
         XCTAssertEqual(
-            AidenAgentSliderState(slider: Self.slider, catalog: levelless, selection: try landed(levelless)).currentStop?.id,
+            AidenAgentSliderState(slider: Self.slider, catalog: levelless, selection: try landed(levelless))
+                .currentStop?.id,
             "big"
         )
 
@@ -368,9 +432,15 @@ final class AidenAgentSliderTests: XCTestCase {
     func testOfTwoStopsWithTheSameModelAndLevelTheChosenOneIsCurrent() {
         let slider = AidenAgentSlider(
             stops: [
-                AidenAgentSliderStop(id: "a", label: "A", providerId: "acme", modelId: "small", thinkingLevel: "low", availability: .ready),
-                AidenAgentSliderStop(id: "b", label: "B", providerId: "acme", modelId: "small", thinkingLevel: "medium", availability: .ready),
-                AidenAgentSliderStop(id: "c", label: "C", providerId: "acme", modelId: "small", thinkingLevel: "low", availability: .ready),
+                AidenAgentSliderStop(
+                    id: "a", label: "A", providerId: "acme", modelId: "small", thinkingLevel: "low",
+                    availability: .ready),
+                AidenAgentSliderStop(
+                    id: "b", label: "B", providerId: "acme", modelId: "small", thinkingLevel: "medium",
+                    availability: .ready),
+                AidenAgentSliderStop(
+                    id: "c", label: "C", providerId: "acme", modelId: "small", thinkingLevel: "low",
+                    availability: .ready),
             ],
             homeStopId: "a"
         )
@@ -440,7 +510,8 @@ final class AidenAgentSliderTests: XCTestCase {
         for newViewFirst in [true, false] {
             let screen = AidenChatScreen(isOpen: { true }, pause: { _ in })
             var presentation = AidenAgentSliderPresentationState()
-            let before = UUID(), after = UUID()
+            let before = UUID()
+            let after = UUID()
             screen.appeared()
             presentation.appeared(before)
             presentation.isPresented = true
@@ -458,7 +529,13 @@ final class AidenAgentSliderTests: XCTestCase {
                 screen.appeared()
                 presentation.appeared(after)
             }
-            if newViewFirst { newAppears(); oldLeaves() } else { oldLeaves(); newAppears() }
+            if newViewFirst {
+                newAppears()
+                oldLeaves()
+            } else {
+                oldLeaves()
+                newAppears()
+            }
 
             presentation.closed(by: before, whileRebuilding: screen.isRebuilding)
             XCTAssertTrue(presentation.isPresented, "a late close from the old view (new first: \(newViewFirst))")
@@ -480,8 +557,10 @@ final class AidenAgentSliderTests: XCTestCase {
             )
         }
         XCTAssertEqual(try resolved(level: "low", exact: true).thinkingLevel, "low")
-        XCTAssertNil(try resolved(level: nil, exact: true).thinkingLevel, "no saved level runs on the model's own setting")
-        XCTAssertEqual(try resolved(level: nil, exact: false).thinkingLevel, "high", "the menu shows the model's default")
+        XCTAssertNil(
+            try resolved(level: nil, exact: true).thinkingLevel, "no saved level runs on the model's own setting")
+        XCTAssertEqual(
+            try resolved(level: nil, exact: false).thinkingLevel, "high", "the menu shows the model's default")
     }
 
     /// A saved retry remembers it was a new chat's first send, and where new
@@ -499,10 +578,12 @@ final class AidenAgentSliderTests: XCTestCase {
         for (chatId, keeps) in [("first-send", true), ("later-send", false)] {
             let pending = AidenChatDraftStore.PendingSend(
                 deviceId: "phone", request: request, key: UUID(), createdAt: Date(), attachments: [],
-                keepsSelection: keeps ? true : nil, startsWhereNewChatsStart: keeps ? true : nil, newChatStart: keeps ? start : nil
+                keepsSelection: keeps ? true : nil, startsWhereNewChatsStart: keeps ? true : nil,
+                newChatStart: keeps ? start : nil
             )
             let writer = AidenChatDraftStore(root: root)
-            try await writer.savePendingSend(pending, session: await writer.beginSession(instanceId: "mac", chatId: chatId))
+            try await writer.savePendingSend(
+                pending, session: await writer.beginSession(instanceId: "mac", chatId: chatId))
             let relaunched = AidenChatDraftStore(root: root)
             let restored = try await relaunched.loadPendingSend(
                 session: await relaunched.beginSession(instanceId: "mac", chatId: chatId), deviceId: "phone"

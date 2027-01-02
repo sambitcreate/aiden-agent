@@ -179,19 +179,19 @@ private struct AidenRawJSONDuplicateKeyScanner {
         skipWhitespace()
         guard let byte = peek() else { throw AidenRemoteContractError.invalidJSON }
         switch byte {
-        case 0x7B: // {
+        case 0x7B:  // {
             try parseObject(depth: depth)
-        case 0x5B: // [
+        case 0x5B:  // [
             try parseArray(depth: depth)
-        case 0x22: // "
+        case 0x22:  // "
             _ = try parseString()
-        case 0x74: // t
-            try parseLiteral([0x74, 0x72, 0x75, 0x65]) // true
-        case 0x66: // f
-            try parseLiteral([0x66, 0x61, 0x6C, 0x73, 0x65]) // false
-        case 0x6E: // n
-            try parseLiteral([0x6E, 0x75, 0x6C, 0x6C]) // null
-        case 0x2D, 0x30...0x39: // - or digit
+        case 0x74:  // t
+            try parseLiteral([0x74, 0x72, 0x75, 0x65])  // true
+        case 0x66:  // f
+            try parseLiteral([0x66, 0x61, 0x6C, 0x73, 0x65])  // false
+        case 0x6E:  // n
+            try parseLiteral([0x6E, 0x75, 0x6C, 0x6C])  // null
+        case 0x2D, 0x30...0x39:  // - or digit
             try parseNumber()
         default:
             throw AidenRemoteContractError.invalidJSON
@@ -199,10 +199,10 @@ private struct AidenRawJSONDuplicateKeyScanner {
     }
 
     private mutating func parseObject(depth: Int) throws {
-        try consume(0x7B) // {
+        try consume(0x7B)  // {
         skipWhitespace()
         var keys = Set<AidenRawJSONKey>()
-        if consumeIf(0x7D) { return } // }
+        if consumeIf(0x7D) { return }  // }
 
         while true {
             skipWhitespace()
@@ -219,41 +219,42 @@ private struct AidenRawJSONDuplicateKeyScanner {
                 throw AidenRemoteContractError.unsafePayloadField(key.displayValue)
             }
             skipWhitespace()
-            try consume(0x3A) // :
+            try consume(0x3A)  // :
             try parseValue(depth: depth + 1)
             skipWhitespace()
-            if consumeIf(0x2C) { continue } // ,
-            try consume(0x7D) // }
+            if consumeIf(0x2C) { continue }  // ,
+            try consume(0x7D)  // }
             return
         }
     }
 
     private mutating func parseArray(depth: Int) throws {
-        try consume(0x5B) // [
+        try consume(0x5B)  // [
         skipWhitespace()
-        if consumeIf(0x5D) { return } // ]
+        if consumeIf(0x5D) { return }  // ]
 
         while true {
             try parseValue(depth: depth + 1)
             skipWhitespace()
-            if consumeIf(0x2C) { continue } // ,
-            try consume(0x5D) // ]
+            if consumeIf(0x2C) { continue }  // ,
+            try consume(0x5D)  // ]
             return
         }
     }
 
     private mutating func parseLiteral(_ literal: [UInt8]) throws {
         guard bytes.count - offset >= literal.count,
-              Array(bytes[offset..<(offset + literal.count)]) == literal else {
+            Array(bytes[offset..<(offset + literal.count)]) == literal
+        else {
             throw AidenRemoteContractError.invalidJSON
         }
         offset += literal.count
     }
 
     private mutating func parseNumber() throws {
-        _ = consumeIf(0x2D) // -
+        _ = consumeIf(0x2D)  // -
 
-        if consumeIf(0x30) { // 0
+        if consumeIf(0x30) {  // 0
             if let next = peek(), next >= 0x30, next <= 0x39 {
                 throw AidenRemoteContractError.invalidJSON
             }
@@ -265,7 +266,7 @@ private struct AidenRawJSONDuplicateKeyScanner {
             while let next = peek(), next >= 0x30, next <= 0x39 { offset += 1 }
         }
 
-        if consumeIf(0x2E) { // .
+        if consumeIf(0x2E) {  // .
             guard let first = peek(), first >= 0x30, first <= 0x39 else {
                 throw AidenRemoteContractError.invalidJSON
             }
@@ -273,10 +274,10 @@ private struct AidenRawJSONDuplicateKeyScanner {
             while let next = peek(), next >= 0x30, next <= 0x39 { offset += 1 }
         }
 
-        if let next = peek(), next == 0x65 || next == 0x45 { // e/E
+        if let next = peek(), next == 0x65 || next == 0x45 {  // e/E
             offset += 1
-            _ = consumeIf(0x2B) // +
-            _ = consumeIf(0x2D) // -
+            _ = consumeIf(0x2B)  // +
+            _ = consumeIf(0x2D)  // -
             guard let first = peek(), first >= 0x30, first <= 0x39 else {
                 throw AidenRemoteContractError.invalidJSON
             }
@@ -286,34 +287,34 @@ private struct AidenRawJSONDuplicateKeyScanner {
     }
 
     private mutating func parseString() throws -> AidenRawJSONKey {
-        try consume(0x22) // "
+        try consume(0x22)  // "
         var utf8: [UInt8] = []
 
         while let byte = peek() {
             offset += 1
             switch byte {
-            case 0x22: // "
+            case 0x22:  // "
                 guard let value = String(bytes: utf8, encoding: .utf8) else {
                     throw AidenRemoteContractError.invalidJSON
                 }
                 return AidenRawJSONKey(value)
-            case 0x5C: // \
+            case 0x5C:  // \
                 guard let escape = peek() else { throw AidenRemoteContractError.invalidJSON }
                 offset += 1
                 switch escape {
-                case 0x22, 0x5C, 0x2F: // " \\ /
+                case 0x22, 0x5C, 0x2F:  // " \\ /
                     utf8.append(escape)
-                case 0x62: // b
+                case 0x62:  // b
                     utf8.append(0x08)
-                case 0x66: // f
+                case 0x66:  // f
                     utf8.append(0x0C)
-                case 0x6E: // n
+                case 0x6E:  // n
                     utf8.append(0x0A)
-                case 0x72: // r
+                case 0x72:  // r
                     utf8.append(0x0D)
-                case 0x74: // t
+                case 0x74:  // t
                     utf8.append(0x09)
-                case 0x75: // u
+                case 0x75:  // u
                     let first = try readHexQuad()
                     if first >= 0xD800 && first <= 0xDBFF {
                         guard consumeIf(0x5C), consumeIf(0x75) else {
@@ -412,7 +413,7 @@ private func boundedString<Key: CodingKey>(
         value = nil
     }
     guard let value else { return nil }
-    guard (allowEmpty || !value.isEmpty), value.unicodeScalars.count <= maxLength else {
+    guard allowEmpty || !value.isEmpty, value.unicodeScalars.count <= maxLength else {
         throw AidenRemoteContractError.unsafePayloadField(field)
     }
     return value
@@ -436,12 +437,13 @@ private func boundedProgressIdentifier<Key: CodingKey>(
         required: required
     )
     guard let value else { return nil }
-    guard value.unicodeScalars.allSatisfy({ scalar in
-        (scalar.value >= 48 && scalar.value <= 57) ||
-            (scalar.value >= 65 && scalar.value <= 90) ||
-            (scalar.value >= 97 && scalar.value <= 122) ||
-            scalar.value == 46 || scalar.value == 95 || scalar.value == 58 || scalar.value == 45
-    }) else {
+    guard
+        value.unicodeScalars.allSatisfy({ scalar in
+            (scalar.value >= 48 && scalar.value <= 57) || (scalar.value >= 65 && scalar.value <= 90)
+                || (scalar.value >= 97 && scalar.value <= 122) || scalar.value == 46 || scalar.value == 95
+                || scalar.value == 58 || scalar.value == 45
+        })
+    else {
         throw AidenRemoteContractError.unsafePayloadField(field)
     }
     return value
@@ -457,15 +459,13 @@ private func decodeOptionalNonNull<Value: Decodable, Key: CodingKey>(
 }
 
 private func isAidenASCIIAlphaNumeric(_ scalar: UnicodeScalar) -> Bool {
-    (scalar.value >= 48 && scalar.value <= 57) ||
-        (scalar.value >= 65 && scalar.value <= 90) ||
-        (scalar.value >= 97 && scalar.value <= 122)
+    (scalar.value >= 48 && scalar.value <= 57) || (scalar.value >= 65 && scalar.value <= 90)
+        || (scalar.value >= 97 && scalar.value <= 122)
 }
 
 private func isAidenASCIIHex(_ scalar: UnicodeScalar) -> Bool {
-    (scalar.value >= 48 && scalar.value <= 57) ||
-        (scalar.value >= 65 && scalar.value <= 70) ||
-        (scalar.value >= 97 && scalar.value <= 102)
+    (scalar.value >= 48 && scalar.value <= 57) || (scalar.value >= 65 && scalar.value <= 70)
+        || (scalar.value >= 97 && scalar.value <= 102)
 }
 
 private func isCanonicalAidenIPv4(_ value: String) -> Bool {
@@ -474,8 +474,9 @@ private func isCanonicalAidenIPv4(_ value: String) -> Bool {
     return octets.allSatisfy { octet in
         let scalars = Array(octet.unicodeScalars)
         guard !scalars.isEmpty,
-              scalars.count <= 3,
-              scalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }) else {
+            scalars.count <= 3,
+            scalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 })
+        else {
             return false
         }
         if scalars.count > 1, scalars[0].value == 48 { return false }
@@ -507,7 +508,8 @@ private func parseAidenIPv6Side(_ value: String) -> Int? {
 
 private func isCanonicalAidenIPv6(_ value: String) -> Bool {
     guard !value.isEmpty,
-          value.unicodeScalars.allSatisfy({ isAidenASCIIHex($0) || $0.value == 46 || $0.value == 58 }) else {
+        value.unicodeScalars.allSatisfy({ isAidenASCIIHex($0) || $0.value == 46 || $0.value == 58 })
+    else {
         return false
     }
     let sides = value.components(separatedBy: "::")
@@ -515,7 +517,8 @@ private func isCanonicalAidenIPv6(_ value: String) -> Bool {
     if sides.count == 2 {
         if sides[0].contains(".") { return false }
         guard let left = parseAidenIPv6Side(sides[0]),
-              let right = parseAidenIPv6Side(sides[1]) else {
+            let right = parseAidenIPv6Side(sides[1])
+        else {
             return false
         }
         return left + right < 8
@@ -526,11 +529,12 @@ private func isCanonicalAidenIPv6(_ value: String) -> Bool {
 private func isCanonicalAidenDNSLabel(_ label: Substring) -> Bool {
     let scalars = Array(label.unicodeScalars)
     guard !scalars.isEmpty,
-          scalars.count <= 63,
-          let first = scalars.first,
-          let last = scalars.last,
-          isAidenASCIIAlphaNumeric(first),
-          isAidenASCIIAlphaNumeric(last) else {
+        scalars.count <= 63,
+        let first = scalars.first,
+        let last = scalars.last,
+        isAidenASCIIAlphaNumeric(first),
+        isAidenASCIIAlphaNumeric(last)
+    else {
         return false
     }
     return scalars.dropFirst().dropLast().allSatisfy { isAidenASCIIAlphaNumeric($0) || $0.value == 45 }
@@ -558,10 +562,11 @@ private func isCanonicalAidenDNSHost(_ value: String) -> Bool {
 private func isCanonicalAidenPort(_ value: String) -> Bool {
     let scalars = Array(value.unicodeScalars)
     guard !scalars.isEmpty,
-          scalars.count <= 5,
-          scalars[0].value != 48,
-          scalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }),
-          let port = Int(value) else {
+        scalars.count <= 5,
+        scalars[0].value != 48,
+        scalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }),
+        let port = Int(value)
+    else {
         return false
     }
     return (1...AidenRemoteProtocol.maxEndpointPort).contains(port)
@@ -571,9 +576,11 @@ private func isCanonicalAidenAuthority(_ value: String) -> Bool {
     // Keep the raw grammar ASCII-only. This rejects C0/DEL, all Unicode
     // whitespace and normalization-sensitive host spellings before Foundation
     // can decode or normalize them.
-    guard value.unicodeScalars.allSatisfy({
-        $0.value <= 0x7F && $0.value > 0x20 && $0.value != 0x7F
-    }) else {
+    guard
+        value.unicodeScalars.allSatisfy({
+            $0.value <= 0x7F && $0.value > 0x20 && $0.value != 0x7F
+        })
+    else {
         return false
     }
 
@@ -581,12 +588,14 @@ private func isCanonicalAidenAuthority(_ value: String) -> Bool {
     var rawPort: String?
     if value.first == "[" {
         guard let closingBracket = value.firstIndex(of: "]"),
-              closingBracket > value.index(after: value.startIndex) else {
+            closingBracket > value.index(after: value.startIndex)
+        else {
             return false
         }
         let hostStart = value.index(after: value.startIndex)
         guard !value[hostStart..<closingBracket].contains("["),
-              !value[value.index(after: closingBracket)...].contains("]") else {
+            !value[value.index(after: closingBracket)...].contains("]")
+        else {
             return false
         }
         host = String(value[hostStart..<closingBracket])
@@ -615,8 +624,9 @@ private func isCanonicalAidenAuthority(_ value: String) -> Bool {
 
 func isCanonicalAidenEndpoint(_ rawEndpoint: String) -> Bool {
     guard rawEndpoint.utf8.count <= AidenRemoteProtocol.maxEndpointLength,
-          rawEndpoint.hasPrefix("https://"),
-          rawEndpoint.hasSuffix(AidenRemoteProtocol.basePath) else {
+        rawEndpoint.hasPrefix("https://"),
+        rawEndpoint.hasSuffix(AidenRemoteProtocol.basePath)
+    else {
         return false
     }
     let authorityStart = rawEndpoint.index(rawEndpoint.startIndex, offsetBy: "https://".count)
@@ -705,43 +715,45 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// `bot:settings-changes`, `bot:suggestions` and `bot:templates`.
     /// Contract revision 54 adds `bot:messaging`.
     /// Contract revision 69 adds `approval:plain-words` beside `approval:cards`.
-    static let phoneNegotiable: [Self] = v1Known + [
-        Self(rawValue: "runs:observe"), Self(rawValue: "runs:control"),
-        Self(rawValue: "simulators:mobile"), Self(rawValue: "bot:cards"),
-        Self(rawValue: "bot:activity"), Self(rawValue: "bot:handoffs"),
-        Self(rawValue: "schedule:cards"), Self(rawValue: "bot:handoff-notes"),
-        Self(rawValue: "bot:issues"), Self(rawValue: "bot:messaging"), Self(rawValue: "bot:access-requests"), Self(rawValue: "bot:plans"), Self(rawValue: "bot:allowed"),
-        Self(rawValue: "bot:handoff-on-mac"),
-        Self(rawValue: "bot:images"),
-        Self(rawValue: "chat:jobs"),
-        Self(rawValue: "attachments:raw"),
-        Self(rawValue: "chat:new-worktree"),
-        Self(rawValue: "chat:continue-in-new-chat"),
-        Self(rawValue: "stream:snapshot-reasons"),
-        Self(rawValue: "bot:needs-you"),
-        Self(rawValue: "chat:agent-slider"),
-        Self(rawValue: "bot:last-active"),
-        Self(rawValue: "bot:memory-text"),
-        Self(rawValue: "bot:watches"),
-        Self(rawValue: "bot:open-work"),
-        Self(rawValue: "bot:routine-models"),
-        Self(rawValue: "bot:peers"),
-        Self(rawValue: "approval:plain-words"),
-        Self(rawValue: "live:voice"),
-        Self(rawValue: "agents:worktrees"),
-        Self(rawValue: "agents:background-v1"),
-        Self(rawValue: "agents:control-v1"),
-        Self(rawValue: "agents:questions-v1"),
-        Self(rawValue: "agents:acceptance-v1"),
-        Self(rawValue: "agents:custom-v1"),
-        Self(rawValue: "agents:usage-v1"),
-        Self(rawValue: "agents:watchdog-v1"),
-        Self(rawValue: "agents:workflows-v1"),
-        Self(rawValue: "inbox:events"),
-        Self(rawValue: "runs:prompt-snapshot"),
-        Self(rawValue: "app-proposals:read"),
-        Self(rawValue: "push:alerts"),
-    ] + botUX
+    static let phoneNegotiable: [Self] =
+        v1Known + [
+            Self(rawValue: "runs:observe"), Self(rawValue: "runs:control"),
+            Self(rawValue: "simulators:mobile"), Self(rawValue: "bot:cards"),
+            Self(rawValue: "bot:activity"), Self(rawValue: "bot:handoffs"),
+            Self(rawValue: "schedule:cards"), Self(rawValue: "bot:handoff-notes"),
+            Self(rawValue: "bot:issues"), Self(rawValue: "bot:messaging"), Self(rawValue: "bot:access-requests"),
+            Self(rawValue: "bot:plans"), Self(rawValue: "bot:allowed"),
+            Self(rawValue: "bot:handoff-on-mac"),
+            Self(rawValue: "bot:images"),
+            Self(rawValue: "chat:jobs"),
+            Self(rawValue: "attachments:raw"),
+            Self(rawValue: "chat:new-worktree"),
+            Self(rawValue: "chat:continue-in-new-chat"),
+            Self(rawValue: "stream:snapshot-reasons"),
+            Self(rawValue: "bot:needs-you"),
+            Self(rawValue: "chat:agent-slider"),
+            Self(rawValue: "bot:last-active"),
+            Self(rawValue: "bot:memory-text"),
+            Self(rawValue: "bot:watches"),
+            Self(rawValue: "bot:open-work"),
+            Self(rawValue: "bot:routine-models"),
+            Self(rawValue: "bot:peers"),
+            Self(rawValue: "approval:plain-words"),
+            Self(rawValue: "live:voice"),
+            Self(rawValue: "agents:worktrees"),
+            Self(rawValue: "agents:background-v1"),
+            Self(rawValue: "agents:control-v1"),
+            Self(rawValue: "agents:questions-v1"),
+            Self(rawValue: "agents:acceptance-v1"),
+            Self(rawValue: "agents:custom-v1"),
+            Self(rawValue: "agents:usage-v1"),
+            Self(rawValue: "agents:watchdog-v1"),
+            Self(rawValue: "agents:workflows-v1"),
+            Self(rawValue: "inbox:events"),
+            Self(rawValue: "runs:prompt-snapshot"),
+            Self(rawValue: "app-proposals:read"),
+            Self(rawValue: "push:alerts"),
+        ] + botUX
 
     /// Every capability that `POST /api/aiden/v1/device/capabilities` may add
     /// after pairing: derived from `phoneNegotiable` minus the 15 pairing-bound
@@ -760,7 +772,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         maxBytes: Int = maxNegotiationBatchBytes
     ) -> [[Self]] {
         guard !capabilities.isEmpty else { return [] }
-        let baseOverhead = 14 // {"accepts":[]}
+        let baseOverhead = 14  // {"accepts":[]}
         var chunks: [[Self]] = []
         var current: [Self] = []
         var currentBytes = baseOverhead
@@ -1210,9 +1222,10 @@ struct AidenRemoteErrorEnvelope: Codable, Equatable, Sendable {
     /// accepted; an HTTP-date or a malformed value is ignored.
     static func retryAfterHeaderSeconds(_ value: String?) -> Int? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespaces),
-              !trimmed.isEmpty, trimmed.count <= 6,
-              trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let seconds = Int(trimmed), (0...86_400).contains(seconds) else { return nil }
+            !trimmed.isEmpty, trimmed.count <= 6,
+            trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+            let seconds = Int(trimmed), (0...86_400).contains(seconds)
+        else { return nil }
         return seconds
     }
 
@@ -1288,7 +1301,8 @@ enum AidenRemoteQuestionGrammar {
 
     static func validate(_ questions: [AidenRemoteQuestion]) throws {
         guard (1...AidenRemoteProtocol.maxQuestionCount).contains(questions.count),
-              Set(questions.map(\.question)).count == questions.count else {
+            Set(questions.map(\.question)).count == questions.count
+        else {
             throw AidenRemoteContractError.unsafePayloadField("questions")
         }
     }
@@ -1327,9 +1341,11 @@ struct AidenRemoteQuestion: Codable, Equatable, Sendable {
         )!
         multiSelect = try values.decode(Bool.self, forKey: .multiSelect)
         options = try values.decode([AidenRemoteQuestionOption].self, forKey: .options)
-        guard (AidenRemoteProtocol.minQuestionOptions...AidenRemoteProtocol.maxQuestionOptions)
-            .contains(options.count),
-              Set(options.map(\.label)).count == options.count else {
+        guard
+            (AidenRemoteProtocol.minQuestionOptions...AidenRemoteProtocol.maxQuestionOptions)
+                .contains(options.count),
+            Set(options.map(\.label)).count == options.count
+        else {
             throw AidenRemoteContractError.unsafePayloadField("options")
         }
     }
@@ -1431,7 +1447,7 @@ enum AidenQuestionAnswer: Codable, Equatable, Sendable {
 
     var questionIndex: Int {
         switch self {
-        case let .option(index, _), let .custom(index, _), let .multi(index, _):
+        case .option(let index, _), .custom(let index, _), .multi(let index, _):
             index
         }
     }
@@ -1479,12 +1495,13 @@ enum AidenQuestionAnswer: Codable, Equatable, Sendable {
         default:
             let selected = try values.decode([String].self, forKey: .selected)
             guard !selected.isEmpty,
-                  selected.count <= AidenRemoteProtocol.maxQuestionOptions,
-                  Set(selected).count == selected.count,
-                  selected.allSatisfy({
-                      !$0.isEmpty
-                          && $0.unicodeScalars.count <= AidenRemoteProtocol.maxQuestionOptionLabelLength
-                  }) else {
+                selected.count <= AidenRemoteProtocol.maxQuestionOptions,
+                Set(selected).count == selected.count,
+                selected.allSatisfy({
+                    !$0.isEmpty
+                        && $0.unicodeScalars.count <= AidenRemoteProtocol.maxQuestionOptionLabelLength
+                })
+            else {
                 throw AidenRemoteContractError.unsafePayloadField("selected")
             }
             self = .multi(questionIndex: index, selected: selected)
@@ -1495,13 +1512,13 @@ enum AidenQuestionAnswer: Codable, Equatable, Sendable {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(questionIndex, forKey: .questionIndex)
         switch self {
-        case let .option(_, answer):
+        case .option(_, let answer):
             try values.encode("option", forKey: .kind)
             try values.encode(answer, forKey: .answer)
-        case let .custom(_, answer):
+        case .custom(_, let answer):
             try values.encode("custom", forKey: .kind)
             try values.encode(answer, forKey: .answer)
-        case let .multi(_, selected):
+        case .multi(_, let selected):
             try values.encode("multi", forKey: .kind)
             try values.encode(selected, forKey: .selected)
         }
@@ -1675,7 +1692,8 @@ private indirect enum AidenUnknownJSONValue: Decodable {
             || (try? value.decode(Bool.self)) != nil
             || (try? value.decode(Int64.self)) != nil
             || (try? value.decode(Double.self)) != nil
-            || (try? value.decode(String.self)) != nil {
+            || (try? value.decode(String.self)) != nil
+        {
             self = .scalar
             return
         }
@@ -1748,7 +1766,8 @@ struct AidenRemoteStreamEvent: Decodable, Equatable, Sendable {
         timestamp = try values.decode(Date.self, forKey: .timestamp)
         type = try values.decode(AidenRemoteEventType.self, forKey: .type)
         guard !type.rawValue.isEmpty,
-              type.rawValue.unicodeScalars.count <= AidenRemoteProtocol.maxEventTypeLength else {
+            type.rawValue.unicodeScalars.count <= AidenRemoteProtocol.maxEventTypeLength
+        else {
             throw AidenRemoteContractError.unsafePayloadField("type")
         }
         terminal = try values.decode(Bool.self, forKey: .terminal)
@@ -1767,7 +1786,10 @@ struct AidenRemoteStreamEvent: Decodable, Equatable, Sendable {
         if type == .appControlsChanged {
             let invalidation = try values.decode(AidenAppControlsInvalidation.self, forKey: .payload)
             guard invalidation.revision >= 0 else { throw AidenRemoteContractError.invalidSequence }
-            payload = nil; taskProgress = nil; agentRoster = nil; questionPrompt = nil
+            payload = nil
+            taskProgress = nil
+            agentRoster = nil
+            questionPrompt = nil
             return
         }
         if type == .taskUpdate {
@@ -1823,23 +1845,27 @@ struct AidenRemoteStreamEvent: Decodable, Equatable, Sendable {
             throw AidenRemoteContractError.unsafePayloadField("missing-required-field")
         }
         if type == .status,
-           let state = decodedPayload.state,
-           !["queued", "running", "waiting_for_approval", "reconciling"].contains(state) {
+            let state = decodedPayload.state,
+            !["queued", "running", "waiting_for_approval", "reconciling"].contains(state)
+        {
             throw AidenRemoteContractError.unsafePayloadField("state")
         }
         if type == .snapshot,
-           let nextSequence = decodedPayload.nextSequence,
-           !(1...AidenRemoteProtocol.maxSafeInteger).contains(nextSequence) {
+            let nextSequence = decodedPayload.nextSequence,
+            !(1...AidenRemoteProtocol.maxSafeInteger).contains(nextSequence)
+        {
             throw AidenRemoteContractError.unsafePayloadField("nextSequence")
         }
         if type == .toolFinished,
-           let status = decodedPayload.status,
-           !["succeeded", "failed", "cancelled"].contains(status) {
+            let status = decodedPayload.status,
+            !["succeeded", "failed", "cancelled"].contains(status)
+        {
             throw AidenRemoteContractError.unsafePayloadField("status")
         }
         if type == .cancelled,
-           let source = decodedPayload.source,
-           !["device", "server"].contains(source) {
+            let source = decodedPayload.source,
+            !["device", "server"].contains(source)
+        {
             throw AidenRemoteContractError.unsafePayloadField("source")
         }
         payload = decodedPayload
@@ -1902,8 +1928,9 @@ struct AidenRemoteChatTask: Decodable, Equatable, Sendable, Identifiable {
         if values.contains(.blockedBy) {
             let entries = try values.decode([Int].self, forKey: .blockedBy)
             guard entries.count <= 256,
-                  Set(entries).count == entries.count,
-                  entries.allSatisfy({ (1...AidenRemoteProtocol.maxSafeInteger).contains($0) }) else {
+                Set(entries).count == entries.count,
+                entries.allSatisfy({ (1...AidenRemoteProtocol.maxSafeInteger).contains($0) })
+            else {
                 throw AidenRemoteContractError.unsafePayloadField("task.blockedBy")
             }
             blockedBy = entries
@@ -1967,12 +1994,13 @@ struct AidenRemoteChatTaskProgress: Decodable, Equatable, Sendable {
         }
         let taskIDs = Set(tasks.map(\.id))
         guard taskIDs.count == tasks.count,
-              tasks.filter({ $0.status == .inProgress }).count <= 1,
-              tasks.allSatisfy({ task in
-                  task.blockedBy?.allSatisfy { dependency in
-                      dependency != task.id && taskIDs.contains(dependency)
-                  } ?? true
-              }) else {
+            tasks.filter({ $0.status == .inProgress }).count <= 1,
+            tasks.allSatisfy({ task in
+                task.blockedBy?.allSatisfy { dependency in
+                    dependency != task.id && taskIDs.contains(dependency)
+                } ?? true
+            })
+        else {
             throw AidenRemoteContractError.unsafePayloadField("taskProgress.tasks")
         }
         // Dependencies are a bounded DAG: each task may point only to a
@@ -2157,9 +2185,10 @@ struct AidenRemoteChatAgentWorktree: Decodable, Equatable, Sendable {
             required: true
         )!
         guard !decodedBranch.hasPrefix("-"),
-              !decodedBranch.contains(".."),
-              !decodedBranch.contains("@{"),
-              decodedBranch.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            !decodedBranch.contains(".."),
+            !decodedBranch.contains("@{"),
+            decodedBranch.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        else {
             throw AidenRemoteContractError.unsafePayloadField("agent.worktree.branch")
         }
         branch = decodedBranch
@@ -2167,24 +2196,28 @@ struct AidenRemoteChatAgentWorktree: Decodable, Equatable, Sendable {
         let decodedChangedCount = try values.decode(Int.self, forKey: .changedFileCount)
         let decodedAheadCount = try values.decode(Int.self, forKey: .aheadCommitCount)
         guard (0...AidenRemoteProtocol.maxSafeInteger).contains(decodedChangedCount),
-              (0...AidenRemoteProtocol.maxSafeInteger).contains(decodedAheadCount) else {
+            (0...AidenRemoteProtocol.maxSafeInteger).contains(decodedAheadCount)
+        else {
             throw AidenRemoteContractError.unsafePayloadField("agent.worktree.counts")
         }
         changedFileCount = decodedChangedCount
         aheadCommitCount = decodedAheadCount
         let decodedFiles = try values.decode([String].self, forKey: .changedFiles)
         guard decodedFiles.count <= 50,
-              Set(decodedFiles).count == decodedFiles.count,
-              decodedFiles.count <= decodedChangedCount else {
+            Set(decodedFiles).count == decodedFiles.count,
+            decodedFiles.count <= decodedChangedCount
+        else {
             throw AidenRemoteContractError.unsafePayloadField("agent.worktree.changedFiles")
         }
         for filePath in decodedFiles {
             guard !filePath.isEmpty,
-                  filePath.unicodeScalars.count <= 240,
-                  !filePath.hasPrefix("/"),
-                  !filePath.hasPrefix("~"),
-                  !filePath.contains("\\"),
-                  !(filePath.count >= 2 && filePath[filePath.startIndex].isASCII && filePath[filePath.startIndex].isLetter && filePath[filePath.index(after: filePath.startIndex)] == ":") else {
+                filePath.unicodeScalars.count <= 240,
+                !filePath.hasPrefix("/"),
+                !filePath.hasPrefix("~"),
+                !filePath.contains("\\"),
+                !(filePath.count >= 2 && filePath[filePath.startIndex].isASCII && filePath[filePath.startIndex].isLetter
+                    && filePath[filePath.index(after: filePath.startIndex)] == ":")
+            else {
                 throw AidenRemoteContractError.unsafePayloadField("agent.worktree.changedFiles")
             }
             let segments = filePath.split(separator: "/", omittingEmptySubsequences: false)
@@ -2255,8 +2288,9 @@ struct AidenRemoteChatAgentQuestion: Decodable, Equatable, Sendable {
             var seen = Set<String>()
             options = try decoded.map { option in
                 guard !option.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      option.unicodeScalars.count <= 120,
-                      seen.insert(option).inserted else {
+                    option.unicodeScalars.count <= 120,
+                    seen.insert(option).inserted
+                else {
                     throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion.options")
                 }
                 return option
@@ -2517,8 +2551,9 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         )
         depth = try values.decode(Int.self, forKey: .depth)
         guard (1...8).contains(depth),
-              (depth >= 2) == (parentAgentId != nil),
-              parentAgentId != agentId else {
+            (depth >= 2) == (parentAgentId != nil),
+            parentAgentId != agentId
+        else {
             throw AidenRemoteContractError.unsafePayloadField("agent.depth")
         }
         revision = try values.decode(Int.self, forKey: .revision)
@@ -2554,7 +2589,8 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         }
         finishedAt = try decodeOptionalNonNull(values, AidenRemoteTimestamp.self, forKey: .finishedAt)
         if let finishedAt,
-           !AidenRemoteTimestamp.isOrdered(createdAt: startedAt, updatedAt: finishedAt) {
+            !AidenRemoteTimestamp.isOrdered(createdAt: startedAt, updatedAt: finishedAt)
+        {
             throw AidenRemoteContractError.unsafePayloadField("agent.finishedAt")
         }
         modelId = try boundedString(
@@ -2603,7 +2639,8 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
             throw AidenRemoteContractError.unsafePayloadField("agent.finishedAt")
         }
         if !state.isTerminal,
-           error != nil || (warnings?.isEmpty == false) || notices?.contains(.reportTruncated) == true {
+            error != nil || (warnings?.isEmpty == false) || notices?.contains(.reportTruncated) == true
+        {
             throw AidenRemoteContractError.unsafePayloadField("agent.terminal-fields")
         }
         worktree = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorktree.self, forKey: .worktree)
@@ -2612,13 +2649,15 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         if state.isTerminal, pendingQuestion != nil {
             throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion")
         }
-        acceptanceStatus = try decodeOptionalNonNull(values, AidenRemoteChatAgentAcceptanceStatus.self, forKey: .acceptanceStatus)
+        acceptanceStatus = try decodeOptionalNonNull(
+            values, AidenRemoteChatAgentAcceptanceStatus.self, forKey: .acceptanceStatus)
         if let rawAgentName = try decodeOptionalNonNull(values, String.self, forKey: .agentName) {
             let scalars = rawAgentName.unicodeScalars
             guard (1...64).contains(scalars.count),
-                  let first = scalars.first,
-                  (("a"..."z").contains(first) || ("0"..."9").contains(first)),
-                  scalars.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-" }) else {
+                let first = scalars.first,
+                ("a"..."z").contains(first) || ("0"..."9").contains(first),
+                scalars.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-" })
+            else {
                 throw AidenRemoteContractError.unsafePayloadField("agent.agentName")
             }
             agentName = rawAgentName
@@ -2640,7 +2679,8 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
         }
         effort = try decodeOptionalNonNull(values, AidenRemoteChatAgentEffort.self, forKey: .effort)
         usage = try decodeOptionalNonNull(values, AidenRemoteChatAgentUsage.self, forKey: .usage)
-        watchdogStatus = try decodeOptionalNonNull(values, AidenRemoteChatAgentWatchdogStatus.self, forKey: .watchdogStatus)
+        watchdogStatus = try decodeOptionalNonNull(
+            values, AidenRemoteChatAgentWatchdogStatus.self, forKey: .watchdogStatus)
         workflow = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorkflow.self, forKey: .workflow)
         canResumeWorkflow = try decodeOptionalNonNull(values, Bool.self, forKey: .canResumeWorkflow)
     }
@@ -2728,16 +2768,19 @@ struct AidenRemoteChatAgentRoster: Decodable, Equatable, Sendable {
         }
         let decodedTurnId = turnId
         guard previousTurns.count <= AidenRemoteProtocol.maxChatPreviousTurns,
-              Set(previousTurns.map(\.turnId)).count == previousTurns.count,
-              !previousTurns.contains(where: { $0.turnId == decodedTurnId }) else {
+            Set(previousTurns.map(\.turnId)).count == previousTurns.count,
+            !previousTurns.contains(where: { $0.turnId == decodedTurnId })
+        else {
             throw AidenRemoteContractError.unsafePayloadField("agentRoster.previousTurns")
         }
         if previousTurns.count > 1 {
             for index in 1..<previousTurns.count {
-                guard AidenRemoteTimestamp.isOrdered(
-                    createdAt: previousTurns[index].startedAt,
-                    updatedAt: previousTurns[index - 1].startedAt
-                ) else {
+                guard
+                    AidenRemoteTimestamp.isOrdered(
+                        createdAt: previousTurns[index].startedAt,
+                        updatedAt: previousTurns[index - 1].startedAt
+                    )
+                else {
                     throw AidenRemoteContractError.unsafePayloadField("agentRoster.previousTurns")
                 }
             }
@@ -2759,9 +2802,10 @@ struct AidenRemoteChatAgentRoster: Decodable, Equatable, Sendable {
         guard agents.count <= 64 else { throw AidenRemoteContractError.payloadTooLarge }
         let agentIDs = Set(agents.map(\.agentId))
         guard agentIDs.count == agents.count,
-              agents.allSatisfy({ agent in
-                  agent.parentAgentId.map(agentIDs.contains) ?? true
-              }) else {
+            agents.allSatisfy({ agent in
+                agent.parentAgentId.map(agentIDs.contains) ?? true
+            })
+        else {
             throw AidenRemoteContractError.unsafePayloadField("agentRoster.agents")
         }
         if values.contains(.unavailableReason) {
@@ -2775,7 +2819,8 @@ struct AidenRemoteChatAgentRoster: Decodable, Equatable, Sendable {
         switch availability {
         case .ready:
             guard unavailableReason == nil,
-                  agents.isEmpty || turnId != nil else {
+                agents.isEmpty || turnId != nil
+            else {
                 throw AidenRemoteContractError.unsafePayloadField("agentRoster.turnId")
             }
         case .unavailable:
@@ -2832,12 +2877,10 @@ struct AidenRemoteSkillCatalogEntry: Decodable, Equatable, Sendable, Identifiabl
         // side lease shapes the host grammar never issued.
         let leaseScalars = Array(invocationId.unicodeScalars)
         let validLeaseFormat =
-            invocationId.hasPrefix("sk1_") && leaseScalars.count == 47 &&
-            leaseScalars.dropFirst(4).allSatisfy { scalar in
-                (scalar.value >= 48 && scalar.value <= 57) ||
-                    (scalar.value >= 65 && scalar.value <= 90) ||
-                    (scalar.value >= 97 && scalar.value <= 122) ||
-                    scalar.value == 95 || scalar.value == 45
+            invocationId.hasPrefix("sk1_") && leaseScalars.count == 47
+            && leaseScalars.dropFirst(4).allSatisfy { scalar in
+                (scalar.value >= 48 && scalar.value <= 57) || (scalar.value >= 65 && scalar.value <= 90)
+                    || (scalar.value >= 97 && scalar.value <= 122) || scalar.value == 95 || scalar.value == 45
             }
         guard validLeaseFormat else {
             throw AidenRemoteContractError.unsafePayloadField("skill.invocationId")
@@ -2885,7 +2928,8 @@ struct AidenRemoteSkillCatalog: Decodable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         skills = try values.decode([AidenRemoteSkillCatalogEntry].self, forKey: .skills)
         guard skills.count <= 500,
-              Set(skills.map(\.invocationId)).count == skills.count else {
+            Set(skills.map(\.invocationId)).count == skills.count
+        else {
             throw AidenRemoteContractError.unsafePayloadField("skillCatalog.skills")
         }
     }
@@ -2897,7 +2941,7 @@ struct AidenRemoteSkillCatalog: Decodable, Equatable, Sendable {
 /// resolves, expands, and binds it to the appended user message exactly like a
 /// desktop slash selection; the client never expands skill content itself.
 struct AidenSkillInvocation: Codable, Equatable, Sendable {
-    let version = 1
+    var version = 1
     let invocationId: String
     let displayName: String
     let source: AidenRemoteSkillSource
@@ -2918,12 +2962,14 @@ struct AidenRemoteDeviceCapabilitiesUpdateRequest: Decodable, Equatable, Sendabl
         let values = try decoder.container(keyedBy: CodingKeys.self)
         accepts = try values.decode([AidenRemoteCapability].self, forKey: .accepts)
         let allowed = Set([
-            AidenRemoteCapability.tasksRead, .agentsRead, .questionsRespond, .skillsInvoke, .appControlsRead, .appControlsRespond,
+            AidenRemoteCapability.tasksRead, .agentsRead, .questionsRespond, .skillsInvoke, .appControlsRead,
+            .appControlsRespond,
         ])
         guard !accepts.isEmpty,
-              accepts.count <= allowed.count,
-              Set(accepts).count == accepts.count,
-              Set(accepts).isSubset(of: allowed) else {
+            accepts.count <= allowed.count,
+            Set(accepts).count == accepts.count,
+            Set(accepts).isSubset(of: allowed)
+        else {
             throw AidenRemoteContractError.unsafePayloadField("accepts")
         }
     }
@@ -2941,9 +2987,10 @@ struct AidenRemoteDeviceCapabilitiesUpdateResponse: Decodable, Equatable, Sendab
         capabilities = try values.decode([AidenRemoteCapability].self, forKey: .capabilities)
         let known = Set(AidenRemoteCapability.phoneNegotiable)
         guard capabilities.count <= known.count,
-              Set(capabilities).count == capabilities.count,
-              Set(capabilities).isSubset(of: known),
-              !capabilities.contains(.botWrite) || capabilities.contains(.botRead) else {
+            Set(capabilities).count == capabilities.count,
+            Set(capabilities).isSubset(of: known),
+            !capabilities.contains(.botWrite) || capabilities.contains(.botRead)
+        else {
             throw AidenRemoteContractError.unsafePayloadField("capabilities")
         }
     }
@@ -3005,13 +3052,14 @@ enum AidenRemotePairing {
             let rawCiphertext = try values.decode(String.self, forKey: .ciphertext)
             let rawTag = try values.decode(String.self, forKey: .tag)
             guard rawSalt.count == 22,
-                  rawNonce.count == 16,
-                  (2...5_462).contains(rawCiphertext.count),
-                  rawTag.count == 22,
-                  let decodedSalt = rawSalt.canonicalBase64URLDecoded,
-                  let decodedNonce = rawNonce.canonicalBase64URLDecoded,
-                  let decodedCiphertext = rawCiphertext.canonicalBase64URLDecoded,
-                  let decodedTag = rawTag.canonicalBase64URLDecoded else {
+                rawNonce.count == 16,
+                (2...5_462).contains(rawCiphertext.count),
+                rawTag.count == 22,
+                let decodedSalt = rawSalt.canonicalBase64URLDecoded,
+                let decodedNonce = rawNonce.canonicalBase64URLDecoded,
+                let decodedCiphertext = rawCiphertext.canonicalBase64URLDecoded,
+                let decodedTag = rawTag.canonicalBase64URLDecoded
+            else {
                 throw AidenManualPairingError.invalidBootstrap
             }
             salt = decodedSalt
@@ -3023,18 +3071,19 @@ enum AidenRemotePairing {
         @discardableResult
         func validated(at now: Date = Date()) throws -> Self {
             guard kind == Self.kindValue,
-                  protocolVersion == AidenRemoteProtocol.version,
-                  sessionId.range(
+                protocolVersion == AidenRemoteProtocol.version,
+                sessionId.range(
                     of: "^pairing_[A-Za-z0-9_-]{32}$",
                     options: .regularExpression
-                  ) != nil,
-                  expiresAt > now,
-                  expiresAt.timeIntervalSince(now) <= 5 * 60,
-                  salt.count == 16,
-                  nonce.count == 12,
-                  !ciphertext.isEmpty,
-                  ciphertext.count <= AidenRemoteProtocol.maxPairingPayloadBytes,
-                  tag.count == 16 else {
+                ) != nil,
+                expiresAt > now,
+                expiresAt.timeIntervalSince(now) <= 5 * 60,
+                salt.count == 16,
+                nonce.count == 12,
+                !ciphertext.isEmpty,
+                ciphertext.count <= AidenRemoteProtocol.maxPairingPayloadBytes,
+                tag.count == 16
+            else {
                 throw AidenManualPairingError.invalidBootstrap
             }
             return self
@@ -3108,26 +3157,31 @@ enum AidenRemotePairing {
                 throw AidenPairingBootstrapError.unsupportedProtocol
             }
             guard !instanceId.isEmpty,
-                  instanceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength else {
+                instanceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength
+            else {
                 throw AidenPairingBootstrapError.invalidInstance
             }
             guard isCanonicalAidenEndpoint(rawEndpoint) else {
                 throw AidenPairingBootstrapError.invalidEndpoint
             }
-            guard serverSpkiSha256.range(
-                of: "^sha256/[A-Za-z0-9+/]{43}=$",
-                options: .regularExpression
-            ) != nil else {
+            guard
+                serverSpkiSha256.range(
+                    of: "^sha256/[A-Za-z0-9+/]{43}=$",
+                    options: .regularExpression
+                ) != nil
+            else {
                 throw AidenPairingBootstrapError.invalidFingerprint
             }
             let encodedFingerprint = String(serverSpkiSha256.dropFirst("sha256/".count))
             guard serverSpkiSha256.hasPrefix("sha256/"),
-                  let fingerprint = Data(base64Encoded: encodedFingerprint),
-                  fingerprint.count == 32 else {
+                let fingerprint = Data(base64Encoded: encodedFingerprint),
+                fingerprint.count == 32
+            else {
                 throw AidenPairingBootstrapError.invalidFingerprint
             }
             guard secret.base64URLDecoded?.count == 32,
-                  secret.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+                secret.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil
+            else {
                 throw AidenPairingBootstrapError.weakSecret
             }
             guard expiresAt > now else { throw AidenPairingBootstrapError.expired }
@@ -3177,10 +3231,11 @@ enum AidenRemotePairing {
                 }
             case .privateCA:
                 guard let value = caCertificateDerBase64,
-                      !value.isEmpty,
-                      let data = Data(base64Encoded: value),
-                      data.count <= AidenRemoteProtocol.maxPairingPayloadBytes,
-                      data.base64EncodedString() == value else {
+                    !value.isEmpty,
+                    let data = Data(base64Encoded: value),
+                    data.count <= AidenRemoteProtocol.maxPairingPayloadBytes,
+                    data.base64EncodedString() == value
+                else {
                     throw AidenPairingPayloadError.invalidCACertificateData
                 }
             }
@@ -3189,7 +3244,8 @@ enum AidenRemotePairing {
 
         var caCertificateDER: Data? {
             guard mode == .privateCA,
-                  let value = caCertificateDerBase64 else { return nil }
+                let value = caCertificateDerBase64
+            else { return nil }
             return Data(base64Encoded: value)
         }
 
@@ -3306,28 +3362,30 @@ enum AidenRemotePairing {
 
         func validated(against bootstrap: PairingBootstrap) throws -> Self {
             guard protocolVersion == AidenRemoteProtocol.version,
-                  !instanceId.isEmpty,
-                  instanceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
-                  !deviceId.isEmpty,
-                  deviceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
-                  instanceId == bootstrap.instanceId,
-                  isCanonicalAidenEndpoint(rawEndpoint),
-                  rawEndpoint == bootstrap.rawEndpoint,
-                  endpoint == bootstrap.endpoint,
-                  endpoint.absoluteString.utf8.count <= AidenRemoteProtocol.maxEndpointLength,
-                  serverSpkiSha256 == bootstrap.serverSpkiSha256,
-                  credential.base64URLDecoded?.count == 32,
-                  credential.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
-                  Set(capabilities).count == capabilities.count,
-                  Set(capabilities).isSubset(of: Set(AidenRemoteCapability.v1Known)),
-                  !capabilities.contains(.botWrite) || capabilities.contains(.botRead) else {
+                !instanceId.isEmpty,
+                instanceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
+                !deviceId.isEmpty,
+                deviceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength,
+                instanceId == bootstrap.instanceId,
+                isCanonicalAidenEndpoint(rawEndpoint),
+                rawEndpoint == bootstrap.rawEndpoint,
+                endpoint == bootstrap.endpoint,
+                endpoint.absoluteString.utf8.count <= AidenRemoteProtocol.maxEndpointLength,
+                serverSpkiSha256 == bootstrap.serverSpkiSha256,
+                credential.base64URLDecoded?.count == 32,
+                credential.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+                Set(capabilities).count == capabilities.count,
+                Set(capabilities).isSubset(of: Set(AidenRemoteCapability.v1Known)),
+                !capabilities.contains(.botWrite) || capabilities.contains(.botRead)
+            else {
                 throw AidenRemoteContractError.invalidPairingExchange
             }
             return self
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case protocolVersion, instanceId, deviceId, credential, capabilities, endpoint, serverSpkiSha256, displayName
+            case protocolVersion, instanceId, deviceId, credential, capabilities, endpoint, serverSpkiSha256,
+                displayName
         }
     }
 
@@ -3343,10 +3401,11 @@ extension String {
 
     var canonicalBase64URLDecoded: Data? {
         guard !isEmpty,
-              unicodeScalars.allSatisfy({ $0.isASCII }),
-              range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
-              count % 4 != 1,
-              let decoded = base64URLDecoded else { return nil }
+            unicodeScalars.allSatisfy({ $0.isASCII }),
+            range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
+            count % 4 != 1,
+            let decoded = base64URLDecoded
+        else { return nil }
         let canonical = decoded.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
@@ -3418,7 +3477,8 @@ private enum AidenBotPrivateResponseValidator {
         "botSession", "botSessionNeedsModel", "botSessionEvents", "botSessionSend",
         "botSessionResume", "botSessionDismiss", "botRoutines", "botRoutineCreate",
         "botRoutineUpdate", "botConnectionRequest", "botPresets", "botPresetCreate",
-        "botSessionCards", "botHandoffs", "botAccessRequests", "botPlans", "botAllowed", "botIssues", "botMessagingDetail", "botMessagingPatch", "botMessagingSettings", "botMessageNotification",
+        "botSessionCards", "botHandoffs", "botAccessRequests", "botPlans", "botAllowed", "botIssues",
+        "botMessagingDetail", "botMessagingPatch", "botMessagingSettings", "botMessageNotification",
     ]
 
     static func validate(_ data: Data, scope: AidenBotPrivateResponseScope) throws {
@@ -3430,7 +3490,7 @@ private enum AidenBotPrivateResponseValidator {
         }
 
         switch scope {
-        case let .root(root):
+        case .root(let root):
             try validate(value, root: root, path: [])
         case .botClassifiedChat:
             try validateChildProjectionFields(value)
@@ -3468,14 +3528,23 @@ private enum AidenBotPrivateResponseValidator {
         if let object = value as? [String: Any] {
             for (key, child) in object {
                 let normalizedKey = normalize(key)
-                if (normalizedPrivateKeys.contains(normalizedKey)
-                    || (root.hasPrefix("botOpenWork") && ["url", "filepath", "sourcepath", "resultpath", "transcript", "rawresponse", "rawentries", "messages", "binding", "bindings", "toolname"].contains(normalizedKey))
-                    || (root.hasPrefix("botWatch") && ["accountid", "resourceid", "serverid", "toolname", "binding", "bindings", "sourceid", "fingerprint"].contains(normalizedKey))
+                if normalizedPrivateKeys.contains(normalizedKey)
+                    || (root.hasPrefix("botOpenWork")
+                        && [
+                            "url", "filepath", "sourcepath", "resultpath", "transcript", "rawresponse", "rawentries",
+                            "messages", "binding", "bindings", "toolname",
+                        ].contains(normalizedKey))
+                    || (root.hasPrefix("botWatch")
+                        && [
+                            "accountid", "resourceid", "serverid", "toolname", "binding", "bindings", "sourceid",
+                            "fingerprint",
+                        ].contains(normalizedKey))
                     || isPrivateChildProjectionKey(normalizedKey)
-                    || (root == "chatSummaries" && chatSummaryForbiddenKeys.contains(normalizedKey))),
-                   !isAllowedKnownIdentityKey(key, root: root, parentPath: path),
-                   !isAllowedRoutineProposalPrompt(key, root: root, object: object),
-                   !isAllowedBotUXKey(key, root: root, object: object, parentPath: path) {
+                    || (root == "chatSummaries" && chatSummaryForbiddenKeys.contains(normalizedKey)),
+                    !isAllowedKnownIdentityKey(key, root: root, parentPath: path),
+                    !isAllowedRoutineProposalPrompt(key, root: root, object: object),
+                    !isAllowedBotUXKey(key, root: root, object: object, parentPath: path)
+                {
                     throw AidenRemoteContractError.unsafePayloadField(key)
                 }
                 try validate(child, root: root, path: path + [key])
@@ -3517,7 +3586,8 @@ private enum AidenBotPrivateResponseValidator {
                 for part in childProjectionPartBytes {
                     let end = offset + part.count
                     guard end <= remainder.count,
-                          remainder[offset..<end].elementsEqual(part) else { continue }
+                        remainder[offset..<end].elementsEqual(part)
+                    else { continue }
                     reachable.insert(end)
                 }
             }
@@ -3529,9 +3599,9 @@ private enum AidenBotPrivateResponseValidator {
     private static func normalize(_ key: String) -> String {
         let scalars = key.unicodeScalars.filter { scalar in
             switch scalar.value {
-            case 0x2D, 0x2E, 0x5F, // -, ., _
-                 0x0009...0x000D, 0x0020, 0x00A0, 0x1680,
-                 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
+            case 0x2D, 0x2E, 0x5F,  // -, ., _
+                0x0009...0x000D, 0x0020, 0x00A0, 0x1680,
+                0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
                 return false
             default:
                 return true
@@ -3584,8 +3654,9 @@ private enum AidenBotPrivateResponseValidator {
     ) -> Bool {
         // A waiting question's `header` is the card's short label, not an HTTP header.
         if key == "header",
-           ["botSession", "botSessionNeedsModel", "botSessionEvents"].contains(root),
-           Array(parentPath.suffix(3)) == ["question", "questions", "[]"] {
+            ["botSession", "botSessionNeedsModel", "botSessionEvents"].contains(root),
+            Array(parentPath.suffix(3)) == ["question", "questions", "[]"]
+        {
             return true
         }
         if key == "reasoning", root == "regularChat", parentPath == ["messages", "[]"] {
@@ -3596,8 +3667,12 @@ private enum AidenBotPrivateResponseValidator {
             return parentPath.isEmpty
                 || ["act.response.result", "notOpen.result"].contains((parentPath + [key]).joined(separator: "."))
         }
-        if key == "prompt", (root == "botWatch" && parentPath.isEmpty
-            || root == "botWatches" && parentPath == ["watches", "[]"]) { return true }
+        if key == "prompt",
+            root == "botWatch" && parentPath.isEmpty
+                || root == "botWatches" && parentPath == ["watches", "[]"]
+        {
+            return true
+        }
         if key == "result", root == "botWatchTest", parentPath.isEmpty { return true }
         if key == "result" {
             if root == "botOpenWork", parentPath == ["items", "[]", "completion"] { return true }
@@ -3711,10 +3786,12 @@ struct AidenChatMessagesWindow: Decodable, Equatable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .chatId, in: values, debugDescription: "Expected a chat ID.")
         }
         guard !revision.isEmpty, revision.utf8.count <= AidenRemoteProtocol.maxIdentifierLength else {
-            throw DecodingError.dataCorruptedError(forKey: .revision, in: values, debugDescription: "Expected a chat revision.")
+            throw DecodingError.dataCorruptedError(
+                forKey: .revision, in: values, debugDescription: "Expected a chat revision.")
         }
         guard messages.count <= Self.maximumLimit,
-              Set(messages.map(\.id)).count == messages.count else {
+            Set(messages.map(\.id)).count == messages.count
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .messages,
                 in: values,
@@ -3752,7 +3829,8 @@ struct AidenChatMessagesWindow: Decodable, Equatable, Sendable {
         let botId = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .botId)
         if let botId {
             guard bounded(botId, AidenRemoteProtocol.maxBotIdentifierLength),
-                  AidenChat.isPathSafeOpaqueIdentifier(botId) else {
+                AidenChat.isPathSafeOpaqueIdentifier(botId)
+            else {
                 throw invalid(.botId, "Expected a path-safe Bot ID.")
             }
         }
@@ -3765,7 +3843,8 @@ struct AidenChatMessagesWindow: Decodable, Equatable, Sendable {
         let providerId = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .providerId)
         let modelId = try aidenDecodeOptionalNonNull(String.self, from: values, forKey: .modelId)
         guard (providerId == nil) == (modelId == nil) else {
-            throw invalid(providerId == nil ? .providerId : .modelId, "providerId and modelId must be supplied together.")
+            throw invalid(
+                providerId == nil ? .providerId : .modelId, "providerId and modelId must be supplied together.")
         }
         if let providerId, !bounded(providerId, 256) { throw invalid(.providerId, "Expected a bounded provider ID.") }
         if let modelId, !bounded(modelId, 512) { throw invalid(.modelId, "Expected a bounded model ID.") }
@@ -4018,10 +4097,12 @@ struct AidenRemoteTimestamp: Decodable, Equatable, Sendable {
     }
 
     static func isOrdered(createdAt: Self, updatedAt: Self) -> Bool {
-        guard let comparison = AidenStrictRFC3339Date.compare(
-            updatedAt.rawValue,
-            createdAt.rawValue
-        ) else {
+        guard
+            let comparison = AidenStrictRFC3339Date.compare(
+                updatedAt.rawValue,
+                createdAt.rawValue
+            )
+        else {
             return false
         }
         return comparison >= 0
@@ -4036,7 +4117,8 @@ private enum AidenStrictRFC3339Date {
     }
 
     private static let pattern = try! NSRegularExpression(
-        pattern: #"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"#
+        pattern:
+            #"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"#
     )
 
     static func date(from value: String) -> Date? {
@@ -4045,7 +4127,8 @@ private enum AidenStrictRFC3339Date {
 
     static func compare(_ left: String, _ right: String) -> Int? {
         guard let left = parsed(from: left),
-              let right = parsed(from: right) else {
+            let right = parsed(from: right)
+        else {
             return nil
         }
         if left.epochSecond != right.epochSecond {
@@ -4070,27 +4153,30 @@ private enum AidenStrictRFC3339Date {
     private static func parsed(from value: String) -> Parsed? {
         let range = NSRange(value.startIndex..<value.endIndex, in: value)
         guard let match = pattern.firstMatch(in: value, options: [], range: range),
-              match.range.location == range.location,
-              match.range.length == range.length else {
+            match.range.location == range.location,
+            match.range.length == range.length
+        else {
             return nil
         }
 
         func capture(_ index: Int) -> String? {
             let captureRange = match.range(at: index)
             guard captureRange.location != NSNotFound,
-                  let swiftRange = Range(captureRange, in: value) else {
+                let swiftRange = Range(captureRange, in: value)
+            else {
                 return nil
             }
             return String(value[swiftRange])
         }
 
         guard let year = capture(1).flatMap(Int.init),
-              let month = capture(2).flatMap(Int.init),
-              let day = capture(3).flatMap(Int.init),
-              let hour = capture(4).flatMap(Int.init),
-              let minute = capture(5).flatMap(Int.init),
-              let second = capture(6).flatMap(Int.init),
-              let offset = capture(8) else {
+            let month = capture(2).flatMap(Int.init),
+            let day = capture(3).flatMap(Int.init),
+            let hour = capture(4).flatMap(Int.init),
+            let minute = capture(5).flatMap(Int.init),
+            let second = capture(6).flatMap(Int.init),
+            let offset = capture(8)
+        else {
             return nil
         }
 
@@ -4100,10 +4186,11 @@ private enum AidenStrictRFC3339Date {
             31, 31, 30, 31, 30, 31,
         ]
         guard (1...12).contains(month),
-              (1...daysInMonth[month - 1]).contains(day),
-              (0...23).contains(hour),
-              (0...59).contains(minute),
-              (0...59).contains(second) else {
+            (1...daysInMonth[month - 1]).contains(day),
+            (0...23).contains(hour),
+            (0...59).contains(minute),
+            (0...59).contains(second)
+        else {
             return nil
         }
 
@@ -4151,8 +4238,8 @@ private enum AidenStrictRFC3339Date {
     }
 }
 
-private extension JSONDecoder.DateDecodingStrategy {
-    static let strictRFC3339 = custom { decoder in
+extension JSONDecoder.DateDecodingStrategy {
+    fileprivate static let strictRFC3339 = custom { decoder in
         let container = try decoder.singleValueContainer()
         let value = try container.decode(String.self)
         if let date = AidenStrictRFC3339Date.date(from: value) { return date }
@@ -4294,7 +4381,8 @@ struct AidenApprovalSchedule: Codable, Equatable, Sendable {
         permission = try values.decode(Permission.self, forKey: .permission)
         let connectors = try values.decode([String].self, forKey: .connectors)
         guard connectors.count <= Self.connectorLimit,
-              connectors.allSatisfy({ Self.isSafeText($0, limit: Self.connectorNameLimit) }) else {
+            connectors.allSatisfy({ Self.isSafeText($0, limit: Self.connectorNameLimit) })
+        else {
             throw AidenRemoteContractError.unsafePayloadField("schedule.connectors")
         }
         self.connectors = connectors
@@ -4306,7 +4394,8 @@ struct AidenApprovalSchedule: Codable, Equatable, Sendable {
         modelName = try Self.optionalText(values, .modelName, limit: Self.modelNameLimit)
         prompt = try Self.optionalText(values, .prompt, limit: Self.contentLimit, multiline: true)
         script = try Self.optionalText(values, .script, limit: Self.contentLimit, multiline: true)
-        let matchesMode = mode == .llm
+        let matchesMode =
+            mode == .llm
             ? script == nil
             : prompt == nil && providerName == nil && modelName == nil
         guard matchesMode else { throw AidenRemoteContractError.unsafePayloadField("schedule.mode") }
@@ -4379,8 +4468,9 @@ struct AidenApprovalSchedule: Codable, Equatable, Sendable {
     static func isSafeText(_ value: String, limit: Int, multiline: Bool = false) -> Bool {
         let length = value.utf16.count
         guard length > 0, length <= limit,
-              let first = value.unicodeScalars.first, let last = value.unicodeScalars.last,
-              !isJavaScriptWhitespace(first.value), !isJavaScriptWhitespace(last.value) else { return false }
+            let first = value.unicodeScalars.first, let last = value.unicodeScalars.last,
+            !isJavaScriptWhitespace(first.value), !isJavaScriptWhitespace(last.value)
+        else { return false }
         return !value.unicodeScalars.contains { isUnsafeScalar($0.value, multiline: multiline) }
     }
 
@@ -4411,8 +4501,8 @@ struct AidenApprovalSchedule: Codable, Equatable, Sendable {
     static func utcInstant(_ value: String) -> Date? {
         let bytes = Array(value.utf8)
         guard bytes.count == 20 || (22...30).contains(bytes.count),
-              bytes[4] == UInt8(ascii: "-"), bytes[7] == UInt8(ascii: "-"), bytes[10] == UInt8(ascii: "T"),
-              bytes[13] == UInt8(ascii: ":"), bytes[16] == UInt8(ascii: ":"), bytes.last == UInt8(ascii: "Z")
+            bytes[4] == UInt8(ascii: "-"), bytes[7] == UInt8(ascii: "-"), bytes[10] == UInt8(ascii: "T"),
+            bytes[13] == UInt8(ascii: ":"), bytes[16] == UInt8(ascii: ":"), bytes.last == UInt8(ascii: "Z")
         else { return nil }
         func number(_ range: Range<Int>) -> Int? {
             var result = 0
@@ -4423,7 +4513,7 @@ struct AidenApprovalSchedule: Codable, Equatable, Sendable {
             return result
         }
         guard let year = number(0..<4), let month = number(5..<7), let day = number(8..<10),
-              let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19)
+            let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19)
         else { return nil }
         var fractionDigits = 0..<0
         if bytes.count > 20 {
@@ -4432,15 +4522,16 @@ struct AidenApprovalSchedule: Codable, Equatable, Sendable {
         }
         // Hour 24 needs every fraction digit zero, as in `Date.parse`.
         guard let fraction = number(fractionDigits),
-              (1...12).contains(month), (1...31).contains(day), (0...24).contains(hour),
-              (0...59).contains(minute), (0...59).contains(second),
-              hour < 24 || (minute == 0 && second == 0 && fraction == 0)
+            (1...12).contains(month), (1...31).contains(day), (0...24).contains(hour),
+            (0...59).contains(minute), (0...59).contains(second),
+            hour < 24 || (minute == 0 && second == 0 && fraction == 0)
         else { return nil }
         // Like `Date.parse`, keep milliseconds and drop finer digits.
         var milliseconds = 0
         for offset in 0..<3 {
             let index = fractionDigits.lowerBound + offset
-            milliseconds = milliseconds * 10 + (index < fractionDigits.upperBound ? Int(bytes[index] - UInt8(ascii: "0")) : 0)
+            milliseconds =
+                milliseconds * 10 + (index < fractionDigits.upperBound ? Int(bytes[index] - UInt8(ascii: "0")) : 0)
         }
         let seconds = daysFromCivil(year: year, month: month, day: day) * 86_400 + hour * 3_600 + minute * 60 + second
         return Date(timeIntervalSince1970: Double(seconds) + Double(milliseconds) / 1_000)
@@ -4596,8 +4687,10 @@ struct AidenRemoteRunSnapshot: Decodable, Equatable, Sendable {
         runId = try values.decode(String.self, forKey: .runId)
         chatId = try values.decode(String.self, forKey: .chatId)
         reason = try boundedString(values, forKey: .reason, maxLength: 32, field: "reason", required: true)!
-        replyText = try boundedString(values, forKey: .replyText, maxLength: 32_768, field: "replyText", allowEmpty: true)
-        replyReasoning = try boundedString(values, forKey: .replyReasoning, maxLength: 32_768, field: "replyReasoning", allowEmpty: true)
+        replyText = try boundedString(
+            values, forKey: .replyText, maxLength: 32_768, field: "replyText", allowEmpty: true)
+        replyReasoning = try boundedString(
+            values, forKey: .replyReasoning, maxLength: 32_768, field: "replyReasoning", allowEmpty: true)
         timeline = try decodeOptionalNonNull(values, AidenGenerationTimeline.self, forKey: .timeline)
         guard timeline?.isRendererSafe != false else { throw AidenRemoteContractError.unsafePayloadField("timeline") }
         state = try boundedString(values, forKey: .state, maxLength: 32, field: "state")
@@ -4607,10 +4700,12 @@ struct AidenRemoteRunSnapshot: Decodable, Equatable, Sendable {
         if values.contains(.pendingQuestionIds) {
             _ = try values.decode([String].self, forKey: .pendingQuestionIds)
         }
-        approvals = values.contains(.approvals)
+        approvals =
+            values.contains(.approvals)
             ? try values.decode([AidenRemoteRunApproval].self, forKey: .approvals)
             : []
-        questions = values.contains(.questions)
+        questions =
+            values.contains(.questions)
             ? try values.decode([AidenRemoteRunQuestion].self, forKey: .questions)
             : []
         nextSequence = try values.decode(Int.self, forKey: .nextSequence)
@@ -4834,7 +4929,9 @@ private struct AidenAppControlsInvalidation: Decodable {
         try assertKnownKeys(dynamic, allowed: ["revision"])
         let values = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
         revision = try values.decode(Int.self, forKey: AidenDynamicCodingKey(stringValue: "revision")!)
-        guard (0...AidenRemoteProtocol.maxSafeInteger).contains(revision) else { throw AidenRemoteContractError.invalidSequence }
+        guard (0...AidenRemoteProtocol.maxSafeInteger).contains(revision) else {
+            throw AidenRemoteContractError.invalidSequence
+        }
     }
 }
 
@@ -4850,10 +4947,8 @@ extension AidenRemoteProtocol {
     /// ASCII letters, digits, `-`, `.`, `:` or `_`.
     static func isSafeIdentifierScalar(_ scalar: Unicode.Scalar) -> Bool {
         let code = scalar.value
-        return (48...57).contains(code) ||
-            (65...90).contains(code) ||
-            (97...122).contains(code) ||
-            code == 45 || code == 46 || code == 58 || code == 95
+        return (48...57).contains(code) || (65...90).contains(code) || (97...122).contains(code) || code == 45
+            || code == 46 || code == 58 || code == 95
     }
 }
 
@@ -5078,9 +5173,9 @@ enum AidenPushSeal {
 
     static func open(key: SymmetricKey, kind: String, sealed: String) -> AidenPushPreview? {
         guard key.bitCount == 256,
-              !sealed.isEmpty, sealed.count <= maxSealedChars,
-              let combined = Data(base64Encoded: sealed),
-              combined.count >= 28
+            !sealed.isEmpty, sealed.count <= maxSealedChars,
+            let combined = Data(base64Encoded: sealed),
+            combined.count >= 28
         else {
             return nil
         }

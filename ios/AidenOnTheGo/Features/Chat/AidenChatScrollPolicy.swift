@@ -355,12 +355,13 @@ final class AidenTranscriptFollowController {
         distanceFromBottom = metrics.distanceFromBottom
         if nearBottom != isNearBottom { isNearBottom = nearBottom }
         let isAtBottom = AidenChatScrollPolicy.isAtBottom(distanceFromBottom: metrics.distanceFromBottom)
-        handle(.contentScrolled(
-            isAtBottom: isAtBottom,
-            isUserScrolling: metrics.isUserInteracting,
-            movedAwayFromBottom: metrics.movedAwayFromBottom,
-            wasNearBottom: wasNearBottom
-        ))
+        handle(
+            .contentScrolled(
+                isAtBottom: isAtBottom,
+                isUserScrolling: metrics.isUserInteracting,
+                movedAwayFromBottom: metrics.movedAwayFromBottom,
+                wasNearBottom: wasNearBottom
+            ))
         if metrics.isUserInteracting || metrics.movedAwayFromBottom {
             bottomArrivalGeneration &+= 1
         } else if isAtBottom, !wasNearBottom, !latch.isFollowing {
@@ -383,7 +384,8 @@ final class AidenTranscriptFollowController {
         Task { @MainActor [weak self] in
             await settle()
             guard let self, generation == self.bottomArrivalGeneration, !self.latch.isFollowing,
-                  self.isNearBottom else { return }
+                self.isNearBottom
+            else { return }
             self.handle(.contentScrolled(isAtBottom: true, isUserScrolling: false, wasNearBottom: true))
         }
     }
@@ -437,7 +439,8 @@ final class AidenTranscriptFollowController {
             guard animates else { return }
             await self.animationSettle()
             guard !Task.isCancelled, generation == self.followGeneration, self.latch.isFollowing, !self.transcriptFits,
-                  !AidenChatScrollPolicy.isAtBottom(distanceFromBottom: self.distanceFromBottom) else { return }
+                !AidenChatScrollPolicy.isAtBottom(distanceFromBottom: self.distanceFromBottom)
+            else { return }
             perform(false)
         }
     }

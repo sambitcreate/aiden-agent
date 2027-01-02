@@ -59,13 +59,17 @@ final class AidenForeignRunObserver {
         var currencyInputs: @MainActor (AidenRemoteRequestContext) -> CurrencyInputs
         var isRemoved: @MainActor () -> Bool
         var hasActiveStream: @MainActor () -> Bool
-        var openEventStream: @MainActor (AidenRemoteRequestContext, AidenForeignRunProjection?) throws -> AsyncThrowingStream<AidenRemoteRunEvent, Error>
+        var openEventStream:
+            @MainActor (AidenRemoteRequestContext, AidenForeignRunProjection?) throws -> AsyncThrowingStream<
+                AidenRemoteRunEvent, Error
+            >
         var handleCredentialRevocation: @MainActor (Error, AidenRemoteRequestContext) async -> Bool
         var reconcileChat: @MainActor (AidenRemoteRequestContext) async -> Bool
         var bumpTranscriptGeneration: @MainActor () -> Void
         var onGoLive: @MainActor (AidenForeignRunProjection, AidenRemoteRequestContext) async -> Void
         var onPublishUpdate: @MainActor (AidenForeignRunProjection, Bool, AidenRemoteRequestContext) -> Void
-        var onPerformEffect: @MainActor (AidenForeignRunProjection.Effect, String, AidenRemoteRequestContext) async -> Bool
+        var onPerformEffect:
+            @MainActor (AidenForeignRunProjection.Effect, String, AidenRemoteRequestContext) async -> Bool
         var onReconnectExhaustedLive: @MainActor (String, AidenRemoteRequestContext) async -> Void
         var onFlushBeforeQuietEnd: @MainActor () -> Void
         var onEndedQuietlyLive: @MainActor (AidenRemoteRunEndState?, Bool) -> Void
@@ -314,7 +318,7 @@ final class AidenForeignRunObserver {
                 // A reply is already live here; check again soon after it ends.
                 idleProbes = 0
                 continue
-            case let .attach(context):
+            case .attach(let context):
                 if attachTask != nil {
                     idleProbes = 0
                     continue
@@ -378,7 +382,7 @@ final class AidenForeignRunObserver {
                         continue
                     case .stop:
                         return
-                    case let .endedBeforeAttach(runId):
+                    case .endedBeforeAttach(let runId):
                         let isNewRun = runId != accountedRunId
                         if !isNewRun {
                             // The newest retained run is one already accounted
@@ -406,8 +410,9 @@ final class AidenForeignRunObserver {
                     return
                 }
                 guard isCurrent(generation: activeGeneration, context: context, host: host) else { return }
-                if case let .server(statusCode, _)? = error as? AidenRemoteClientError,
-                   statusCode < 500 {
+                if case .server(let statusCode, _)? = error as? AidenRemoteClientError,
+                    statusCode < 500
+                {
                     // No retained run (run_gone), or this device may not see it.
                     let neverFound = projection == nil
                     if statusCode == 404, neverFound, await retryAnnouncedRun() { continue attach }
@@ -423,7 +428,8 @@ final class AidenForeignRunObserver {
             }
             reconnects += 1
             guard reconnects <= Self.maxReconnects,
-                  isCurrent(generation: activeGeneration, context: context, host: host) else { break }
+                isCurrent(generation: activeGeneration, context: context, host: host)
+            else { break }
             try? await reconnectSleep(.seconds(reconnects))
         }
         guard activeGeneration == generation, !host.isRemoved() else { return }
@@ -456,7 +462,7 @@ final class AidenForeignRunObserver {
             return current.isEnded ? .endedBeforeAttach(runId: current.runId) : .keepObserving
         }
         var flushesText = true
-        if case let .content(content) = event.kind {
+        if case .content(let content) = event.kind {
             flushesText = content.type != .textDelta && content.type != .heartbeat
         }
         host.onPublishUpdate(current, flushesText, context)
@@ -487,8 +493,9 @@ final class AidenForeignRunObserver {
         settleTask = Task { [weak self] in
             try? await sleep(Self.settleInterval)
             guard !Task.isCancelled, let self,
-                  self.isCurrent(generation: activeGeneration, context: context, host: host),
-                  let current = self.projection, !current.isEnded else { return }
+                self.isCurrent(generation: activeGeneration, context: context, host: host),
+                let current = self.projection, !current.isEnded
+            else { return }
             await self.goLive(current, context: context, host: host)
         }
     }
@@ -557,7 +564,8 @@ final class AidenForeignRunObserver {
                     return
                 }
                 guard let self,
-                      !self.isRecoveryFenced(inputs: host.currencyInputs(context)) else { return }
+                    !self.isRecoveryFenced(inputs: host.currencyInputs(context))
+                else { return }
                 host.bumpTranscriptGeneration()
                 if await host.reconcileChat(context) {
                     guard !self.isRecoveryFenced(inputs: host.currencyInputs(context)) else { return }

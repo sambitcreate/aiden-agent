@@ -43,26 +43,30 @@ enum AidenVisualViewerMessage: Equatable, Sendable {
 
     static func parse(_ body: Any) -> AidenVisualViewerMessage? {
         guard let object = body as? [String: Any],
-              let type = object["type"] as? String else { return nil }
+            let type = object["type"] as? String
+        else { return nil }
         switch type {
         case "ready":
             return .ready
         case "resize":
             // A JavaScript boolean bridges as an NSNumber too; only a number counts.
             guard let number = object["height"] as? NSNumber,
-                  CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+                CFGetTypeID(number) != CFBooleanGetTypeID()
+            else { return nil }
             let height = number.doubleValue
             guard height.isFinite, height > 0, height <= maximumReportedHeight else { return nil }
             return .resize(CGFloat(height))
         case "prompt":
             guard let raw = object["text"] as? String,
-                  raw.utf16.count <= maximumPromptCharacters * 4 else { return nil }
+                raw.utf16.count <= maximumPromptCharacters * 4
+            else { return nil }
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, text.count <= maximumPromptCharacters else { return nil }
             return .prompt(text)
         case "openUrl":
             guard let raw = object["url"] as? String,
-                  let url = externalURL(raw) else { return nil }
+                let url = externalURL(raw)
+            else { return nil }
             return .openURL(url)
         default:
             return nil
@@ -72,17 +76,18 @@ enum AidenVisualViewerMessage: Equatable, Sendable {
     /// An absolute https URL with a host and no user info, or nil.
     static func externalURL(_ raw: String) -> URL? {
         guard !raw.isEmpty, raw.utf8.count <= maximumURLLength,
-              !raw.unicodeScalars.contains(where: { scalar in
-                  scalar.properties.isWhitespace
-                      || scalar.properties.generalCategory == .control
-                      || scalar.properties.generalCategory == .format
-              }),
-              let components = URLComponents(string: raw),
-              components.scheme?.lowercased() == "https",
-              let host = components.host, !host.isEmpty,
-              components.user == nil,
-              components.password == nil,
-              let url = components.url else { return nil }
+            !raw.unicodeScalars.contains(where: { scalar in
+                scalar.properties.isWhitespace
+                    || scalar.properties.generalCategory == .control
+                    || scalar.properties.generalCategory == .format
+            }),
+            let components = URLComponents(string: raw),
+            components.scheme?.lowercased() == "https",
+            let host = components.host, !host.isEmpty,
+            components.user == nil,
+            components.password == nil,
+            let url = components.url
+        else { return nil }
         return url
     }
 
@@ -286,7 +291,8 @@ struct AidenInlineVisualState: Equatable, Sendable {
         switch message {
         case .resize(let raw):
             guard phase == .rendering || phase == .live,
-                  let clamped = AidenInlineVisualHeight.clamp(raw) else { return }
+                let clamped = AidenInlineVisualHeight.clamp(raw)
+            else { return }
             height = clamped
             reportedThisPage = true
         case .ready:
@@ -584,9 +590,11 @@ actor AidenVisualDocumentCache {
         if let root {
             self.root = root
         } else {
-            let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+            let caches =
+                fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
                 ?? fileManager.temporaryDirectory
-            self.root = caches
+            self.root =
+                caches
                 .appending(path: "AidenOnTheGo", directoryHint: .isDirectory)
                 .appending(path: "VisualDocuments-v1", directoryHint: .isDirectory)
         }
@@ -596,8 +604,9 @@ actor AidenVisualDocumentCache {
     func store(_ html: String, for key: Key) -> Bool {
         let data = Data(html.utf8)
         guard !data.isEmpty,
-              data.count <= AidenRemoteProtocol.maxVisualDocumentBytes,
-              data.count <= maximumBytes else { return false }
+            data.count <= AidenRemoteProtocol.maxVisualDocumentBytes,
+            data.count <= maximumBytes
+        else { return false }
         let directory = instanceDirectory(key.instanceId)
         let url = directory.appending(path: key.fileName)
         do {
@@ -619,20 +628,22 @@ actor AidenVisualDocumentCache {
     func load(_ key: Key) -> String? {
         let url = instanceDirectory(key.instanceId).appending(path: key.fileName)
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
-              let size = (attributes[.size] as? NSNumber)?.intValue,
-              size > 0, size <= AidenRemoteProtocol.maxVisualDocumentBytes,
-              let data = try? Data(contentsOf: url),
-              let html = String(data: data, encoding: .utf8) else { return nil }
+            let size = (attributes[.size] as? NSNumber)?.intValue,
+            size > 0, size <= AidenRemoteProtocol.maxVisualDocumentBytes,
+            let data = try? Data(contentsOf: url),
+            let html = String(data: data, encoding: .utf8)
+        else { return nil }
         try? fileManager.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
         return html
     }
 
     /// Whether any document from this paired Mac is saved.
     func hasDocuments(instanceId: String) -> Bool {
-        let files = (try? fileManager.contentsOfDirectory(
-            at: instanceDirectory(instanceId),
-            includingPropertiesForKeys: nil
-        )) ?? []
+        let files =
+            (try? fileManager.contentsOfDirectory(
+                at: instanceDirectory(instanceId),
+                includingPropertiesForKeys: nil
+            )) ?? []
         return files.contains { $0.pathExtension == "html" }
     }
 
@@ -662,13 +673,14 @@ actor AidenVisualDocumentCache {
             let files = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
             for file in files {
                 guard let attributes = try? fileManager.attributesOfItem(atPath: file.path) else { continue }
-                entries.append(Entry(
-                    directoryName: directory.lastPathComponent,
-                    fileName: file.lastPathComponent,
-                    url: file,
-                    usedAt: attributes[.modificationDate] as? Date ?? .distantPast,
-                    size: (attributes[.size] as? NSNumber)?.intValue ?? 0
-                ))
+                entries.append(
+                    Entry(
+                        directoryName: directory.lastPathComponent,
+                        fileName: file.lastPathComponent,
+                        url: file,
+                        usedAt: attributes[.modificationDate] as? Date ?? .distantPast,
+                        size: (attributes[.size] as? NSNumber)?.intValue ?? 0
+                    ))
             }
         }
         entries.sort { lhs, rhs in

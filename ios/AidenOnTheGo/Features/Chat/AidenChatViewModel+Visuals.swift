@@ -9,7 +9,8 @@ extension AidenChatViewModel {
     /// saved documents keeps them openable; a live answer always decides.
     var supportsVisualViewer: Bool {
         guard !isReadOnlyFixture, !isRemoved,
-              coordinator.isLive(owner) else { return false }
+            coordinator.isLive(owner)
+        else { return false }
         if let server = ownerServer { return server.supportsChatVisualViewer }
         return hasSavedVisualDocuments
     }
@@ -34,7 +35,8 @@ extension AidenChatViewModel {
             String(localized: "This visual can't be opened right now.")
         )
         guard supportsVisualViewer,
-              let context = liveOwner else { return unavailable }
+            let context = liveOwner
+        else { return unavailable }
         let key = AidenVisualDocumentCache.Key(
             instanceId: instanceId,
             deviceId: context.deviceId,
@@ -56,7 +58,8 @@ extension AidenChatViewModel {
             if await coordinator.handleCredentialRevocation(error, context: context) { return unavailable }
             guard !isRemoved, coordinator.isLive(context) else { return unavailable }
             if AidenVisualDocumentLoad.fallsBackToCache(after: error),
-               let cached = await visualDocumentCache.load(key) {
+                let cached = await visualDocumentCache.load(key)
+            {
                 return .cached(cached)
             }
             return .failed(AidenVisualDocumentLoad.failureMessage(for: error))

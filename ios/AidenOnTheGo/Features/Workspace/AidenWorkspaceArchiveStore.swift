@@ -19,7 +19,8 @@ final class AidenWorkspaceArchiveStore {
         hasAcknowledgedDeviceOnlyArchive = defaults.bool(forKey: Self.disclosureKey)
 
         if let data = defaults.data(forKey: Self.snapshotKey),
-           let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data)
+        {
             workspaceIDsByInstance = snapshot.workspaceIDsByInstance.reduce(into: [:]) { result, entry in
                 result[entry.key] = Set(entry.value.filter { !$0.isEmpty })
             }
@@ -53,8 +54,9 @@ final class AidenWorkspaceArchiveStore {
 
     func unarchive(workspaceID: String, instanceID: String?) {
         guard let instanceID, !instanceID.isEmpty,
-              var workspaceIDs = workspaceIDsByInstance[instanceID],
-              workspaceIDs.remove(workspaceID) != nil else { return }
+            var workspaceIDs = workspaceIDsByInstance[instanceID],
+            workspaceIDs.remove(workspaceID) != nil
+        else { return }
         if workspaceIDs.isEmpty {
             workspaceIDsByInstance.removeValue(forKey: instanceID)
         } else {
@@ -74,7 +76,8 @@ final class AidenWorkspaceArchiveStore {
 
     func prune(instanceID: String?, validWorkspaceIDs: Set<String>) {
         guard let instanceID, !instanceID.isEmpty,
-              let current = workspaceIDsByInstance[instanceID] else { return }
+            let current = workspaceIDsByInstance[instanceID]
+        else { return }
         let pruned = current.intersection(validWorkspaceIDs)
         guard pruned != current else { return }
         if pruned.isEmpty {

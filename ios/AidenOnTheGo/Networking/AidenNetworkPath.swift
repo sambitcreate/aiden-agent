@@ -74,7 +74,7 @@ struct AidenNetworkRouteSignature: Equatable, Sendable {
 /// listeners.
 @MainActor
 final class AidenInterfaceSwitchDebouncer {
-    static let defaultDelay: Duration = .milliseconds(500)
+    nonisolated static let defaultDelay: Duration = .milliseconds(500)
 
     private let delay: Duration
     private let sleep: @MainActor (Duration) async throws -> Void
@@ -428,7 +428,10 @@ struct AidenStreamNetworkRecovery {
                 return true
             }
             group.addTask { @MainActor in
-                do { try await path.waitUntil(available: false); return false } catch { return nil }
+                do {
+                    try await path.waitUntil(available: false)
+                    return false
+                } catch { return nil }
             }
             defer { group.cancelAll() }
             while let result = await group.next() {
