@@ -509,3 +509,116 @@ test("searchChatMessages preserves per-codepoint folding parity under Lithuanian
     );
   }
 });
+
+test("searchChatMessages matches reference Markdown image and link stripping on edge cases", () => {
+  const chat: Chat = {
+    id: "chat-md-link-edges",
+    title: "Markdown Link Edges",
+    createdAt: 1_000,
+    updatedAt: 3_000,
+    messages: [
+      {
+        id: "m-edge-1",
+        role: "assistant",
+        content: [
+          "Empty image ![]() and empty link []() stay faithful.",
+          "Nested image link: prefix[![nested-alt](https://example.com/nested.png)](https://example.com/nested-url)suffix.",
+          "Double bracket link: [[](https://example.com/double-open) and empty URL [empty-url-label]().",
+          "Unclosed brackets: [unclosed-link and ![unclosed-img and [plain-bracket] followed by text.",
+          "Unclosed URL at newline: [broken-a](https://example.com/no-close\n[after-newline](https://example.com/hidden-after)",
+          "Image interrupted by newline: ![img-a]( ![img-b\n](https://example.com/hidden-img-b) tail.",
+          "Unclosed URL at EOF: [eof-label](https://example.com/eof-unclosed",
+        ].join("\n"),
+        createdAt: 1_000,
+      },
+      {
+        id: "m-edge-2",
+        role: "assistant",
+        content: "Adjacent ![a](u1)![b](u2)[first](u3)[second](u4) and ![foo ![bar](u5)",
+        createdAt: 2_000,
+      },
+    ],
+  };
+
+  const queries = [
+    "![]()",
+    "[]()",
+    "empty image   and empty link []()",
+    "prefix suffix",
+    "nested-alt",
+    "nested.png",
+    "nested-url",
+    "[ and empty url empty-url-label.",
+    "double-open",
+    "[unclosed-link",
+    "![unclosed-img",
+    "[plain-bracket]",
+    "[broken-a](https://example.com/no-close",
+    "after-newline",
+    "hidden-after",
+    "![img-a](  tail.",
+    "hidden-img-b",
+    "[eof-label](https://example.com/eof-unclosed",
+    "adjacent   firstsecond and  ",
+    "u1",
+    "u2",
+    "u3",
+    "u4",
+    "u5",
+  ];
+
+  for (const query of queries) {
+    const expected = referenceSearchChatMessages(chat, query);
+    assert.deepEqual(searchChatMessages(chat, query), expected, `cold mismatch for ${query}`);
+    assert.deepEqual(searchChatMessages(chat, query), expected, `warm mismatch for ${query}`);
+  }
+});
+
+test("searchChatMessages strips Markdown links in linear time with 40,000 trailing unclosed brackets", () => {
+  const trailingOpenBrackets = "[".repeat(40_000);
+  const trailingImageBrackets = "![".repeat(40_000);
+  const unclosedUrlLines = "![a](\n".repeat(10_000) + ")";
+  const chat: Chat = {
+    id: "chat-linear-link-scan",
+    title: "Linear Link Scan",
+    createdAt: 1_000,
+    updatedAt: 3_000,
+    messages: [
+      {
+        id: "m-trailing-open",
+        role: "assistant",
+        content: `Lead [visible-one](https://example.com/hidden-one) ${trailingOpenBrackets} tail-one`,
+        createdAt: 1_000,
+      },
+      {
+        id: "m-trailing-image-open",
+        role: "assistant",
+        content: `Lead [visible-two](https://example.com/hidden-two) ${trailingImageBrackets} tail-two`,
+        createdAt: 2_000,
+      },
+      {
+        id: "m-unclosed-url-lines",
+        role: "assistant",
+        content: `Lead [visible-three](https://example.com/hidden-three) ${unclosedUrlLines} tail-three`,
+        createdAt: 3_000,
+      },
+    ],
+  };
+
+  const cpuStart = process.cpuUsage();
+  assert.equal(searchChatMessages(chat, "visible-one").totalMatches, 1);
+  assert.equal(searchChatMessages(chat, "hidden-one").totalMatches, 0);
+  assert.equal(searchChatMessages(chat, "tail-one").totalMatches, 1);
+  assert.equal(searchChatMessages(chat, "visible-two").totalMatches, 1);
+  assert.equal(searchChatMessages(chat, "hidden-two").totalMatches, 0);
+  assert.equal(searchChatMessages(chat, "tail-two").totalMatches, 1);
+  assert.equal(searchChatMessages(chat, "visible-three").totalMatches, 1);
+  assert.equal(searchChatMessages(chat, "hidden-three").totalMatches, 0);
+  assert.equal(searchChatMessages(chat, "tail-three").totalMatches, 1);
+  const cpuDelta = process.cpuUsage(cpuStart);
+  const cpuMs = (cpuDelta.user + cpuDelta.system) / 1_000;
+  assert.ok(
+    cpuMs < 500,
+    `Expected linear Markdown link/image scan over 40k unclosed brackets to use < 500ms CPU, used ${cpuMs.toFixed(1)}ms`,
+  );
+});
