@@ -124,6 +124,276 @@ struct AidenDockNotice: Equatable {
     let symbol: String
 }
 
+/// Quiet 2-second grace policy before surfacing a transient reconnect banner.
+/// Manual retries ("Try Again") and terminal offline / needs-pairing states
+/// bypass the grace immediately so the user never waits on an explicit action.
+struct AidenReconnectGracePolicy: Equatable, Sendable {
+    static let defaultGraceDuration: TimeInterval = 2.0
+
+    let graceDuration: TimeInterval
+    private(set) var connectingSince: Date?
+    private(set) var isManualRetry = false
+
+    init(graceDuration: TimeInterval = defaultGraceDuration) {
+        self.graceDuration = max(0, graceDuration)
+    }
+
+    mutating func update(
+        for state: AidenRemoteConnectionState,
+        at now: Date = Date(),
+        manualRetry: Bool = false
+    ) {
+        switch state {
+        case .connected:
+            connectingSince = nil
+            isManualRetry = false
+        case .connecting:
+            if connectingSince == nil {
+                connectingSince = now
+            }
+            if manualRetry {
+                isManualRetry = true
+            }
+        case .offline, .needsPairing:
+            connectingSince = nil
+            isManualRetry = false
+        }
+    }
+
+    func shouldShowBanner(for state: AidenRemoteConnectionState, at now: Date = Date()) -> Bool {
+        switch state {
+        case .connected:
+            return false
+        case .offline, .needsPairing:
+            return true
+        case .connecting:
+            if isManualRetry { return true }
+            guard let since = connectingSince else { return false }
+            return now.timeIntervalSince(since) >= graceDuration
+        }
+    }
+
+    /// How long remains in the quiet grace window while `.connecting`, or `nil`
+    /// when the banner is already eligible or no timer is needed.
+    func remainingGrace(for state: AidenRemoteConnectionState, at now: Date = Date()) -> TimeInterval? {
+        guard state == .connecting, !isManualRetry, let since = connectingSince else { return nil }
+        let remaining = graceDuration - now.timeIntervalSince(since)
+        return remaining > 0 ? remaining : nil
+    }
+}
+
+/// Connection/status pill displayed above the composer in `AidenChatDock`.
+struct AidenDockBannerModel: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case reconnecting
+        case failed
+        case signInFailed
+    }
+
+    enum Action: Equatable, Sendable {
+        case retry
+        case pairAgain
+    }
+
+    let kind: Kind
+    let machineName: String
+    let detail: String?
+
+    init(kind: Kind, machineName: String, detail: String? = nil) {
+        self.kind = kind
+        self.machineName = machineName
+        self.detail = Self.sanitizedDetail(detail)
+    }
+
+    /// Builds a banner from a host connection state once `gracePolicy` allows it,
+    /// returning `nil` while connected or still inside the quiet reconnect grace.
+    init?(
+        state: AidenRemoteConnectionState,
+        machineName: String,
+        gracePolicy: AidenReconnectGracePolicy,
+        now: Date = Date()
+    ) {
+        guard gracePolicy.shouldShowBanner(for: state, at: now) else { return nil }
+        self.machineName = machineName
+        switch state {
+        case .connected:
+            return nil
+        case .connecting:
+            self.kind = .reconnecting
+            self.detail = nil
+        case .offline(let message):
+            self.kind = .failed
+            self.detail = Self.sanitizedDetail(message)
+        case .needsPairing:
+            self.kind = .signInFailed
+            self.detail = nil
+        }
+    }
+
+    var title: String {
+        switch kind {
+        case .reconnecting: String(localized: "Reconnecting to \(machineName)…")
+        case .failed: String(localized: "Couldn’t connect to \(machineName)")
+        case .signInFailed: String(localized: "Couldn’t sign in to \(machineName)")
+        }
+    }
+
+    var actionTitle: String? {
+        switch kind {
+        case .reconnecting: nil
+        case .failed: String(localized: "Try Again")
+        case .signInFailed: String(localized: "Pair Again")
+        }
+    }
+
+    var primaryAction: Action? {
+        switch kind {
+        case .reconnecting: nil
+        case .failed: .retry
+        case .signInFailed: .pairAgain
+        }
+    }
+
+    var systemImage: String {
+        switch kind {
+        case .reconnecting: "arrow.triangle.2.circlepath"
+        case .failed: "exclamationmark.circle.fill"
+        case .signInFailed: "key.fill"
+        }
+    }
+
+    /// Strips internal Apple/Cocoa/CFError prefixes and drops raw domain/HTTP
+    /// strings so only calm plain-English detail appears in the dock pill.
+    static func sanitizedDetail(_ raw: String?) -> String? {
+        guard var candidate = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !candidate.isEmpty
+        else {
+            return nil
+        }
+
+        let strippedPrefixes = [
+            "The operation couldn’t be completed.",
+            "The operation couldn't be completed.",
+            "The operation couldn’t be completed:",
+            "The operation couldn't be completed:",
+        ]
+        for prefix in strippedPrefixes {
+            if candidate.lowercased().hasPrefix(prefix.lowercased()) {
+                candidate = String(candidate.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        guard !candidate.isEmpty else { return nil }
+
+        // Reject raw error domains, codes, and prefixes that duplicate the banner title.
+        let lowercased = candidate.lowercased()
+        let rejectedSubstrings = [
+            "nserror",
+            "errordomain",
+            "kcferrordomain",
+            "cferrordomain",
+            "nsurlerrordomain",
+            "nsposixerrordomain",
+            "aidenremoteclienterror",
+            "the operation couldn",
+        ]
+        if rejectedSubstrings.contains(where: { lowercased.contains($0) }) {
+            return nil
+        }
+        if candidate.hasPrefix("Couldn’t")
+            || candidate.hasPrefix("Couldn't")
+            || candidate.hasPrefix("The server returned HTTP ") {
+            return nil
+        }
+        return candidate
+    }
+}
+
+/// Reusable high-contrast 44pt Liquid Glass (and Reduce Transparency safe)
+/// status pill displayed above the composer for transient reconnects, offline
+/// errors, or pairing recovery.
+struct AidenDockBannerPill: View {
+    @Environment(\.aidenPalette) private var palette
+    let banner: AidenDockBannerModel
+    var onAction: ((AidenDockBannerModel.Action) -> Void)? = nil
+
+    private var iconTint: Color {
+        switch banner.kind {
+        case .reconnecting: palette.secondary
+        case .failed: palette.dangerText
+        case .signInFailed: palette.warningText
+        }
+    }
+
+    private var isInteractive: Bool {
+        banner.primaryAction != nil && onAction != nil
+    }
+
+    var body: some View {
+        Group {
+            if let action = banner.primaryAction, let onAction {
+                Button {
+                    onAction(action)
+                } label: {
+                    pillContent
+                }
+                .buttonStyle(AidenPressStyle(scale: 0.98))
+            } else {
+                pillContent
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(banner.title)
+        .accessibilityValue(banner.detail ?? "")
+        .accessibilityHint(banner.actionTitle ?? "")
+        .accessibilityIdentifier("aiden.dock.banner")
+    }
+
+    private var pillContent: some View {
+        HStack(spacing: AidenSpacing.s) {
+            if banner.kind == .reconnecting {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: banner.systemImage)
+                    .font(.subheadline)
+                    .foregroundStyle(iconTint)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(banner.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(1)
+                if let detail = banner.detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            if let actionTitle = banner.actionTitle, isInteractive {
+                Spacer(minLength: AidenSpacing.s)
+                Text(actionTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, AidenSpacing.l)
+        .padding(.vertical, AidenSpacing.s)
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+        .aidenChromeGlass(isInteractive: isInteractive, in: Capsule())
+        .contentShape(Capsule())
+    }
+}
+
 /// What a chat says while its machine has revoked this phone. The machine's chats
 /// stay until nothing shows them, so leaving is what removes them.
 struct AidenRevokedMachineNotice: Equatable {
@@ -207,6 +477,8 @@ struct AidenChatDock: View {
     private let session: AidenComposerSession
     private let config: AidenComposerConfig
     private let actions: AidenDockActions
+    private let banner: AidenDockBannerModel?
+    private let onBannerAction: ((AidenDockBannerModel.Action) -> Void)?
     @Environment(\.aidenReduceMotion) private var reduceMotion
     private let slots: AidenDockSlots
 
@@ -215,17 +487,25 @@ struct AidenChatDock: View {
         session: AidenComposerSession,
         config: AidenComposerConfig,
         actions: AidenDockActions,
-        slots: AidenDockSlots = AidenDockSlots()
+        slots: AidenDockSlots = AidenDockSlots(),
+        banner: AidenDockBannerModel? = nil,
+        onBannerAction: ((AidenDockBannerModel.Action) -> Void)? = nil
     ) {
         self.content = content
         self.session = session
         self.config = config
         self.actions = actions
         self.slots = slots
+        self.banner = banner
+        self.onBannerAction = onBannerAction
     }
 
     var body: some View {
         VStack(spacing: AidenSpacing.s) {
+            if let banner {
+                AidenDockBannerPill(banner: banner, onAction: onBannerAction)
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
+            }
             slots.above()
             slots.footer()
             if content.keepsComposer, let notice = content.notice {
@@ -242,6 +522,7 @@ struct AidenChatDock: View {
             }
         }
         .aidenAnimation(.change, value: content.keepsComposer)
+        .aidenAnimation(.fade, value: banner)
         .padding(.horizontal, AidenSpacing.l)
         .padding(.vertical, AidenSpacing.s)
         .onChange(of: content) { previous, current in

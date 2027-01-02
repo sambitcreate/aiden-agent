@@ -1070,6 +1070,155 @@ final class AidenChatDockTests: XCTestCase {
         )
     }
 
+    // MARK: - Reconnect Grace, Sanitized Banner & Focus Restore
+
+    func testReconnectGracePolicyStaysQuietForTwoSecondsUnlessManualRetryOrTerminal() {
+        var policy = AidenReconnectGracePolicy()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        policy.update(for: .connecting, at: t0)
+        XCTAssertFalse(policy.shouldShowBanner(for: .connecting, at: t0))
+        XCTAssertFalse(policy.shouldShowBanner(for: .connecting, at: t0.addingTimeInterval(1.9)))
+        let remaining = policy.remainingGrace(for: .connecting, at: t0.addingTimeInterval(0.5))
+        XCTAssertEqual(try XCTUnwrap(remaining), 1.5, accuracy: 0.01)
+
+        XCTAssertTrue(policy.shouldShowBanner(for: .connecting, at: t0.addingTimeInterval(2.0)))
+        XCTAssertNil(policy.remainingGrace(for: .connecting, at: t0.addingTimeInterval(2.0)))
+
+        // Manual retry ("Try Again") surfaces immediately without waiting 2 seconds.
+        policy.update(for: .connected, at: t0.addingTimeInterval(3.0))
+        XCTAssertFalse(policy.shouldShowBanner(for: .connected, at: t0.addingTimeInterval(3.0)))
+        policy.update(for: .connecting, at: t0.addingTimeInterval(4.0), manualRetry: true)
+        XCTAssertTrue(policy.shouldShowBanner(for: .connecting, at: t0.addingTimeInterval(4.0)))
+        XCTAssertNil(policy.remainingGrace(for: .connecting, at: t0.addingTimeInterval(4.0)))
+
+        // Terminal states always surface immediately.
+        XCTAssertTrue(policy.shouldShowBanner(for: .offline(message: "Mac asleep"), at: t0))
+        XCTAssertTrue(policy.shouldShowBanner(for: .needsPairing, at: t0))
+    }
+
+    func testDockBannerSanitizesRawNSErrorAndCFErrorDomainsWhileKeepingPlainEnglish() {
+        XCTAssertEqual(
+            AidenDockBannerModel.sanitizedDetail("Your Mac appears to be asleep."),
+            "Your Mac appears to be asleep."
+        )
+        XCTAssertEqual(
+            AidenDockBannerModel.sanitizedDetail("The operation couldn’t be completed. Your Mac is unreachable."),
+            "Your Mac is unreachable."
+        )
+        XCTAssertEqual(
+            AidenDockBannerModel.sanitizedDetail("The operation couldn't be completed. Check your Wi-Fi."),
+            "Check your Wi-Fi."
+        )
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail(nil))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("   \n  "))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("The operation couldn’t be completed. (NSURLErrorDomain error -1009.)"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("kCFErrorDomainCFNetwork error 2"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("NSError domain=NSPOSIXErrorDomain code=61"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("The server returned HTTP 503"))
+        XCTAssertNil(AidenDockBannerModel.sanitizedDetail("Couldn’t connect to Studio"))
+
+        var policy = AidenReconnectGracePolicy()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        policy.update(for: .connecting, at: t0)
+        XCTAssertNil(
+            AidenDockBannerModel(state: .connecting, machineName: "Studio", gracePolicy: policy, now: t0.addingTimeInterval(1.0)),
+            "Banner must stay hidden inside 2s reconnect grace"
+        )
+        let afterGrace = AidenDockBannerModel(
+            state: .connecting,
+            machineName: "Studio",
+            gracePolicy: policy,
+            now: t0.addingTimeInterval(2.1)
+        )
+        XCTAssertEqual(afterGrace?.kind, .reconnecting)
+        XCTAssertNil(afterGrace?.primaryAction)
+
+        let offline = AidenDockBannerModel(
+            state: .offline(message: "The operation couldn't be completed. (NSURLErrorDomain error -1009.)"),
+            machineName: "Studio",
+            gracePolicy: policy,
+            now: t0
+        )
+        XCTAssertEqual(offline?.kind, .failed)
+        XCTAssertNil(offline?.detail)
+        XCTAssertEqual(offline?.primaryAction, .retry)
+        XCTAssertEqual(offline?.actionTitle, "Try Again")
+
+        let needsPairing = AidenDockBannerModel(
+            state: .needsPairing,
+            machineName: "Studio",
+            gracePolicy: policy,
+            now: t0
+        )
+        XCTAssertEqual(needsPairing?.kind, .signInFailed)
+        XCTAssertEqual(needsPairing?.primaryAction, .pairAgain)
+        XCTAssertEqual(needsPairing?.actionTitle, "Pair Again")
+    }
+
+    func testDockBannerPillRendersAtFullHitTargetAndDispatchesAction() throws {
+        var received: [AidenDockBannerModel.Action] = []
+        let banner = AidenDockBannerModel(kind: .failed, machineName: "Studio", detail: "Check Wi-Fi")
+        let window = try show(
+            AidenChatDock(
+                content: .composer(busy: false),
+                session: AidenComposerSession(voice: AidenComposerFakeVoice()),
+                config: .chat(model: nil),
+                actions: AidenDockActions(),
+                banner: banner,
+                onBannerAction: { received.append($0) }
+            )
+        )
+        defer { close(window) }
+
+        XCTAssertTrue(runMainLoop(until: { self.element(banner.title, in: window) != nil }))
+        let pill = try XCTUnwrap(element(banner.title, in: window))
+        XCTAssertGreaterThanOrEqual(pill.accessibilityFrame.height, 44)
+        XCTAssertTrue(pill.accessibilityActivate())
+        XCTAssertTrue(runMainLoop(until: { received == [.retry] }))
+    }
+
+    func testAttachmentFocusRestoreCapturesFocusAndDefersAcrossFileImporter() {
+        var state = AidenAttachmentFocusRestoreState()
+        state.overlayWillPresent(wasFocused: true)
+        XCTAssertTrue(state.overlayDismissed(restoresFocus: true))
+        XCTAssertFalse(state.overlayDismissed(restoresFocus: true), "Restore fires at most once")
+
+        // When focus was off before opening, dismissing does not raise the keyboard.
+        state.overlayWillPresent(wasFocused: false)
+        XCTAssertFalse(state.overlayDismissed(restoresFocus: true))
+
+        // When restoresFocus is disabled, dismissing stays unfocused.
+        state.overlayWillPresent(wasFocused: true)
+        XCTAssertFalse(state.overlayDismissed(restoresFocus: false))
+
+        // File importer handoff: overlay dismisses while importer opens, then importer finishes and restores focus.
+        state.overlayWillPresent(wasFocused: true)
+        state.fileImporterWillPresent()
+        XCTAssertFalse(state.overlayDismissed(restoresFocus: true), "Must not restore while file importer is active")
+        XCTAssertTrue(state.fileImporterFinished(restoresFocus: true, overlayStillPresented: false))
+        XCTAssertFalse(state.fileImporterFinished(restoresFocus: true, overlayStillPresented: false))
+    }
+
+    func testSessionSheetLayoutClampsFittedHeightCleanly() {
+        XCTAssertEqual(
+            AidenSessionSheetLayout.fittedHeight(contentHeight: 20, chromeHeight: 40),
+            AidenSessionSheetLayout.minimumDetentHeight
+        )
+        XCTAssertEqual(
+            AidenSessionSheetLayout.fittedHeight(contentHeight: 220, chromeHeight: 72),
+            292
+        )
+        XCTAssertEqual(
+            AidenSessionSheetLayout.fittedHeight(contentHeight: 900, chromeHeight: 72),
+            AidenSessionSheetLayout.maximumDetentHeight
+        )
+        let twoActions = AidenSessionSheetLayout.estimatedHeight(actionCount: 2, chromeHeight: 72)
+        let fiveActions = AidenSessionSheetLayout.estimatedHeight(actionCount: 5, chromeHeight: 72)
+        XCTAssertGreaterThan(fiveActions, twoActions)
+        XCTAssertLessThanOrEqual(fiveActions, AidenSessionSheetLayout.maximumDetentHeight)
+    }
+
     private func approval(kind: AidenApprovalKind) -> AidenPendingApproval {
         AidenPendingApproval(
             id: "approval",
