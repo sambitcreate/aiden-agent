@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { DurableJobService, type DurableJobRuntime } from "./service.js";
+import type { CorruptJobRowWarning } from "./store.js";
 import { DurableJobWorker } from "./worker.js";
 import { checkpoint, deferred, evidence, fixture, input } from "./test-fixture.js";
 
@@ -198,4 +201,89 @@ test("started worker disarms timers when idle, wakes immediately on enqueue, and
   const wake = f.store.nextWakeState();
   assert.ok(wake.wakeAt !== null && wake.wakeAt > wake.now);
   assert.deepEqual(errors, []);
+});
+
+test("worker executes healthy jobs queued behind a damaged row without error loops", async (t) => {
+  const warnings: CorruptJobRowWarning[] = [];
+  const f = fixture(t, 3, {
+    onCorruptRow: (warning) => {
+      warnings.push(warning);
+    },
+  });
+  const errors: unknown[] = [];
+  const executed: string[] = [];
+  const runtime: DurableJobRuntime = {
+    validateInput: async () => undefined,
+    acquire: async (job) => {
+      let current = evidence("not_started");
+      return {
+        evidence: async () => current,
+        appendInput: async (context) => {
+          context.beforeCommit();
+          return { ...checkpoint, inputMessageId: job.input.messageId };
+        },
+        execute: async (context) => {
+          context.beforeEffect();
+          executed.push(job.input.chatId);
+          current = evidence("completed");
+          return current;
+        },
+        close: async () => undefined,
+      };
+    },
+  };
+  const service = new DurableJobService(f.store, runtime);
+  const worker = new DurableJobWorker(service, (error) => errors.push(error));
+  t.after(async () => {
+    await worker.stop();
+  });
+
+  const damaged = await service.enqueue(
+    { ...input, chatId: "chat-damaged", messageId: "msg-damaged", turnId: "turn-damaged" },
+    "actor",
+    "damaged",
+  );
+  const raw = new DatabaseSync(path.join(f.root, "jobs-v1.sqlite"));
+  t.after(() => raw.close());
+  raw
+    .prepare("UPDATE jobs SET data=? WHERE id=?")
+    .run(JSON.stringify({ ...damaged, version: 2 }), damaged.id);
+
+  // First healthy job runs via tick() despite the lower-rowid damaged row ahead of it.
+  const firstHealthy = await service.enqueue(
+    { ...input, chatId: "chat-healthy-1", messageId: "msg-healthy-1", turnId: "turn-healthy-1" },
+    "actor",
+    "healthy-1",
+  );
+  await worker.tick();
+  assert.equal(f.store.get(firstHealthy.id).state, "succeeded");
+
+  // Starting the worker runs newly enqueued healthy jobs and disarms cleanly when only the damaged row remains.
+  let claims = 0;
+  const origClaim = f.store.claim.bind(f.store);
+  f.store.claim = (owner) => {
+    claims += 1;
+    return origClaim(owner);
+  };
+
+  worker.start();
+  const secondHealthy = await service.enqueue(
+    { ...input, chatId: "chat-healthy-2", messageId: "msg-healthy-2", turnId: "turn-healthy-2" },
+    "actor",
+    "healthy-2",
+  );
+  const deadline = Date.now() + 2_000;
+  while (f.store.get(secondHealthy.id).state !== "succeeded") {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for second healthy job.");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+
+  const claimsAfterDone = claims;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(claims, claimsAfterDone, "worker does not spin when only a damaged row remains");
+  assert.equal(f.store.nextWakeState().wakeAt, null);
+  assert.deepEqual(executed, ["chat-healthy-1", "chat-healthy-2"]);
+  assert.deepEqual(errors, []);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].id, damaged.id);
 });

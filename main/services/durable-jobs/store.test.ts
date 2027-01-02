@@ -12,7 +12,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { JobError, LEASE_MS, JOB_LIMITS } from "./contract.js";
-import { DurableJobStore } from "./store.js";
+import { DurableJobStore, type CorruptJobRowWarning } from "./store.js";
 import { checkpoint, evidence, fixture, input } from "./test-fixture.js";
 
 const code = (expected: JobError["code"]) => (error: unknown) =>
@@ -698,5 +698,244 @@ test("read-only queries avoid SQLite writes until a lease crosses expiry", (t) =
   assert.equal(
     (raw.prepare("SELECT clock FROM metadata WHERE id=1").get() as { clock: number }).clock,
     1_000 + LEASE_MS + 10,
+  );
+});
+
+test("damaged job rows ahead of healthy jobs are skipped in scans, deduplicated in warnings, and stay fail-closed on direct access", (t) => {
+  const warnings: CorruptJobRowWarning[] = [];
+  const f = fixture(t, 3, {
+    onCorruptRow: (warning) => {
+      warnings.push(warning);
+    },
+  });
+
+  const damagedSchema = f.store.enqueue(
+    {
+      ...input,
+      chatId: "chat-damaged-schema",
+      messageId: "msg-damaged-schema",
+      turnId: "turn-damaged-schema",
+    },
+    "actor",
+    "damaged-schema",
+  );
+  const damagedMismatch = f.store.enqueue(
+    {
+      ...input,
+      chatId: "chat-damaged-mismatch",
+      messageId: "msg-damaged-mismatch",
+      turnId: "turn-damaged-mismatch",
+    },
+    "actor",
+    "damaged-mismatch",
+  );
+  const healthy = f.store.enqueue(
+    { ...input, chatId: "chat-healthy", messageId: "msg-healthy", turnId: "turn-healthy" },
+    "actor",
+    "healthy",
+  );
+
+  const raw = new DatabaseSync(path.join(f.root, "jobs-v1.sqlite"));
+  t.after(() => raw.close());
+  const badSchemaPayload = JSON.stringify({ ...damagedSchema, version: 2 });
+  raw.prepare("UPDATE jobs SET data=? WHERE id=?").run(badSchemaPayload, damagedSchema.id);
+  raw
+    .prepare("UPDATE jobs SET data=? WHERE id=?")
+    .run(
+      JSON.stringify({ ...damagedMismatch, revision: damagedMismatch.revision + 5 }),
+      damagedMismatch.id,
+    );
+
+  // Steady-state nextWakeState remains strictly read-only even when damaged rows are present.
+  const versionBefore = (raw.prepare("PRAGMA data_version").get() as { data_version: number })
+    .data_version;
+  f.failWrites(true);
+  const wake = f.store.nextWakeState();
+  assert.equal(wake.wakeAt, wake.now);
+  assert.equal(
+    (raw.prepare("PRAGMA data_version").get() as { data_version: number }).data_version,
+    versionBefore,
+  );
+  f.failWrites(false);
+
+  // Claim skips both lower-rowid damaged rows and claims the healthy job.
+  const claimed = f.store.claim("worker-1");
+  assert.ok(claimed);
+  assert.equal(claimed.job.id, healthy.id);
+  assert.equal(f.store.claim("worker-2"), null);
+
+  // Warnings were emitted once per unchanged (id, revision) across nextWakeState + claim scans.
+  assert.equal(warnings.length, 2);
+  assert.deepEqual(
+    [...warnings]
+      .sort((a, b) => a.chatId.localeCompare(b.chatId))
+      .map((w) => ({
+        id: w.id,
+        chatId: w.chatId,
+        state: w.state,
+        revision: w.revision,
+        operation: w.operation,
+        reason: w.reason,
+      })),
+    [
+      {
+        id: damagedMismatch.id,
+        chatId: "chat-damaged-mismatch",
+        state: "admitting",
+        revision: damagedMismatch.revision,
+        operation: "nextWakeState",
+        reason: "JobError(unsafe)",
+      },
+      {
+        id: damagedSchema.id,
+        chatId: "chat-damaged-schema",
+        state: "admitting",
+        revision: damagedSchema.revision,
+        operation: "nextWakeState",
+        reason: "JobError(invalid)",
+      },
+    ],
+  );
+
+  // Repeated scans of the same unchanged corrupt rows do not emit duplicate warnings.
+  f.store.nextWakeState();
+  f.store.claim("worker-3");
+  assert.equal(warnings.length, 2);
+
+  // Updating a corrupt row's revision emits a fresh warning on the next scan.
+  raw
+    .prepare("UPDATE jobs SET revision=? WHERE id=?")
+    .run(damagedSchema.revision + 1, damagedSchema.id);
+  f.store.nextWakeState();
+  assert.equal(warnings.length, 3);
+  assert.equal(warnings[2].id, damagedSchema.id);
+  assert.equal(warnings[2].revision, damagedSchema.revision + 1);
+
+  // Forensic evidence remains intact and one_unresolved_chat still blocks duplicate work in the damaged chat.
+  const preserved = raw.prepare("SELECT data FROM jobs WHERE id=?").get(damagedSchema.id) as {
+    data: string;
+  };
+  assert.equal(preserved.data, badSchemaPayload);
+  assert.throws(
+    () =>
+      f.store.enqueue(
+        {
+          ...input,
+          chatId: "chat-damaged-schema",
+          messageId: "msg-new-in-damaged-chat",
+          turnId: "turn-new-in-damaged-chat",
+        },
+        "actor",
+        "new-key-damaged-chat",
+      ),
+    code("conflict"),
+  );
+
+  // Direct single-row operations on damaged rows remain strictly fail-closed.
+  assert.throws(() => f.store.get(damagedSchema.id), code("invalid"));
+  assert.throws(() => f.store.get(damagedMismatch.id), code("unsafe"));
+  assert.throws(
+    () => f.store.reconcile(damagedSchema.id, damagedSchema.revision + 1),
+    code("invalid"),
+  );
+  assert.throws(
+    () =>
+      f.store.control({
+        actor: "actor",
+        key: "cancel-damaged",
+        jobId: damagedSchema.id,
+        expectedRevision: damagedSchema.revision + 1,
+        action: "cancel",
+      }),
+    code("invalid"),
+  );
+  assert.throws(
+    () =>
+      f.store.enqueue(
+        {
+          ...input,
+          chatId: "chat-damaged-schema",
+          messageId: "msg-damaged-schema",
+          turnId: "turn-damaged-schema",
+        },
+        "actor",
+        "damaged-schema",
+      ),
+    code("invalid"),
+  );
+});
+
+test("invalid JSON job rows are isolated during scans and callback faults do not abort claiming", (t) => {
+  const warnings: CorruptJobRowWarning[] = [];
+  const f = fixture(t, 3, {
+    onCorruptRow: (warning) => {
+      warnings.push(warning);
+      throw new Error("diagnostic sink failed");
+    },
+  });
+
+  const damaged = f.store.enqueue(
+    { ...input, chatId: "chat-bad-json", messageId: "msg-bad-json", turnId: "turn-bad-json" },
+    "actor",
+    "bad-json",
+  );
+  const healthy = f.store.enqueue(
+    { ...input, chatId: "chat-good", messageId: "msg-good", turnId: "turn-good" },
+    "actor",
+    "good",
+  );
+
+  const raw = new DatabaseSync(path.join(f.root, "jobs-v1.sqlite"));
+  t.after(() => raw.close());
+  // Drop expression indexes on the test fixture DB to simulate on-disk invalid JSON in jobs.data.
+  raw.exec("DROP INDEX unique_input_message; DROP INDEX unique_logical_turn;");
+  raw.prepare("UPDATE jobs SET data=? WHERE id=?").run("{not-valid-json", damaged.id);
+
+  const wake = f.store.nextWakeState();
+  assert.equal(wake.wakeAt, wake.now);
+  const claimed = f.store.claim("worker-1");
+  assert.ok(claimed);
+  assert.equal(claimed.job.id, healthy.id);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].id, damaged.id);
+  assert.match(warnings[0].reason, /^SyntaxError:/u);
+
+  // Direct read on the invalid JSON row still fails closed with SyntaxError.
+  assert.throws(() => f.store.get(damaged.id), SyntaxError);
+});
+
+test("applyControl ignores malformed JSON in unrelated control rows while failing closed on direct replay", (t) => {
+  const f = fixture(t);
+  const healthy = f.store.enqueue(input, "actor", "healthy");
+
+  const raw = new DatabaseSync(path.join(f.root, "jobs-v1.sqlite"));
+  t.after(() => raw.close());
+  raw
+    .prepare("INSERT INTO controls(actor,key,digest,response) VALUES(?,?,?,?)")
+    .run("other-actor", "corrupt-control", "0".repeat(64), "{malformed-json");
+
+  const paused = f.store.control({
+    actor: "actor",
+    key: "pause-healthy",
+    jobId: healthy.id,
+    expectedRevision: healthy.revision,
+    action: "pause",
+  });
+  assert.equal(paused.state, "pause_requested");
+
+  // Replaying a corrupt control's own idempotency key still fails closed.
+  raw
+    .prepare("UPDATE controls SET response=? WHERE actor=? AND key=?")
+    .run("{malformed-json", "actor", "pause-healthy");
+  assert.throws(
+    () =>
+      f.store.control({
+        actor: "actor",
+        key: "pause-healthy",
+        jobId: healthy.id,
+        expectedRevision: healthy.revision,
+        action: "pause",
+      }),
+    SyntaxError,
   );
 });

@@ -58,6 +58,14 @@ export interface JobControl {
   expectedRevision: number;
   action: DurableJobAction;
 }
+export interface CorruptJobRowWarning {
+  id: string;
+  chatId: string;
+  state: string;
+  revision: number;
+  operation: "nextWakeState" | "claim";
+  reason: string;
+}
 
 /** Single-host ledger. No production instance is constructed by this slice. */
 export class DurableJobStore {
@@ -66,6 +74,7 @@ export class DurableJobStore {
   private readonly rootIdentity: { dev: number; ino: number };
   private readonly fileIdentity: { dev: number; ino: number };
   private readonly listeners = new Set<() => void>();
+  private readonly reportedCorruptRows = new Map<string, unknown>();
   private closed = false;
 
   constructor(
@@ -75,6 +84,7 @@ export class DurableJobStore {
       now?: () => number;
       maxConcurrent?: number;
       beforeCommit?: () => void;
+      onCorruptRow?: (warning: CorruptJobRowWarning) => void;
     },
   ) {
     identifier(options.profileId);
@@ -184,18 +194,25 @@ export class DurableJobStore {
       let earliestLease: number | null = null;
       let hasUnleasedClaimable = false;
       for (const row of rows) {
-        const job = this.snapshot(row);
+        const job = this.decodeScanRow(row, "nextWakeState");
+        if (
+          typeof row.lease_until === "number" &&
+          Number.isSafeInteger(row.lease_until) &&
+          row.lease_until > now
+        ) {
+          activeLeased += 1;
+          if (earliestLease === null || row.lease_until < earliestLease) {
+            earliestLease = row.lease_until;
+          }
+          continue;
+        }
+        if (!job) continue;
         const claimable =
           job.pendingReconciliation ||
           job.state === "queued" ||
           job.state === "admitting" ||
           job.state === "running";
-        if (row.lease_until !== null && row.lease_until > now) {
-          activeLeased += 1;
-          if (earliestLease === null || row.lease_until < earliestLease) {
-            earliestLease = row.lease_until;
-          }
-        } else if (claimable) {
+        if (claimable) {
           hasUnleasedClaimable = true;
         }
       }
@@ -335,6 +352,54 @@ export class DurableJobStore {
     )
       throw new JobError("unsafe");
     return job;
+  }
+  private formatCorruptRowReason(error: SyntaxError | JobError): string {
+    if (error instanceof JobError) {
+      return error.message === error.code
+        ? `JobError(${error.code})`
+        : `JobError(${error.code}): ${error.message}`;
+    }
+    return `${error.name}: ${error.message}`;
+  }
+  private reportCorruptRow(
+    row: Row,
+    operation: "nextWakeState" | "claim",
+    error: SyntaxError | JobError,
+  ): void {
+    const id = String(row.id);
+    if (
+      this.reportedCorruptRows.has(id) &&
+      Object.is(this.reportedCorruptRows.get(id), row.revision)
+    ) {
+      return;
+    }
+    this.reportedCorruptRows.set(id, row.revision);
+    if (!this.options.onCorruptRow) return;
+    try {
+      this.options.onCorruptRow({
+        id,
+        chatId: String(row.chat_id),
+        state: String(row.state),
+        revision: row.revision,
+        operation,
+        reason: this.formatCorruptRowReason(error),
+      });
+    } catch {
+      // Diagnostic callback faults must not abort job scans.
+    }
+  }
+  private decodeScanRow(row: Row, operation: "nextWakeState" | "claim"): DurableJobSnapshot | null {
+    try {
+      const job = this.snapshot(row);
+      this.reportedCorruptRows.delete(row.id);
+      return job;
+    } catch (error) {
+      if (!(error instanceof SyntaxError || error instanceof JobError)) {
+        throw error;
+      }
+      this.reportCorruptRow(row, operation, error);
+      return null;
+    }
   }
   private save(
     job: DurableJobSnapshot,
@@ -480,7 +545,8 @@ export class DurableJobStore {
         )
         .all(now) as unknown as Row[];
       for (const row of rows) {
-        const job = this.snapshot(row);
+        const job = this.decodeScanRow(row, "claim");
+        if (!job) continue;
         if (
           !job.pendingReconciliation &&
           job.state !== "queued" &&
@@ -658,7 +724,7 @@ export class DurableJobStore {
           (
             this.db
               .prepare(
-                "SELECT count(*) AS n FROM controls JOIN jobs ON jobs.id=json_extract(controls.response, '$.id') WHERE jobs.state NOT IN ('succeeded','cancelled')",
+                "SELECT count(*) AS n FROM controls JOIN jobs ON jobs.id = CASE WHEN json_valid(controls.response) THEN json_extract(controls.response, '$.id') END WHERE jobs.state NOT IN ('succeeded','cancelled')",
               )
               .get() as {
               n: number;
