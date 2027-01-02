@@ -65,6 +65,23 @@ import java.util.UUID
 /** Cancel on the Setting up worktree row: the message goes back to the composer, unsent. */
 private class AidenNewWorktreeCanceled : Exception("Worktree setup canceled.")
 
+/** A staging composer attachment before its remote reference arrives; its phase lives in the states map. */
+data class AidenStagingAttachment(val id: String, val name: String, val isImage: Boolean)
+
+/** What the Composable knows about a picked item before preparation starts. */
+data class AidenStagingAttachmentDraft(val name: String, val isImage: Boolean)
+
+private class AidenStagingRecord(
+    val id: String,
+    val name: String,
+    val isImage: Boolean,
+    val prepare: suspend () -> AidenAttachmentUpload?,
+    @Volatile var state: AidenAttachmentUploadState = AidenAttachmentUploadState.Queued,
+    @Volatile var upload: AidenAttachmentUpload? = null,
+    @Volatile var job: Job? = null,
+    @Volatile var cancelled: Boolean = false
+)
+
 @OptIn(FlowPreview::class)
 class AidenChatViewModel(
     val chatId: String,
@@ -169,6 +186,15 @@ class AidenChatViewModel(
 
     private val _pendingAttachments = MutableStateFlow<List<AidenAttachmentReference>>(emptyList())
     val pendingAttachments: StateFlow<List<AidenAttachmentReference>> = _pendingAttachments.asStateFlow()
+
+    private val _stagingAttachments = MutableStateFlow<List<AidenStagingAttachment>>(emptyList())
+    val stagingAttachments: StateFlow<List<AidenStagingAttachment>> = _stagingAttachments.asStateFlow()
+
+    private val _attachmentUploadStates = MutableStateFlow<Map<String, AidenAttachmentUploadState>>(emptyMap())
+    val attachmentUploadStates: StateFlow<Map<String, AidenAttachmentUploadState>> = _attachmentUploadStates.asStateFlow()
+
+    private val stagingLock = Any()
+    private val stagingRecords = LinkedHashMap<String, AidenStagingRecord>()
 
     private val preparationMutex = Mutex()
     private val _preparingAttachmentBatches = MutableStateFlow(0)
@@ -344,6 +370,21 @@ class AidenChatViewModel(
     private val pairing = coordinator.activePairing
     private val modelPreferenceStore = coordinator.modelPreferenceStore
     private var hasExplicitModelSelection = false
+    private var hasUnsentModelPick = false
+    private var resolvedWithAgentSlider: Boolean? = null
+
+    /** The Agent Slider this chat offers: the Mac's readable slider, offered and granted. */
+    private val agentSliderActive: Boolean
+        get() {
+            val currentChat = _chat.value ?: return false
+            val server = coordinator.serverInfo.value ?: return false
+            return AidenAgentSliderResolver.availableSlider(
+                chat = currentChat,
+                catalog = _catalog.value,
+                serverCapabilities = server.serverCapabilities,
+                capabilities = server.capabilities
+            ) != null
+        }
     /** The client the transcript was last read with; a refreshed client rereads it. */
     private var transcriptClient: AidenRemoteClient? = null
 
@@ -440,6 +481,7 @@ class AidenChatViewModel(
     val canSend: Boolean
         get() = !isReadOnlyPresentation && _pendingSend.value == null && _sendRecoveryError.value == null && isConnected && !_isStarting.value && activeStreamId == null &&
                 _preparingAttachmentBatches.value == 0 && !_isUploadingAttachment.value &&
+                _stagingAttachments.value.isEmpty() &&
                 (_streamState.value == null || _streamState.value!!.isTerminal) &&
                 !isHeldByForkSummary &&
                 (_draft.value.trim().isNotEmpty() || _pendingAttachments.value.isNotEmpty())
@@ -822,6 +864,17 @@ class AidenChatViewModel(
         }
         loadChat()
         loadCatalog()
+        // `/server` can grant or drop chat:agent-slider after the catalog loaded; resolve again so
+        // the chat runs at the slider's exact level (or the model menu's derived one) either way.
+        viewModelScope.launch {
+            coordinator.serverInfo
+                .map { server ->
+                    server?.serverCapabilities?.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER) == true &&
+                        server.capabilities.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER)
+                }
+                .distinctUntilChanged()
+                .collect { if (_catalog.value != null) resolveModelSelection() }
+        }
         // A reconnect gives the pairing a new client: reread the transcript with it so a chat
         // opened while the Mac was unreachable fills in once Retry succeeds.
         viewModelScope.launch {
@@ -855,7 +908,13 @@ class AidenChatViewModel(
                 _pendingApproval,
                 _pendingQuestion
             ) { state, text, timeline, approval, question ->
-                LiveNotificationInput(state, text, timeline, approval != null, question != null)
+                LiveNotificationInput(
+                    state = state,
+                    responseText = text,
+                    timeline = timeline,
+                    pendingApprovalId = approval?.id,
+                    pendingQuestion = question
+                )
             }.throttleLatest(LIVE_NOTIFICATION_PERIOD_MILLIS) { input ->
                 val state = input.state
                 state == null || state.isTerminal || state == AidenStreamState.WAITING_FOR_APPROVAL
@@ -1329,8 +1388,8 @@ class AidenChatViewModel(
         val state: AidenStreamState?,
         val responseText: String,
         val timeline: AidenGenerationTimeline?,
-        val hasPendingApproval: Boolean,
-        val hasPendingQuestion: Boolean
+        val pendingApprovalId: String?,
+        val pendingQuestion: AidenPendingQuestion?
     )
 
     private fun publishLiveNotification(input: LiveNotificationInput) {
@@ -1340,8 +1399,8 @@ class AidenChatViewModel(
         val activeStep = input.timeline?.steps?.lastOrNull { it.isActive }
         val status = when {
             state == AidenStreamState.WAITING_FOR_APPROVAL -> AgentRunBlockingStatus.status(
-                hasPendingApproval = input.hasPendingApproval,
-                hasPendingQuestion = input.hasPendingQuestion
+                hasPendingApproval = input.pendingApprovalId != null,
+                hasPendingQuestion = input.pendingQuestion != null
             )
             state == AidenStreamState.DONE -> AgentRunActivityStatus.COMPLETE
             state == AidenStreamState.ERROR || state == AidenStreamState.INTERRUPTED -> AgentRunActivityStatus.FAILED
@@ -1367,13 +1426,17 @@ class AidenChatViewModel(
             responseText.isNotBlank() -> "Writing a response"
             else -> status.title
         }
+        val phoneStreamId = activeStreamId
         liveNotificationManager?.showAgentProgressNotification(
             instanceId = instanceId,
             sessionId = chatId,
             sessionTitle = _chat.value?.title.orEmpty(),
             status = status,
             currentActivity = activity,
-            responseExcerpt = responseText
+            responseExcerpt = responseText,
+            runId = phoneStreamId ?: foreignRunId,
+            approvalId = if (phoneStreamId != null) input.pendingApprovalId else null,
+            questionId = aidenSingleQuestionQuickReplyId(phoneStreamId, input.pendingQuestion)
         )
     }
 
@@ -1514,16 +1577,32 @@ class AidenChatViewModel(
         rememberExplicitModelSelection()
     }
 
-    /** Composer picker choice: a null level means the model's own default. */
-    fun selectModel(providerId: String, modelId: String, thinkingLevel: String?) {
+    /**
+     * Composer picker or Agent Slider choice. With [exactLevel] (the slider), an explicit
+     * `null` level means "no level" and is kept, not replaced by the model's default;
+     * [sliderStopId] remembers which stop the pick came from.
+     */
+    fun selectModel(
+        providerId: String,
+        modelId: String,
+        thinkingLevel: String?,
+        exactLevel: Boolean = false,
+        sliderStopId: String? = null,
+        persistPreference: Boolean = true
+    ) {
         val currentChat = _chat.value
         if (currentChat != null && currentChat.isBotChat) return
         val model = _catalog.value?.providers?.firstOrNull { it.id == providerId }
             ?.models?.firstOrNull { it.id == modelId }
         _selectedProviderId.value = providerId
         _selectedModelId.value = modelId
-        _selectedThinkingLevel.value = thinkingLevel ?: model?.effectiveThinkingLevel
-        rememberExplicitModelSelection()
+        _selectedThinkingLevel.value = if (exactLevel) thinkingLevel else thinkingLevel ?: model?.effectiveThinkingLevel
+        if (persistPreference) {
+            rememberExplicitModelSelection(sliderStopId = sliderStopId)
+        } else {
+            hasExplicitModelSelection = true
+            hasUnsentModelPick = true
+        }
     }
 
     /**
@@ -1534,8 +1613,9 @@ class AidenChatViewModel(
      * chat it is kept for that chat alone until its next send, so reopening the
      * chat still shows it and the model other chats start with never changes.
      */
-    private fun rememberExplicitModelSelection() {
+    private fun rememberExplicitModelSelection(sliderStopId: String? = null) {
         hasExplicitModelSelection = true
+        hasUnsentModelPick = true
         if (instanceId.isEmpty()) return
         val currentChat = _chat.value
         val selection = AidenChatModelSelection(
@@ -1544,8 +1624,8 @@ class AidenChatViewModel(
             thinkingLevel = _selectedThinkingLevel.value
         )
         val newChat = currentChat == null || currentChat.messages.isEmpty()
-        modelPreferenceStore.remember(instanceId, selection, asDefault = newChat)
-        if (!newChat) modelPreferenceStore.rememberChat(instanceId, chatId, selection)
+        modelPreferenceStore.remember(instanceId, selection, asDefault = newChat, sliderStopId = sliderStopId)
+        if (!newChat) modelPreferenceStore.rememberChat(instanceId, chatId, selection, sliderStopId = sliderStopId)
     }
 
     fun loadChat() {
@@ -1587,6 +1667,16 @@ class AidenChatViewModel(
 
     private fun resolveModelSelection() {
         val currentChat = _chat.value ?: return
+        val sliderActive = agentSliderActive
+        // If the slider came or went after resolution, the model menu's derived level is not a
+        // choice: resolve afresh so the chat lands on the slider's exact terms (or the menu's).
+        if (_catalog.value != null && resolvedWithAgentSlider != null &&
+            resolvedWithAgentSlider != sliderActive && !hasExplicitModelSelection
+        ) {
+            _selectedProviderId.value = null
+            _selectedModelId.value = null
+            _selectedThinkingLevel.value = null
+        }
         // An unsent pick made in this chat before it was last closed wins
         // like a pick made now.
         if (!hasExplicitModelSelection && instanceId.isNotEmpty() && !currentChat.isBotChat &&
@@ -1597,9 +1687,10 @@ class AidenChatViewModel(
                 _selectedModelId.value = pick.modelId
                 _selectedThinkingLevel.value = pick.thinkingLevel
                 hasExplicitModelSelection = true
+                hasUnsentModelPick = true
             }
         }
-        val selection = AidenChatModelAuthority.resolvedSelection(
+        val selection = AidenAgentSliderResolver.resolvedSelection(
             chat = currentChat,
             catalog = _catalog.value,
             selectedProviderId = _selectedProviderId.value,
@@ -1607,8 +1698,10 @@ class AidenChatViewModel(
             selectedThinkingLevel = _selectedThinkingLevel.value,
             remembered = if (hasExplicitModelSelection || instanceId.isEmpty()) null
             else modelPreferenceStore.selection(instanceId),
-            hasExplicitSelection = hasExplicitModelSelection
+            hasExplicitSelection = hasExplicitModelSelection,
+            exactLevels = sliderActive
         )
+        resolvedWithAgentSlider = sliderActive
         _selectedProviderId.value = selection.providerId
         _selectedModelId.value = selection.modelId
         _selectedThinkingLevel.value = selection.thinkingLevel
@@ -1708,13 +1801,19 @@ class AidenChatViewModel(
             selectedModelId = _selectedModelId.value,
             selectedThinkingLevel = _selectedThinkingLevel.value
         )
+        // A pick made here asks the Mac to keep the level as the chat's own, and so does a new
+        // chat's first send: the Mac stores no level when it creates a chat otherwise. With the
+        // Agent Slider granted and offered, that request carries saveSelection (iOS parity).
+        val keepsSelection = !currentChat.isBotChat && (hasUnsentModelPick || currentChat.messages.isEmpty())
+        val savesSelection = agentSliderActive && keepsSelection
         val request = retryAttempt?.request ?: AidenTurnRequestBuilder.make(
             text = text,
             providerId = turnModel.providerId,
             modelId = turnModel.modelId,
             thinkingLevel = turnModel.thinkingLevel,
             attachments = submittedAttachments,
-            skill = _selectedSkill.value
+            skill = _selectedSkill.value,
+            saveSelection = savesSelection
         )
 
         val makesWorktree = retryAttempt == null && _startsInNewWorktree.value && offersNewWorktree
@@ -1747,6 +1846,8 @@ class AidenChatViewModel(
         if (retryAttempt == null || _draft.value == text) _draft.value = ""
         val clearStoredDraft = if (_draft.value.isEmpty()) draftWriter?.reserveWrite("") else null
         _pendingAttachments.value = if (retryAttempt == null) emptyList() else _pendingAttachments.value.filter { attachment -> submittedAttachments.none { it.id == attachment.id } }
+        val submittedIds = submittedAttachments.mapTo(HashSet()) { it.id }
+        _attachmentUploadStates.update { states -> states.filterKeys { it !in submittedIds } }
 
         val updatedMessages = currentChat.messages + optimisticMessage
         val updatedChat = currentChat.copy(messages = updatedMessages, updatedAt = now)
@@ -1806,12 +1907,16 @@ class AidenChatViewModel(
                 check(attempt.canRetry() && activeClient() === client) { "The saved request is no longer safe to retry. Check the conversation on your desktop." }
                 val response = client.startTurn(chatId, request, idempotencyKey)
                 // The Mac now holds this pick as the chat's own model.
+                val sentSelection = AidenChatModelSelection(request.providerId, request.modelId, request.thinkingLevel)
                 if (!currentChat.isBotChat && instanceId.isNotEmpty()) {
-                    modelPreferenceStore.forgetChat(
-                        instanceId,
-                        chatId,
-                        matching = AidenChatModelSelection(request.providerId, request.modelId, request.thinkingLevel)
-                    )
+                    withContext(ioDispatcher) {
+                        modelPreferenceStore.forgetChat(instanceId, chatId, matching = sentSelection)
+                    }
+                }
+                if (!currentChat.isBotChat &&
+                    AidenChatModelSelection(_selectedProviderId.value, _selectedModelId.value, _selectedThinkingLevel.value) == sentSelection
+                ) {
+                    hasUnsentModelPick = false
                 }
                 lastLocalTurnId = response.turnId
                 val stream = AidenChatCache.ActiveStream(
@@ -1890,40 +1995,174 @@ class AidenChatViewModel(
         }
     }
 
+    private fun stagingSnapshot(): List<AidenStagingAttachment> =
+        synchronized(stagingLock) {
+            stagingRecords.values.map { AidenStagingAttachment(it.id, it.name, it.isImage) }
+        }
+
+    private fun publishStagingList() {
+        _stagingAttachments.value = stagingSnapshot()
+    }
+
+    private fun addStagingRecord(
+        name: String,
+        isImage: Boolean,
+        prepare: suspend () -> AidenAttachmentUpload?
+    ): AidenStagingRecord {
+        val record = AidenStagingRecord("staging-${UUID.randomUUID()}", name, isImage, prepare)
+        synchronized(stagingLock) { stagingRecords[record.id] = record }
+        publishStagingList()
+        _attachmentUploadStates.update { it + (record.id to AidenAttachmentUploadState.Queued) }
+        return record
+    }
+
+    private fun isStagingPresent(id: String): Boolean =
+        synchronized(stagingLock) { stagingRecords.containsKey(id) }
+
+    private fun setStagingState(id: String, state: AidenAttachmentUploadState) {
+        synchronized(stagingLock) {
+            val record = stagingRecords[id] ?: return
+            record.state = state
+        }
+        _attachmentUploadStates.update { it + (id to state) }
+    }
+
+    private fun updateStagingUploadFraction(id: String, fraction: Float) {
+        val clamped = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
+        val percent = (clamped * 100f).toInt()
+        var next: AidenAttachmentUploadState? = null
+        synchronized(stagingLock) {
+            val record = stagingRecords[id] ?: return
+            val current = record.state
+            if (current is AidenAttachmentUploadState.Uploading && current.percent >= percent) return
+            next = AidenAttachmentUploadState.Uploading(clamped).also { record.state = it }
+        }
+        next?.let { state -> _attachmentUploadStates.update { it + (id to state) } }
+    }
+
+    private fun finishStagingFailure(id: String, retain: Boolean) {
+        if (!retain) {
+            removeStagingRecord(id)
+            return
+        }
+        val failed = AidenAttachmentUploadState.Failed()
+        val exists = synchronized(stagingLock) {
+            val record = stagingRecords[id]
+            if (record != null) {
+                record.state = failed
+                true
+            } else {
+                false
+            }
+        }
+        if (exists) _attachmentUploadStates.update { it + (id to failed) }
+    }
+
+    private fun removeStagingRecord(id: String, readyReferenceId: String? = null) {
+        synchronized(stagingLock) { stagingRecords.remove(id) }
+        publishStagingList()
+        _attachmentUploadStates.update { states ->
+            val without = states - id
+            if (readyReferenceId != null) without + (readyReferenceId to AidenAttachmentUploadState.Ready) else without
+        }
+    }
+
+    private fun promoteStagingRecord(record: AidenStagingRecord, reference: AidenAttachmentReference) {
+        val removed = synchronized(stagingLock) {
+            record.state = AidenAttachmentUploadState.Ready
+            stagingRecords.remove(record.id) != null
+        }
+        if (!removed) return
+        publishStagingList()
+        _pendingAttachments.update { it + reference }
+        _attachmentUploadStates.update { states ->
+            (states - record.id) + (reference.id to AidenAttachmentUploadState.Ready)
+        }
+    }
+
     // Enter from Main before dispatching any selected URI work. The count includes queued
     // batches, so cancellation of one owner cannot release another owner's Send gate.
     suspend fun <T> prepareAndUpload(items: List<T>, prepare: suspend (T) -> AidenAttachmentUpload?) {
+        stageAndUpload(
+            items = items,
+            describe = { AidenStagingAttachmentDraft(name = "Attachment", isImage = false) },
+            retainFailures = false,
+            prepare = prepare
+        )
+    }
+
+    /**
+     * Stages each item as a composer card at once, then prepares and uploads it in order,
+     * updating its per-item progress and keeping a failed card retryable.
+     */
+    suspend fun <T> prepareAndUpload(
+        items: List<T>,
+        describe: (T) -> AidenStagingAttachmentDraft,
+        prepare: suspend (T) -> AidenAttachmentUpload?
+    ) {
+        stageAndUpload(items, describe, retainFailures = true, prepare = prepare)
+    }
+
+    private suspend fun <T> stageAndUpload(
+        items: List<T>,
+        describe: (T) -> AidenStagingAttachmentDraft,
+        retainFailures: Boolean,
+        prepare: suspend (T) -> AidenAttachmentUpload?
+    ) {
         val client = activeClient() ?: return
         _preparingAttachmentBatches.value++
         val batchJob = coroutineContext[Job]
         batchJob?.let { attachmentBatchJobs += it }
+        val staged = mutableListOf<AidenStagingRecord>()
         var ran = false
+        var completed = false
         try {
+            val stagingCount = synchronized(stagingLock) { stagingRecords.size }
+            val capacity = (10 - _pendingAttachments.value.size - stagingCount).coerceAtLeast(0)
+            val accepted = items.take(capacity)
+            val pairs = accepted.map { item ->
+                val draft = describe(item)
+                val record = addStagingRecord(draft.name, draft.isImage) { prepare(item) }
+                staged += record
+                record to item
+            }
             preparationMutex.withLock {
                 ran = true
-                val batch = items.take((10 - _pendingAttachments.value.size).coerceAtLeast(0))
-                for ((index, item) in batch.withIndex()) {
+                for ((index, pair) in pairs.withIndex()) {
+                    val (record, item) = pair
                     coroutineContext.ensureActive()
+                    if (record.cancelled || !isStagingPresent(record.id)) continue
                     if (activeClient() !== client) return
+                    setStagingState(record.id, AidenAttachmentUploadState.Preparing)
                     try {
-                        val upload = AidenAttachmentPreparation.onWorker { prepare(item) } ?: continue
+                        val upload = AidenAttachmentPreparation.onWorker { prepare(item) }
+                        if (upload == null) {
+                            finishStagingFailure(record.id, retain = retainFailures)
+                            continue
+                        }
+                        record.upload = upload
                         coroutineContext.ensureActive()
                         if (activeClient() !== client) return
-                        attachmentBatch = index to batch.size
+                        if (record.cancelled || !isStagingPresent(record.id)) continue
+                        attachmentBatch = index to pairs.size
                         try {
-                            upload(listOf(upload))
+                            uploadInternal(listOf(upload), stagingId = record.id, retainStagingFailure = retainFailures)
                         } finally {
                             attachmentBatch = null
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        // Keep valid earlier selections when a provider returns an invalid URI.
+                        finishStagingFailure(record.id, retain = retainFailures)
                     }
                 }
             }
+            completed = true
         } finally {
             batchJob?.let { attachmentBatchJobs -= it }
+            if (!completed) {
+                staged.forEach { record -> if (isStagingPresent(record.id)) removeStagingRecord(record.id) }
+            }
             // A batch still waiting its turn leaves the running batch's bar alone.
             if (ran) _uploadProgress.value = null
             _preparingAttachmentBatches.value--
@@ -1935,21 +2174,102 @@ class AidenChatViewModel(
      * what already reached the Mac stays.
      */
     fun cancelUploads() {
-        attachmentBatchJobs.toList().forEach { it.cancel() }
+        val jobs = attachmentBatchJobs.toList()
+        val staged = synchronized(stagingLock) {
+            val records = stagingRecords.values.toList()
+            records.forEach { record ->
+                record.cancelled = true
+                record.job?.cancel()
+            }
+            stagingRecords.clear()
+            records
+        }
+        if (staged.isNotEmpty()) {
+            publishStagingList()
+            val ids = staged.map { it.id }.toSet()
+            _attachmentUploadStates.update { states -> states.filterKeys { it !in ids } }
+        }
+        jobs.forEach { it.cancel() }
     }
 
-    suspend fun upload(uploads: List<AidenAttachmentUpload>): Int {
+    /** Retries one failed staging attachment, from preparation or upload depending where it stopped. */
+    fun retryAttachmentUpload(attachmentId: String) {
+        val record = synchronized(stagingLock) {
+            stagingRecords[attachmentId]?.takeIf { it.state is AidenAttachmentUploadState.Failed }
+        } ?: return
+        if (isReadOnlyPresentation || !isConnected || record.cancelled) return
+        setStagingState(record.id, AidenAttachmentUploadState.Queued)
+        val job = viewModelScope.launch {
+            val ownJob = coroutineContext[Job]
+            ownJob?.let { attachmentBatchJobs += it }
+            _preparingAttachmentBatches.value++
+            var completed = false
+            try {
+                preparationMutex.withLock {
+                    coroutineContext.ensureActive()
+                    if (record.cancelled || !isStagingPresent(record.id)) return@withLock
+                    if (activeClient() == null) {
+                        finishStagingFailure(record.id, retain = true)
+                        completed = true
+                        return@withLock
+                    }
+                    setStagingState(record.id, AidenAttachmentUploadState.Preparing)
+                    val upload = record.upload ?: try {
+                        AidenAttachmentPreparation.onWorker { record.prepare() }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (upload == null) {
+                        finishStagingFailure(record.id, retain = true)
+                        completed = true
+                        return@withLock
+                    }
+                    record.upload = upload
+                    coroutineContext.ensureActive()
+                    if (record.cancelled || !isStagingPresent(record.id)) {
+                        completed = true
+                        return@withLock
+                    }
+                    uploadInternal(listOf(upload), stagingId = record.id, retainStagingFailure = true)
+                    completed = true
+                }
+            } catch (cancelled: CancellationException) {
+                if (isStagingPresent(record.id)) removeStagingRecord(record.id)
+                throw cancelled
+            } finally {
+                ownJob?.let { attachmentBatchJobs -= it }
+                if (!completed && isStagingPresent(record.id)) finishStagingFailure(record.id, retain = true)
+                _preparingAttachmentBatches.value--
+            }
+        }
+        synchronized(stagingLock) { record.job = job }
+    }
+
+    suspend fun upload(uploads: List<AidenAttachmentUpload>): Int =
+        uploadInternal(uploads, stagingId = null, retainStagingFailure = false)
+
+    private suspend fun uploadInternal(
+        uploads: List<AidenAttachmentUpload>,
+        stagingId: String?,
+        retainStagingFailure: Boolean
+    ): Int {
         if (isReadOnlyPresentation || !isConnected || _isUploadingAttachment.value ||
             (_streamState.value != null && !_streamState.value!!.isTerminal) ||
             _pendingAttachments.value.size >= 10
         ) {
+            stagingId?.let { finishStagingFailure(it, retainStagingFailure) }
             return uploads.size
         }
-        val client = activeClient() ?: return uploads.size
+        val client = activeClient()
+        if (client == null) {
+            stagingId?.let { finishStagingFailure(it, retainStagingFailure) }
+            return uploads.size
+        }
         _isUploadingAttachment.value = true
         _presentedError.value = null
         var failedCount = 0
-        val acceptedReferences = mutableListOf<AidenAttachmentReference>()
 
         // Revision 50: a Mac that granted `attachments:raw` takes a picture as its own bytes.
         val rawImages = coordinator.serverInfo.value?.supportsRawUploads == true
@@ -1960,8 +2280,12 @@ class AidenChatViewModel(
                     val rawImageBytes = if (upload is AidenAttachmentUpload.Image) {
                         withContext(kotlinx.coroutines.Dispatchers.IO) { Base64.getDecoder().decode(upload.data) }
                     } else null
-                    if (activeClient() !== client) return uploads.size
+                    if (activeClient() !== client) {
+                        stagingId?.let { finishStagingFailure(it, retainStagingFailure) }
+                        return uploads.size
+                    }
                     val (index, count) = attachmentBatch ?: (offset to batch.size)
+                    stagingId?.let { setStagingState(it, AidenAttachmentUploadState.Uploading(0f)) }
                     val started = AidenUploadProgress(index, count, 0f)
                     _uploadProgress.value = started
                     val reference = client.uploadAttachment(chatId, upload, rawImages) { fraction ->
@@ -1969,6 +2293,7 @@ class AidenChatViewModel(
                         _uploadProgress.update { current ->
                             if (current?.index == index && current.count == count) current.advancedTo(fraction) ?: current else current
                         }
+                        stagingId?.let { updateStagingUploadFraction(it, fraction) }
                     }
                     if (!coroutineContext.isActive) {
                         // Stopped after the Mac staged it: take it off the Mac again, so it does
@@ -1980,13 +2305,27 @@ class AidenChatViewModel(
                         }
                         coroutineContext.ensureActive()
                     }
-                    if (activeClient() !== client) return uploads.size
+                    if (activeClient() !== client) {
+                        stagingId?.let { finishStagingFailure(it, retainStagingFailure) }
+                        return uploads.size
+                    }
                     if (!reference.isValid()) {
                         failedCount++
+                        stagingId?.let { finishStagingFailure(it, retainStagingFailure) }
                         continue
                     }
-                    _pendingAttachments.value = _pendingAttachments.value + reference
-                    acceptedReferences.add(reference)
+                    if (stagingId != null) {
+                        val record = synchronized(stagingLock) { stagingRecords[stagingId] }
+                        if (record == null || record.cancelled) {
+                            viewModelScope.launch {
+                                try { client.removeAttachment(chatId, reference.id) } catch (_: Exception) {}
+                            }
+                            continue
+                        }
+                        promoteStagingRecord(record, reference)
+                    } else {
+                        _pendingAttachments.value = _pendingAttachments.value + reference
+                    }
 
                     if (upload is AidenAttachmentUpload.Image && instanceId.isNotEmpty() && deviceId.isNotEmpty()) {
                         val attachment = AidenMessageAttachment(
@@ -2006,6 +2345,7 @@ class AidenChatViewModel(
                     throw cancelled
                 } catch (_: Exception) {
                     failedCount++
+                    stagingId?.let { finishStagingFailure(it, retainStagingFailure) }
                 }
             }
         } finally {
@@ -2017,9 +2357,22 @@ class AidenChatViewModel(
     }
 
     fun removePendingAttachment(attachmentId: String) {
+        val staged = synchronized(stagingLock) {
+            stagingRecords[attachmentId]?.also { record ->
+                record.cancelled = true
+                stagingRecords.remove(attachmentId)
+            }
+        }
+        if (staged != null) {
+            staged.job?.cancel()
+            publishStagingList()
+            _attachmentUploadStates.update { it - attachmentId }
+            return
+        }
         val client = activeClient()
         val toRemove = _pendingAttachments.value.firstOrNull { it.id == attachmentId } ?: return
         _pendingAttachments.value = _pendingAttachments.value.filter { it.id != attachmentId }
+        _attachmentUploadStates.update { it - attachmentId }
         if (instanceId.isNotEmpty() && deviceId.isNotEmpty()) {
             viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 chatCache.removeAttachmentImage(instanceId, deviceId, chatId, attachmentId)
@@ -2547,7 +2900,7 @@ class AidenChatViewModel(
 
     val canSubmitRunInput: Boolean
         get() = AidenRunInputPresentation.canSubmitRunInput(
-            offered = showsRunInputOptions && _pendingSend.value == null && _sendRecoveryError.value == null && _pendingAttachments.value.isEmpty() && _selectedSkill.value == null,
+            offered = showsRunInputOptions && _pendingSend.value == null && _sendRecoveryError.value == null && _pendingAttachments.value.isEmpty() && _stagingAttachments.value.isEmpty() && _selectedSkill.value == null,
             hasDraft = _draft.value.trim().isNotEmpty(),
             isSubmitting = _isSubmittingRunInput.value,
             isStopping = _isStopping.value
@@ -4037,6 +4390,20 @@ class AidenChatViewModel(
             }
         }
     }
+}
+
+/**
+ * Only single-question prompts from a phone-initiated stream may attach notification
+ * Quick Reply, matching `main/services/push/push-events.ts` so multi-question prompts
+ * are never prematurely closed after answering only question 0.
+ */
+internal fun aidenSingleQuestionQuickReplyId(
+    phoneStreamId: String?,
+    pendingQuestion: AidenPendingQuestion?
+): String? = if (phoneStreamId != null && pendingQuestion != null && pendingQuestion.questions.size == 1) {
+    pendingQuestion.id
+} else {
+    null
 }
 
 /** The notice under a send the phone could not settle on its own, as the chat screen shows it. */

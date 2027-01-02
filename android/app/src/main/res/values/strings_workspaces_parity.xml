@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Workspace Detail -->
+    <string name="workspace_detail_no_folder_note">This workspace has no folder, so it has no files or Git.</string>
+    <string name="workspace_detail_access_section">Access level</string>
+    <string name="workspace_detail_access_confirm_title">Change workspace access?</string>
+    <string name="workspace_detail_access_confirm_body">Change \"%1$s\" access to %2$s? %3$s</string>
+    <string name="workspace_detail_access_confirm_action">Change</string>
+    <string name="workspace_detail_access_save_failed">Couldn\'t update workspace access.</string>
+    <string name="workspace_detail_chats_section">Chats</string>
+    <string name="workspace_detail_no_chats_title">No chats yet</string>
+    <string name="workspace_detail_no_chats_body">Start a chat in this workspace to control Aiden Agent.</string>
+    <string name="workspace_detail_needs_you">Needs you</string>
+    <string name="workspace_detail_working">Working</string>
+    <string name="workspace_detail_rename_chat_title">Rename Chat</string>
+    <string name="workspace_detail_chat_title_label">Chat title</string>
+    <string name="workspace_detail_rename_chat_failed">Couldn\'t rename chat.</string>
+    <string name="workspace_detail_delete_chat_title">Delete this chat?</string>
+    <string name="workspace_detail_delete_chat_body">This permanently removes the chat from Aiden Agent.</string>
+    <string name="workspace_detail_delete_chat_confirm">Delete Chat</string>
+    <string name="workspace_detail_delete_chat_failed">Couldn\'t delete chat.</string>
+    <string name="workspace_detail_menu_cd">Workspace menu</string>
+    <string name="workspace_detail_chat_actions_cd">Chat actions</string>
+
+    <!-- Workspaces Tab -->
+    <string name="workspaces_action_pin">Pin</string>
+    <string name="workspaces_action_unpin">Unpin</string>
+    <string name="workspaces_menu_add_folder">Add Folder</string>
+
+    <!-- Workspace Files HTML Preview & Truncation -->
+    <string name="files_view_preview">Preview</string>
+    <string name="files_view_source">Source</string>
+    <string name="files_html_too_large_preview">This file is too large to preview.</string>
+    <string name="files_truncated_save_disabled">This file is truncated on your phone and can\'t be saved from here.</string>
+    <string name="files_html_preview_failed">Couldn\'t display this page.</string>
+    <string name="files_html_preview_cd">HTML file preview</string>
+    <string name="files_open_link_title">Open link in browser?</string>
+    <string name="files_open_link_confirm">Open</string>
+
+    <!-- Scheduled Tasks Parity -->
+    <string name="scheduled_ask_banner_title">Describe it in your own words</string>
+    <string name="scheduled_ask_banner_body">Ask Aiden in a chat to create, change, pause, or remove scheduled work. Aiden proposes the timing and access for you to review before anything is saved.</string>
+    <string name="scheduled_ask_aiden_cta">Ask Aiden</string>
+    <string name="scheduled_setup_manually_cta">Set up manually</string>
+    <string name="scheduled_create_ask_aiden">Ask Aiden in chat</string>
+    <string name="scheduled_create_manual">Set up manually</string>
+    <string name="scheduled_suggestions_heading">Suggestions</string>
+    <string name="scheduled_empty_ask_body">Ask Aiden in a chat, or start from a suggestion below.</string>
+    <string name="scheduled_last_run_failed">Failed</string>
+    <string name="scheduled_last_run_failed_cd">Last run failed</string>
+    <string name="scheduled_meta_connectors">Connectors</string>
+    <string name="scheduled_run_confirm_title">Run this task now?</string>
+    <string name="scheduled_run_confirm_body">Aiden Agent owns the run. It continues if this phone disconnects.</string>
+    <string name="scheduled_run_accepted_banner">Run accepted (%1$s…). It continues on your paired computer if this phone disconnects.</string>
+    <string name="scheduled_machine_picker_cd">Choose computer</string>
+
+    <!-- Git Parity -->
+    <string name="git_loading_diff">Loading diff…</string>
+
+    <!-- Usage Parity -->
+    <string name="usage_computer_narrow_cd">Show only %1$s usage</string>
+    <string name="usage_overview_section">Overview</string>
+</resources>

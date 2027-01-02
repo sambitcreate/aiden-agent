@@ -1,6 +1,7 @@
 import * as React from "react";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { Button } from "./ui-core";
+import { toast } from "./ui-toast";
 import type { ChatContextDetails } from "./chat-context-panel";
 import {
   useWorkspaceArtifacts,
@@ -36,7 +37,8 @@ import {
 } from "../lib/environment-panel-layout";
 import { useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { ariaKeyShortcut } from "../shared/keybindings";
-import { browserApi, onNotification } from "../lib/ipc";
+import { browserApi, onNotification, workspacesApi } from "../lib/ipc";
+import { userFacingErrorMessage } from "../lib/ipc-error";
 import { devicesApi } from "../lib/ipc-devices";
 import { subagentsApi, type SubagentWorktreeDiffResult } from "../lib/ipc-subagents";
 import {
@@ -226,6 +228,7 @@ export interface EnvironmentPanelContextValue {
   toggleTools: () => void;
   toggleQuickView: () => void;
   openFile: (path: string) => void;
+  revealFile?: (path: string) => Promise<void>;
   openReview: (mode: EnvironmentReviewMode, options?: OpenReviewOptions) => void;
   subagents: EnvironmentSubagentContext;
   subagentViews: SubagentRunView[];
@@ -319,6 +322,7 @@ export type EnvironmentActionsContextValue = Pick<
   | "toggleTools"
   | "toggleQuickView"
   | "openFile"
+  | "revealFile"
   | "openReview"
   | "announceSubagentDetail"
   | "syncSubagents"
@@ -1009,6 +1013,20 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     },
     [showTools],
   );
+
+  const hasLocalWorkspaceFolder = Boolean(activeWorkspace?.folderPath);
+  const revealFile = React.useMemo<((path: string) => Promise<void>) | undefined>(() => {
+    if (!hasLocalWorkspaceFolder) return undefined;
+    return async (path: string) => {
+      const ownerId = activeIdRef.current;
+      if (!ownerId || !path) return;
+      try {
+        await workspacesApi.revealFile(ownerId, path);
+      } catch (error: unknown) {
+        toast.info(userFacingErrorMessage(error, "This file could not be revealed in its folder."));
+      }
+    };
+  }, [hasLocalWorkspaceFolder]);
 
   React.useLayoutEffect(
     () =>
@@ -2123,6 +2141,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       toggleTools,
       toggleQuickView,
       openFile,
+      revealFile,
       openReview,
       announceSubagentDetail,
       syncSubagents,
@@ -2171,6 +2190,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       retrySubagent,
       retrySubagentDetail,
       retrySubagentTranscript,
+      revealFile,
       selectSubagent,
       setActiveChat,
       setAgentBusy,

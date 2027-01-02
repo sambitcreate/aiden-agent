@@ -100,9 +100,8 @@ test("renders Defaults expanded and folds Role and agent overrides, Allowed mode
   await screen.findByText("security-auditor");
 
   screen.getByText("Defaults");
-  const rolesDetails = screen.getByText("Role and agent overrides").closest("details");
-  assert.ok(rolesDetails);
-  assert.equal(rolesDetails.open, false);
+  const rolesTrigger = screen.getByRole("button", { name: /^Role and agent overrides/u });
+  assert.equal(rolesTrigger.getAttribute("aria-expanded"), "false");
   screen.getByText("Using defaults");
 
   screen.getByText("Scout");
@@ -112,13 +111,11 @@ test("renders Defaults expanded and folds Role and agent overrides, Allowed mode
   screen.getByText("security-auditor");
   assert.equal(screen.queryByText("unapproved-agent"), null);
 
-  const allowedDetails = screen.getByText("Allowed models").closest("details");
-  assert.ok(allowedDetails);
-  assert.equal(allowedDetails.open, false);
+  const allowedTrigger = screen.getByRole("button", { name: /^Allowed models/u });
+  assert.equal(allowedTrigger.getAttribute("aria-expanded"), "false");
 
-  const advancedDetails = screen.getByText("Advanced").closest("details");
-  assert.ok(advancedDetails);
-  assert.equal(advancedDetails.open, false);
+  const advancedTrigger = screen.getByRole("button", { name: /^Advanced/u });
+  assert.equal(advancedTrigger.getAttribute("aria-expanded"), "false");
 });
 
 test("auto-expands Role and agent overrides and Allowed models with dynamic summaries when non-default values exist", async () => {
@@ -137,14 +134,12 @@ test("auto-expands Role and agent overrides and Allowed models with dynamic summ
   });
   await screen.findByText("security-auditor");
 
-  const rolesDetails = screen.getByText("Role and agent overrides").closest("details");
-  assert.ok(rolesDetails);
-  assert.equal(rolesDetails.open, true);
+  const rolesTrigger = screen.getByRole("button", { name: /^Role and agent overrides/u });
+  assert.equal(rolesTrigger.getAttribute("aria-expanded"), "true");
   screen.getByText("2 overrides · 1 locked");
 
-  const allowedDetails = screen.getByText("Allowed models").closest("details");
-  assert.ok(allowedDetails);
-  assert.equal(allowedDetails.open, true);
+  const allowedTrigger = screen.getByRole("button", { name: /^Allowed models/u });
+  assert.equal(allowedTrigger.getAttribute("aria-expanded"), "true");
   screen.getByText("Only matching patterns · 2 patterns · Strict mode");
 });
 
@@ -274,9 +269,8 @@ test("counts only approved custom agent overrides in the role summary", async ()
   });
   await screen.findByText("security-auditor");
 
-  const rolesDetails = screen.getByText("Role and agent overrides").closest("details");
-  assert.ok(rolesDetails);
-  assert.equal(rolesDetails.open, true);
+  const rolesTrigger = screen.getByRole("button", { name: /^Role and agent overrides/u });
+  assert.equal(rolesTrigger.getAttribute("aria-expanded"), "true");
   screen.getByText("1 override · 1 locked");
   assert.equal(screen.queryByText("unapproved-agent"), null);
   assert.equal(screen.queryByText("revoked-agent"), null);
@@ -285,17 +279,15 @@ test("counts only approved custom agent overrides in the role summary", async ()
 test("auto-expands Advanced when verification is off, auto-resume is off, or response aliases exist", async () => {
   mount({ subagentModels: { verifyResponseModel: false } });
   await screen.findByText("security-auditor");
-  let advancedDetails = screen.getByText("Advanced").closest("details");
-  assert.ok(advancedDetails);
-  assert.equal(advancedDetails.open, true);
+  let advancedTrigger = screen.getByRole("button", { name: /^Advanced/u });
+  assert.equal(advancedTrigger.getAttribute("aria-expanded"), "true");
   screen.getByText(/Verification off/u);
 
   cleanup();
   mount({ subagentModels: { autoResumeOnReopen: false } });
   await screen.findByText("security-auditor");
-  advancedDetails = screen.getByText("Advanced").closest("details");
-  assert.ok(advancedDetails);
-  assert.equal(advancedDetails.open, true);
+  advancedTrigger = screen.getByRole("button", { name: /^Advanced/u });
+  assert.equal(advancedTrigger.getAttribute("aria-expanded"), "true");
   screen.getByText(/Auto-resume off/u);
 
   cleanup();
@@ -305,9 +297,8 @@ test("auto-expands Advanced when verification is off, auto-resume is off, or res
     },
   });
   await screen.findByText("security-auditor");
-  advancedDetails = screen.getByText("Advanced").closest("details");
-  assert.ok(advancedDetails);
-  assert.equal(advancedDetails.open, true);
+  advancedTrigger = screen.getByRole("button", { name: /^Advanced/u });
+  assert.equal(advancedTrigger.getAttribute("aria-expanded"), "true");
   screen.getByText(/1 alias rule/u);
   screen.getByText("anthropic/claude-sonnet-4 → claude-sonnet-4-20250514");
 });
@@ -316,30 +307,28 @@ test("surfaces inline pattern and alias errors in their disclosure summaries whe
   mount();
   await screen.findByText("security-auditor");
 
-  fireEvent.click(screen.getByText("Allowed models"));
+  const allowedTrigger = screen.getByRole("button", { name: /^Allowed models/u });
+  fireEvent.click(allowedTrigger);
   fireEvent.click(screen.getByRole("radio", { name: "Only matching patterns" }));
   fireEvent.click(await screen.findByRole("button", { name: "Add pattern" }));
   screen.getByText("Enter a pattern such as anthropic/claude-*, inherit, or slider.");
-  let details = screen.getByText("Allowed models").closest("details");
-  assert.ok(details);
-  fireEvent.click(screen.getByText("Allowed models"));
-  assert.equal(details.open, false);
+  fireEvent.click(allowedTrigger);
+  assert.equal(allowedTrigger.getAttribute("aria-expanded"), "false");
   assert.match(
-    details.querySelector("summary")?.textContent ?? "",
+    allowedTrigger.textContent ?? "",
     /Enter a pattern such as anthropic\/claude-\*, inherit, or slider\./u,
   );
 
-  fireEvent.click(screen.getByText("Advanced"));
+  const advancedTrigger = screen.getByRole("button", { name: /^Advanced/u });
+  fireEvent.click(advancedTrigger);
   const keyInput = await screen.findByLabelText("Requested provider/model");
   fireEvent.change(keyInput, { target: { value: "bad-key" } });
   fireEvent.click(screen.getByRole("button", { name: "Add alias" }));
   screen.getByText("Use provider/model for the requested model key (for example openai/gpt-5).");
-  details = screen.getByText("Advanced").closest("details");
-  assert.ok(details);
-  fireEvent.click(screen.getByText("Advanced"));
-  assert.equal(details.open, false);
+  fireEvent.click(advancedTrigger);
+  assert.equal(advancedTrigger.getAttribute("aria-expanded"), "false");
   assert.match(
-    details.querySelector("summary")?.textContent ?? "",
+    advancedTrigger.textContent ?? "",
     /Use provider\/model for the requested model key/u,
   );
 });

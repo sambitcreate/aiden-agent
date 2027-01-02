@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import androidx.compose.ui.res.stringResource
@@ -46,6 +47,7 @@ fun AidenJumpToBottom(
     val palette = AidenTheme.palette
     val jumpDescription = stringResource(R.string.chat_jump_to_latest)
     val reduceMotion = aidenReduceMotion()
+    val haptics = LocalAidenHaptics.current
 
     AnimatedVisibility(
         visible = visible,
@@ -60,14 +62,17 @@ fun AidenJumpToBottom(
         val interaction = remember { MutableInteractionSource() }
         Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
             Surface(
-                onClick = onClick,
+                onClick = {
+                    haptics.selection()
+                    onClick()
+                },
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = palette.accent,
                 shadowElevation = 4.dp,
                 interactionSource = interaction,
                 modifier = Modifier
-                    .size(width = 56.dp, height = 36.dp)
+                    .size(width = 56.dp, height = 48.dp)
                     .tactilePress(interaction, targetScale = 0.92f)
                     .semantics {
                         role = Role.Button

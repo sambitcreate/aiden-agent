@@ -5,6 +5,10 @@ import { prefersReducedMotion } from "../../lib/appearance-runtime";
 import { glideIntoView } from "../../lib/scroll-into-view";
 import { isMacPlatform } from "../../lib/ghostty-terminal/host-platform";
 import {
+  useSettingsSaveQueue,
+  type SettingsSaveQueueController,
+} from "../../lib/use-settings-save";
+import {
   Field,
   FieldSet,
   Select,
@@ -12,9 +16,9 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  toast,
 } from "../ui";
 import { SettingsAnchorContext } from "./settings-page";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 const LABELS: Record<BrowserLinkOpening, string> = {
   ask: "Ask each time",
@@ -23,9 +27,18 @@ const LABELS: Record<BrowserLinkOpening, string> = {
 };
 const MOD = isMacPlatform() ? "⌘" : "Ctrl";
 
-export function LinksSettings({ embedded = false }: { embedded?: boolean }) {
+export function LinksSettings({
+  embedded = false,
+  saveQueue,
+}: {
+  embedded?: boolean;
+  saveQueue?: SettingsSaveQueueController;
+}) {
   const [value, setValue] = React.useState<BrowserLinkOpening | null>(null);
+  const confirmedRef = React.useRef<BrowserLinkOpening | null>(null);
   const revision = React.useRef(0);
+  const ownSaveQueue = useSettingsSaveQueue();
+  const queue = saveQueue ?? ownSaveQueue;
   const anchor = React.useContext(SettingsAnchorContext);
   const scrollRequest = anchor?.section === "links" ? anchor.request : null;
   const row = React.useRef<HTMLDivElement>(null);
@@ -40,8 +53,16 @@ export function LinksSettings({ embedded = false }: { embedded?: boolean }) {
     const reading = revision.current;
     void browserApi
       .linkPreference()
-      .then((next) => live && reading === revision.current && setValue(next))
-      .catch(() => live && reading === revision.current && setValue("ask"));
+      .then((next) => {
+        if (!live || reading !== revision.current) return;
+        confirmedRef.current = next;
+        setValue(next);
+      })
+      .catch(() => {
+        if (!live || reading !== revision.current) return;
+        confirmedRef.current = "ask";
+        setValue("ask");
+      });
     const off = browserApi.onEvent((event) => {
       const next =
         event.type === "state"
@@ -51,6 +72,7 @@ export function LinksSettings({ embedded = false }: { embedded?: boolean }) {
             : undefined;
       if (next !== undefined) {
         revision.current += 1;
+        confirmedRef.current = next;
         setValue(next);
       }
     });
@@ -60,32 +82,38 @@ export function LinksSettings({ embedded = false }: { embedded?: boolean }) {
     };
   }, []);
 
+  const label = embedded ? "Open chat links in" : "Open links in";
   const change = (next: BrowserLinkOpening) => {
-    const previous = value;
-    const writing = ++revision.current;
-    setValue(next);
-    void browserApi.setLinkPreference(next).catch((error: unknown) => {
-      if (writing !== revision.current) return;
-      setValue(previous);
-      toast.error(error instanceof Error ? error.message : "Couldn't save this setting.");
+    void queue.enqueue({
+      key: "linkPreference",
+      failure: `Could not save ${label}.`,
+      optimistic: () => {
+        revision.current += 1;
+        setValue(next);
+      },
+      write: async () => {
+        await browserApi.setLinkPreference(next);
+        confirmedRef.current = next;
+        setValue(next);
+      },
+      onRollback: () => {
+        setValue(confirmedRef.current);
+      },
     });
   };
 
   const field = (
     <Field
-      label={embedded ? "Open chat links in" : "Open links in"}
+      label={label}
       description={`Local dev servers always open in Aiden. ${MOD}-click a link to open it in the other browser.`}
     >
-      <div ref={row}>
+      <div ref={row} aria-busy={queue.saving || undefined}>
         <Select
           value={value ?? undefined}
           onValueChange={(next) => change(next as BrowserLinkOpening)}
           disabled={value === null}
         >
-          <SelectTrigger
-            size="small"
-            aria-label={embedded ? "Open chat links in" : "Open links in"}
-          >
+          <SelectTrigger size="small" aria-label={label}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -99,5 +127,12 @@ export function LinksSettings({ embedded = false }: { embedded?: boolean }) {
       </div>
     </Field>
   );
-  return embedded ? field : <FieldSet>{field}</FieldSet>;
+  return embedded ? (
+    field
+  ) : (
+    <>
+      <SettingsSaveBanner save={queue} />
+      <FieldSet>{field}</FieldSet>
+    </>
+  );
 }

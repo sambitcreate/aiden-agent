@@ -1,10 +1,14 @@
 import type { AppearanceConfig } from "../../renderer/shared/appearance.js";
-import type {
-  AppBootstrapNativeTheme,
-  AppBootstrapPayload,
+import {
+  APP_BOOTSTRAP_CHAT_WINDOW_REQUEST,
+  type AppBootstrapNativeTheme,
+  type AppBootstrapPayload,
 } from "../../renderer/shared/app-bootstrap.js";
 import type { ChatActivitySnapshot } from "../../renderer/shared/chat-activity.js";
-import type { ChatMeta } from "../../renderer/shared/ipc-chat-schedule-contracts.js";
+import type {
+  ChatMeta,
+  ChatWindowRequest,
+} from "../../renderer/shared/ipc-chat-schedule-contracts.js";
 import type { Provider } from "../../renderer/shared/ipc-provider-contracts.js";
 import type { AppSettings } from "../../renderer/shared/ipc-settings-usage-contracts.js";
 import type { Workspace } from "../../renderer/shared/ipc-workspace-git-contracts.js";
@@ -31,7 +35,7 @@ export interface AppBootstrapHandlerDependencies<Event> {
   normalizeAppearance(value: AppSettings["appearance"]): AppearanceConfig;
   getNativeTheme(): AppBootstrapNativeTheme;
   assertChatAccess?(event: Event, chatId: string): void;
-  readChat(chatId: string): Promise<AppBootstrapPayload["initialChat"]>;
+  readChat(chatId: string, request: ChatWindowRequest): Promise<AppBootstrapPayload["initialChat"]>;
   getActivitySnapshot(): ChatActivitySnapshot;
 }
 
@@ -106,7 +110,7 @@ export function createAppBootstrapHandlers<Event>(
         let initialChat: AppBootstrapPayload["initialChat"] = null;
         if (latestChat) {
           deps.assertChatAccess?.(event, latestChat.id);
-          initialChat = await deps.readChat(latestChat.id);
+          initialChat = await deps.readChat(latestChat.id, APP_BOOTSTRAP_CHAT_WINDOW_REQUEST);
         }
 
         return {

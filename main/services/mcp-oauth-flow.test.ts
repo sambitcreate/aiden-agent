@@ -1770,3 +1770,31 @@ test("a late sibling attempt racing at commit cannot overwrite a newer committed
   assert.ok((await store.get(server.id)).tokens);
   assert.equal(aidenLoopbackPorts.has(sharedPort), false);
 });
+
+test("Entra multi-tenant {tenantid} issuer template completes interactive sign-in with concrete tenant GUID callback and background refresh", async (t) => {
+  const tenantGuid = "11111111-2222-3333-4444-555555555555";
+  const h = await setup(t, {
+    authorizationServerPath: "/organizations/v2.0",
+    metadataIssuer: (base) => `${base}/{tenantid}/v2.0`,
+    callbackIssuer: (base) => `${base}/${tenantGuid}/v2.0`,
+    issuerParameterSupported: true,
+  });
+
+  const result = await h.authorize();
+  assert.deepEqual(result, { authorized: true });
+  assert.equal(h.fake.seen.tokenRequests.length, 1);
+  assert.equal(h.fake.seen.tokenRequests[0].grant, "authorization_code");
+  assert.equal(h.fake.seen.tokenRequests[0].status, 200);
+  const firstToken = (await h.session()).tokens?.access_token;
+  assert.ok(firstToken);
+
+  // Expire access tokens so a background connection must rediscover and refresh.
+  h.fake.expireAccessTokens();
+  const tools = await h.backgroundConnect();
+  assert.equal(tools[0]?.name, "echo");
+  const refreshedToken = (await h.session()).tokens?.access_token;
+  assert.ok(refreshedToken && refreshedToken !== firstToken);
+  assert.equal(h.fake.seen.tokenRequests.length, 2);
+  assert.equal(h.fake.seen.tokenRequests[1].grant, "refresh_token");
+  assert.equal(h.fake.seen.tokenRequests[1].status, 200);
+});

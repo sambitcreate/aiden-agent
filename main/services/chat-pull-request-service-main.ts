@@ -13,7 +13,7 @@ export const chatPullRequestService = new ChatPullRequestService({
   github: githubPullRequests,
   gitInfo,
   chatWorkspaceId: async (chatId) => {
-    const chat = await chatStore.get(chatId);
+    const chat = await chatStore.getMeta(chatId);
     return chat?.workspaceId;
   },
   workspaceFolderPath: async (workspaceId) =>

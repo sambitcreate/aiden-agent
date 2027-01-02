@@ -274,6 +274,115 @@ test("the default plan runs each unit file once across lanes", () => {
   );
 });
 
+test("parallel mode overlaps independent preserved commands after unit commands and waits for siblings on failure", async () => {
+  await withDirectory(async (directory) => {
+    const log = path.join(directory, "events.log");
+    const script = (name, { waitFor, fail } = {}) => [
+      process.execPath,
+      "-e",
+      `const fs = require("node:fs");
+       fs.appendFileSync(${JSON.stringify(log)}, "start ${name}\\n");
+       const until = Date.now() + 5000;
+       const ready = () => ${waitFor ? `fs.readFileSync(${JSON.stringify(log)}, "utf8").includes("start ${waitFor}")` : "true"};
+       const finish = () => { fs.appendFileSync(${JSON.stringify(log)}, "end ${name}\\n"); process.exit(${fail ? 1 : 0}); };
+       const poll = () => ready() ? finish() : Date.now() > until ? process.exit(2) : setTimeout(poll, 10);
+       poll();`,
+    ];
+    const plan = {
+      lanes: [],
+      prerequisites: [],
+      unitCommands: [{ id: "lane:tests", lane: "lane", files: [], command: script("unit") }],
+      preserved: [
+        {
+          id: "first",
+          kind: "native",
+          command: script("preserved first", { waitFor: "preserved second" }),
+        },
+        {
+          id: "second",
+          kind: "rust",
+          command: script("preserved second", { waitFor: "preserved first\\n" }),
+        },
+      ],
+    };
+    await executePlan(plan, parseArguments(["--lane", "lane", "--parallel"]));
+    const order = await events(log);
+    assert.deepEqual(order.slice(0, 2), ["start unit", "end unit"]);
+    assert.deepEqual(order.slice(2, 4).toSorted(), [
+      "start preserved first",
+      "start preserved second",
+    ]);
+    assert.deepEqual(order.slice(4, 6).toSorted(), ["end preserved first", "end preserved second"]);
+  });
+
+  await withDirectory(async (directory) => {
+    const log = path.join(directory, "events.log");
+    const script = (name, { waitFor, fail } = {}) => [
+      process.execPath,
+      "-e",
+      `const fs = require("node:fs");
+       fs.appendFileSync(${JSON.stringify(log)}, "start ${name}\\n");
+       const until = Date.now() + 5000;
+       const ready = () => ${waitFor ? `fs.readFileSync(${JSON.stringify(log)}, "utf8").includes("start ${waitFor}")` : "true"};
+       const finish = () => { fs.appendFileSync(${JSON.stringify(log)}, "end ${name}\\n"); process.exit(${fail ? 1 : 0}); };
+       const poll = () => ready() ? finish() : Date.now() > until ? process.exit(2) : setTimeout(poll, 10);
+       poll();`,
+    ];
+    const plan = {
+      lanes: [],
+      prerequisites: [],
+      unitCommands: [],
+      preserved: [
+        {
+          id: "first",
+          kind: "native",
+          command: script("preserved first", { waitFor: "preserved second", fail: true }),
+        },
+        {
+          id: "second",
+          kind: "rust",
+          command: script("preserved second", { waitFor: "preserved first\\n" }),
+        },
+      ],
+    };
+    await assert.rejects(
+      executePlan(plan, parseArguments(["--parallel"])),
+      /preserved:first exited with status 1/u,
+    );
+    const order = await events(log);
+    assert.ok(order.includes("end preserved second"), "the sibling preserved suite still finishes");
+  });
+
+  await withDirectory(async (directory) => {
+    const log = path.join(directory, "events.log");
+    const script = (name, waitFor) => [
+      process.execPath,
+      "-e",
+      `const fs = require("node:fs");
+       fs.appendFileSync(${JSON.stringify(log)}, "start ${name}\\n");
+       const until = Date.now() + 200;
+       const ready = () => fs.readFileSync(${JSON.stringify(log)}, "utf8").includes("start ${waitFor}");
+       const finish = () => { fs.appendFileSync(${JSON.stringify(log)}, "end ${name}\\n"); process.exit(0); };
+       const poll = () => ready() ? finish() : Date.now() > until ? process.exit(2) : setTimeout(poll, 10);
+       poll();`,
+    ];
+    const plan = {
+      lanes: [],
+      prerequisites: [],
+      unitCommands: [],
+      preserved: [
+        { id: "first", kind: "native", command: script("preserved first", "preserved second") },
+        { id: "second", kind: "rust", command: script("preserved second", "preserved first\\n") },
+      ],
+    };
+    await assert.rejects(
+      executePlan(plan, parseArguments([])),
+      /preserved:first exited with status 2/u,
+    );
+    assert.deepEqual(await events(log), ["start preserved first"]);
+  });
+});
+
 test("the real registry schedules every build and preserved command exactly once", () => {
   const registry = readRegistry();
   const counts = (entries) => {
@@ -287,11 +396,15 @@ test("the real registry schedules every build and preserved command exactly once
     ["--parallel"],
     ["--lane", "core-git"],
     ["--lane", "runtime-subagents"],
+    ["--lane", "runtime-bots"],
+    ["--lane", "renderer-components"],
+    ["--lane", "renderer-ui"],
     ["--lane", "renderer-other"],
+    ["--lane", "cli-unit"],
+    ["--lane", "macos"],
   ]) {
     const plan = buildPlan(registry, parseArguments(argumentsList));
     const label = argumentsList.join(" ") || "default";
-    assert.ok(plan.prerequisites.length > 0, label);
     assert.ok(
       counts(plan.prerequisites).every((count) => count === 1),
       `${label}: a prerequisite runs more than once`,
@@ -312,17 +425,17 @@ test("the real registry schedules every build and preserved command exactly once
   }
 });
 
-test("renderer-other skips cli-package when packages/cli is unreachable and keeps it when reachable or forced", () => {
+test("cli-unit skips cli-package when packages/cli is unreachable and keeps it when reachable or forced", () => {
   const registry = readRegistry();
   const unreachable = buildPlan(registry, {
-    ...parseArguments(["--lane", "renderer-other"]),
+    ...parseArguments(["--lane", "cli-unit"]),
     selection: {
       unit: { mode: "related", files: ["renderer/lib/chat-message-queue.test.ts"] },
       cli: { run: false, reason: "unreachable" },
     },
   });
-  assert.ok(!unreachable.preserved.some((entry) => entry.id === "cli-package"));
-  assert.ok(unreachable.preserved.some((entry) => entry.id === "ios-release-policy"));
+  assert.deepEqual(unreachable.unitCommands, []);
+  assert.deepEqual(unreachable.preserved, []);
 
   for (const [label, selection] of [
     [
@@ -333,7 +446,7 @@ test("renderer-other skips cli-package when packages/cli is unreachable and keep
     ["no-selection", null],
   ]) {
     const plan = buildPlan(registry, {
-      ...parseArguments(["--lane", "renderer-other"]),
+      ...parseArguments(["--lane", "cli-unit"]),
       selection,
     });
     assert.ok(
@@ -343,7 +456,7 @@ test("renderer-other skips cli-package when packages/cli is unreachable and keep
   }
 
   const explicitPreserved = buildPlan(registry, {
-    ...parseArguments(["--lane", "renderer-other", "--preserved", "cli-package"]),
+    ...parseArguments(["--lane", "cli-unit", "--preserved", "cli-package"]),
     selection: {
       unit: { mode: "related", files: [] },
       cli: { run: false, reason: "unreachable" },
@@ -351,6 +464,18 @@ test("renderer-other skips cli-package when packages/cli is unreachable and keep
   });
   assert.deepEqual(
     explicitPreserved.preserved.map((entry) => entry.id),
-    ["ios-release-policy", "cli-package"],
+    ["cli-package"],
+  );
+
+  const rendererOther = buildPlan(registry, {
+    ...parseArguments(["--lane", "renderer-other"]),
+    selection: {
+      unit: { mode: "related", files: ["renderer/lib/chat-message-queue.test.ts"] },
+      cli: { run: false, reason: "unreachable" },
+    },
+  });
+  assert.deepEqual(
+    rendererOther.preserved.map((entry) => entry.id),
+    ["ios-release-policy"],
   );
 });

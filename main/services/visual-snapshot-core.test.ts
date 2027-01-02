@@ -9,6 +9,7 @@ import {
   visualSnapshotImages,
   type VisualSnapshotJob,
 } from "./visual-snapshot-core.js";
+import { createLazyVisualSnapshotQueue, type SnapshotQueue } from "./visual-snapshot-service.js";
 import { isVisualSnapshotAttachmentId } from "../../renderer/shared/visual-snapshots.js";
 import { MAX_ATTACHMENT_INLINE_BYTES } from "../../renderer/shared/attachment-contract.js";
 import { compileAum } from "../../renderer/shared/aiden-ui/compile.js";
@@ -374,4 +375,134 @@ test("a snapshot wait rejects when its capture is cancelled, even after the fact
   controller.abort();
   await assert.rejects(pending, /Snapshot cancelled/u);
   await assert.rejects(abortableSleep(60_000, controller.signal), /Snapshot cancelled/u);
+});
+
+test("createLazyVisualSnapshotQueue never loads on install, idle, cancelChat, dispose, or empty enqueue", async () => {
+  let loadCalls = 0;
+  const proxy = createLazyVisualSnapshotQueue(async () => {
+    loadCalls += 1;
+    return createVisualSnapshotQueue({
+      capture: async () => ({ bytes: PNG, mimeType: "image/png" }),
+      store: async () => undefined,
+    });
+  });
+
+  proxy.enqueue(job("c-empty", []));
+  proxy.cancelChat("c-cancelled");
+  await proxy.idle();
+  assert.equal(loadCalls, 0);
+  assert.deepEqual(await proxy.preview({ chatId: "c-cancelled", visual: htmlVisual("v-1") }), {
+    status: "unavailable",
+  });
+  assert.equal(loadCalls, 0);
+
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.deepEqual(
+    await proxy.preview({ chatId: "c-live", visual: htmlVisual("v-2") }, aborted.signal),
+    { status: "cancelled" },
+  );
+  assert.equal(loadCalls, 0);
+
+  proxy.dispose();
+  assert.deepEqual(await proxy.preview({ chatId: "c-live", visual: htmlVisual("v-3") }), {
+    status: "unavailable",
+  });
+  assert.equal(loadCalls, 0);
+});
+
+test("createLazyVisualSnapshotQueue loads once on first enqueue or preview and forwards cancellation/disposal across async load", async () => {
+  let loadCalls = 0;
+  const loadGate = deferred<SnapshotQueue>();
+  const captured: string[] = [];
+  const stored: string[] = [];
+  let disposedInner = 0;
+
+  const proxy = createLazyVisualSnapshotQueue(async () => {
+    loadCalls += 1;
+    return loadGate.promise;
+  });
+
+  proxy.enqueue(job("c-ok", ["snap-1"]));
+  proxy.enqueue(job("c-cancel-mid-load", ["snap-cancelled"]));
+  const previewPending = proxy.preview({ chatId: "c-ok", visual: htmlVisual("prev-1") });
+  const previewCancelledMidLoad = proxy.preview({
+    chatId: "c-cancel-mid-load",
+    visual: htmlVisual("prev-cancelled"),
+  });
+
+  // Cancel one chat before the underlying module finishes loading.
+  proxy.cancelChat("c-cancel-mid-load");
+  assert.equal(loadCalls, 1);
+
+  const realQueue = createVisualSnapshotQueue({
+    capture: async (visual) => {
+      captured.push(visual.visualId);
+      return { bytes: PNG, mimeType: "image/png" };
+    },
+    store: async (_chatId, _messageId, snapshots) => {
+      stored.push(...snapshots.map((s) => s.visualId));
+    },
+  });
+  const wrappedQueue: SnapshotQueue = {
+    ...realQueue,
+    dispose() {
+      disposedInner += 1;
+      realQueue.dispose();
+    },
+  };
+  loadGate.resolve(wrappedQueue);
+
+  const previewResult = await previewPending;
+  assert.equal(previewResult.status, "captured");
+  assert.deepEqual(await previewCancelledMidLoad, { status: "unavailable" });
+  await proxy.idle();
+  assert.deepEqual(captured, ["prev-1", "snap-1"]);
+  assert.deepEqual(stored, ["snap-1"]);
+  assert.equal(loadCalls, 1);
+
+  proxy.dispose();
+  assert.equal(disposedInner, 1);
+});
+
+test("createLazyVisualSnapshotQueue disposes a queue that resolves after dispose and retries after load errors", async () => {
+  let disposedLate = 0;
+  const lateGate = deferred<SnapshotQueue>();
+  const lateProxy = createLazyVisualSnapshotQueue(() => lateGate.promise);
+  lateProxy.enqueue(job("c-late", ["v-late"]));
+  lateProxy.dispose();
+  const realLate = createVisualSnapshotQueue({
+    capture: async () => ({ bytes: PNG, mimeType: "image/png" }),
+    store: async () => undefined,
+  });
+  lateGate.resolve({
+    ...realLate,
+    dispose() {
+      disposedLate += 1;
+      realLate.dispose();
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(disposedLate, 1);
+
+  let attempts = 0;
+  const errors: unknown[] = [];
+  const retryingProxy = createLazyVisualSnapshotQueue(
+    async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("transient load failure");
+      return createVisualSnapshotQueue({
+        capture: async () => ({ bytes: PNG, mimeType: "image/png" }),
+        store: async () => undefined,
+      });
+    },
+    (error) => errors.push(error),
+  );
+  assert.deepEqual(await retryingProxy.preview({ chatId: "c-retry", visual: htmlVisual("v-1") }), {
+    status: "unavailable",
+  });
+  assert.equal(errors.length, 1);
+  const second = await retryingProxy.preview({ chatId: "c-retry", visual: htmlVisual("v-2") });
+  assert.equal(second.status, "captured");
+  assert.equal(attempts, 2);
 });

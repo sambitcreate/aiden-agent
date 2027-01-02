@@ -12,15 +12,26 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { Outlet, RouterProvider } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  hydrateBootstrapInitialChat,
   installAppendedChatSnapshot,
   markChatRecentlyPromoted,
   queryKeys,
   upsertCreatedWorkspaceInCache,
 } from "../lib/queries.js";
-import { isDetachedLifecycleChatDraining } from "../lib/chat-terminal-sync.js";
+import { LOCAL_CHAT_WINDOW_PAGE_SIZE } from "../lib/chat-window.js";
+import { loadOlderLocalWindow } from "../lib/chat-window-paging.js";
+import { applyChatTurnSettlement } from "../lib/chat-settlement.js";
+import {
+  isDetachedLifecycleChatDraining,
+  subscribeChatReadReconciliations,
+} from "../lib/chat-terminal-sync.js";
+import {
+  APP_BOOTSTRAP_CHAT_WINDOW_LIMIT,
+  type AppBootstrapChatRead,
+} from "../shared/app-bootstrap.js";
 import { createChatDraft, discardChatDraft } from "../lib/chat-draft";
 import { notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
-import type { Chat, Workspace } from "../lib/types.js";
+import type { Chat, ChatMessage, Workspace } from "../lib/types.js";
 import { WorkspaceProvider } from "../lib/workspace-context";
 import { WorkspaceTerminalProvider } from "../components/terminal-drawer";
 import { EnvironmentPanelProvider } from "../components/environment-panel";
@@ -2867,5 +2878,306 @@ test("switching chats while chatsApi.setGoal is pending abandons the turn instea
     queryClient.clear();
     if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
     else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+function makeWindowedMessages(startIndex: number, count: number): ChatMessage[] {
+  return Array.from({ length: count }, (_, offset) => {
+    const index = startIndex + offset;
+    const isAssistant = index % 2 === 1;
+    return {
+      id: `msg-${String(index).padStart(5, "0")}`,
+      role: isAssistant ? "assistant" : "user",
+      content: isAssistant ? `Assistant message ${index}` : `User message ${index}`,
+      createdAt: 1_750_000_000_000 + index * 1000,
+    };
+  });
+}
+
+function makeBootstrapWindowPayload(options: {
+  chatId: string;
+  total: number;
+  startIndex?: number;
+  pageSize?: number;
+  summaryRevision?: string;
+}): AppBootstrapChatRead {
+  const pageSize = Math.min(options.total, options.pageSize ?? LOCAL_CHAT_WINDOW_PAGE_SIZE);
+  const startIndex = options.startIndex ?? Math.max(0, options.total - pageSize);
+  const messages = makeWindowedMessages(startIndex, pageSize);
+  const updatedAt =
+    options.total > 0 ? 1_750_000_000_000 + (options.total - 1) * 1000 : 1_750_000_000_000;
+  return {
+    chat: {
+      id: options.chatId,
+      workspaceId: "ws-main",
+      title: `Chat ${options.chatId}`,
+      summaryRevision: options.summaryRevision ?? "rev-bootstrap-1",
+      messages,
+      createdAt: 1_750_000_000_000,
+      updatedAt,
+    },
+    hasOlder: startIndex > 0,
+    hasNewer: startIndex + pageSize < options.total,
+    totalMessageCount: options.total,
+    windowStartIndex: startIndex,
+    revision: `${updatedAt}:${options.total}`,
+    cursorFound: true,
+    imageArtifactRecoveryPending: false,
+    imageArtifactRecoveryUnavailable: false,
+    reconciliation: null,
+  };
+}
+
+test("hydrateBootstrapInitialChat seeds bounded window cache so cold boot skips chats:getWindow, paginates older messages, and settles turns in O(1)", async () => {
+  assert.equal(APP_BOOTSTRAP_CHAT_WINDOW_LIMIT, LOCAL_CHAT_WINDOW_PAGE_SIZE);
+
+  const chatId = "chat-bootstrap-500";
+  const total = 500;
+  const bootstrapPayload = makeBootstrapWindowPayload({
+    chatId,
+    total,
+    summaryRevision: "rev-500",
+  });
+  const updatedAt = bootstrapPayload.chat!.updatedAt;
+
+  const getCalls: string[] = [];
+  const windowCalls: Array<{ id: string; request: unknown }> = [];
+  const handlers = {
+    "chats:get": (id: unknown) => {
+      getCalls.push(String(id));
+      return chatReadResponse(String(id));
+    },
+    "chats:getWindow": (id: unknown, request: unknown) => {
+      windowCalls.push({ id: String(id), request });
+      const req = (request ?? {}) as { before?: string; limit?: number };
+      if (String(id) === chatId && req.before === "msg-00450") {
+        return makeBootstrapWindowPayload({
+          chatId,
+          total,
+          startIndex: 400,
+          pageSize: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+          summaryRevision: "rev-500",
+        });
+      }
+      return makeBootstrapWindowPayload({
+        chatId: String(id),
+        total: String(id) === chatId ? total : 1,
+        summaryRevision: "rev-500",
+      });
+    },
+  };
+
+  const { queryClient, router } = await mountRoutedChatPane("chat-other", handlers);
+  try {
+    getCalls.length = 0;
+    windowCalls.length = 0;
+
+    // Simulate cold app:bootstrap hydration before initial route activation.
+    const hydrated = hydrateBootstrapInitialChat(queryClient, bootstrapPayload);
+    assert.ok(hydrated);
+    assert.equal(hydrated.messages.length, LOCAL_CHAT_WINDOW_PAGE_SIZE);
+    assert.equal(hydrated.windowHasOlder, true);
+    assert.equal(hydrated.windowHasNewer, false);
+    assert.equal(hydrated.totalMessageCount, total);
+    assert.equal(hydrated.windowStartIndex, 450);
+    assert.equal(hydrated.windowRevision, `${updatedAt}:${total}`);
+    assert.equal(hydrated.windowCursorFound, true);
+    assert.equal(hydrated.summaryRevision, "rev-500");
+
+    await act(async () => {
+      await router.navigate({ to: "/chat/$chatId", params: { chatId } });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    assert.equal(
+      getCalls.length,
+      0,
+      "Cold-boot mount after windowed bootstrap must not call unwindowed chats:get",
+    );
+    assert.equal(
+      windowCalls.length,
+      0,
+      "Cold-boot mount after windowed bootstrap must reuse seeded window without redundant chats:getWindow",
+    );
+    // Only the newest 50 messages are mounted on initial cold paint.
+    await screen.findByText("Assistant message 499");
+    assert.equal(screen.queryByText("User message 0"), null);
+
+    // Scrolling up immediately after cold boot loads the next older 50-message page cleanly.
+    const pagingContext = {
+      qc: queryClient,
+      chatIdRef: { current: chatId },
+      windowLoadInFlightRef: { current: null as string | null },
+      windowEpochRef: { current: 1 },
+      windowRequestSeqRef: { current: 0 },
+    };
+    await loadOlderLocalWindow(pagingContext);
+    assert.equal(windowCalls.length, 1);
+    assert.deepEqual(windowCalls[0], {
+      id: chatId,
+      request: { before: "msg-00450", limit: LOCAL_CHAT_WINDOW_PAGE_SIZE },
+    });
+
+    const afterOlder = queryClient.getQueryData<Chat | null>(queryKeys.chat(chatId));
+    assert.ok(afterOlder);
+    assert.equal(afterOlder.messages.length, LOCAL_CHAT_WINDOW_PAGE_SIZE * 2);
+    assert.equal(afterOlder.messages[0]!.id, "msg-00400");
+    assert.equal(afterOlder.messages[afterOlder.messages.length - 1]!.id, "msg-00499");
+    assert.equal(afterOlder.windowStartIndex, 400);
+    assert.equal(afterOlder.windowHasOlder, true);
+    assert.equal(afterOlder.windowHasNewer, false);
+    assert.equal(afterOlder.totalMessageCount, total);
+
+    // Immediate turn settlement right after cold boot + pagination merges in O(1).
+    const settledMessage: ChatMessage = {
+      id: "msg-00500",
+      role: "assistant",
+      content: "Fresh reply after cold boot",
+      createdAt: updatedAt + 5000,
+    };
+    const settled = applyChatTurnSettlement(afterOlder, {
+      chatId,
+      message: settledMessage,
+      meta: {
+        id: chatId,
+        workspaceId: "ws-main",
+        title: `Chat ${chatId}`,
+        createdAt: afterOlder.createdAt,
+        updatedAt: settledMessage.createdAt,
+      },
+      previousSummaryRevision: "rev-500",
+      summaryRevision: "rev-501",
+      messageCount: 501,
+    });
+    assert.equal(settled.ok, true);
+    if (settled.ok) {
+      assert.equal(settled.chat.messages.length, LOCAL_CHAT_WINDOW_PAGE_SIZE * 2 + 1);
+      assert.equal(settled.chat.messages[settled.chat.messages.length - 1]!.id, "msg-00500");
+      assert.equal(settled.chat.totalMessageCount, 501);
+      assert.equal(settled.chat.windowStartIndex, 400);
+      assert.equal(settled.chat.windowHasOlder, true);
+      assert.equal(settled.chat.windowHasNewer, false);
+      assert.equal(settled.chat.windowRevision, `${settledMessage.createdAt}:501`);
+    }
+
+    // Leaving and revisiting clears the promoted marker so revisiting fetches a fresh window.
+    await act(async () => {
+      await router.navigate({ to: "/chat/$chatId", params: { chatId: "chat-other" } });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    windowCalls.splice(0);
+    await act(async () => {
+      await router.navigate({ to: "/chat/$chatId", params: { chatId } });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    assert.deepEqual(
+      windowCalls.map((call) => call.id),
+      [chatId],
+    );
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("hydrateBootstrapInitialChat handles empty, <=50, 5,000-msg, deleted, reconciling, and malformed payloads safely", async () => {
+  const qc = new QueryClient();
+  try {
+    // null initialChat -> no-op
+    assert.equal(hydrateBootstrapInitialChat(qc, null), null);
+
+    // 0-message and <=50-message chats -> windowHasOlder is false
+    for (const count of [0, 40, 50]) {
+      const id = `chat-small-${count}`;
+      const hydrated = hydrateBootstrapInitialChat(
+        qc,
+        makeBootstrapWindowPayload({ chatId: id, total: count }),
+      );
+      assert.ok(hydrated);
+      assert.equal(hydrated.messages.length, count);
+      assert.equal(hydrated.windowHasOlder, false);
+      assert.equal(hydrated.windowHasNewer, false);
+      assert.equal(hydrated.totalMessageCount, count);
+      assert.equal(hydrated.windowStartIndex, 0);
+    }
+
+    // 5,000-message chat -> bounded to 50 messages with accurate tail indices
+    const huge = hydrateBootstrapInitialChat(
+      qc,
+      makeBootstrapWindowPayload({ chatId: "chat-huge-5000", total: 5_000 }),
+    );
+    assert.ok(huge);
+    assert.equal(huge.messages.length, LOCAL_CHAT_WINDOW_PAGE_SIZE);
+    assert.equal(huge.windowHasOlder, true);
+    assert.equal(huge.windowHasNewer, false);
+    assert.equal(huge.totalMessageCount, 5_000);
+    assert.equal(huge.windowStartIndex, 4_950);
+
+    // Deleted/missing chat (`chat: null, reconciliation: null`) -> returns null without caching null
+    const deletedRes = hydrateBootstrapInitialChat(qc, {
+      chat: null,
+      hasOlder: false,
+      hasNewer: false,
+      totalMessageCount: 0,
+      windowStartIndex: 0,
+      revision: "0:0",
+      cursorFound: false,
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    });
+    assert.equal(deletedRes, null);
+    assert.equal(qc.getQueryData(queryKeys.chat("chat-missing")), undefined);
+
+    // Provisional reconciliation when chat is null -> records reconciliation and returns null
+    const recordedReconciliations: Array<{ chatId: string; workspaceId: string }> = [];
+    const unsubscribe = subscribeChatReadReconciliations((owner) => {
+      recordedReconciliations.push(owner);
+    });
+    try {
+      const reconcilingRes = hydrateBootstrapInitialChat(qc, {
+        chat: null,
+        hasOlder: false,
+        hasNewer: false,
+        totalMessageCount: 0,
+        windowStartIndex: 0,
+        revision: "0:0",
+        cursorFound: false,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: { chatId: "chat-provisional", workspaceId: "ws-main" },
+      });
+      assert.equal(reconcilingRes, null);
+      assert.equal(qc.getQueryData(queryKeys.chat("chat-provisional")), undefined);
+      await waitFor(() => {
+        assert.deepEqual(recordedReconciliations, [
+          { chatId: "chat-provisional", workspaceId: "ws-main" },
+        ]);
+      });
+    } finally {
+      unsubscribe();
+    }
+
+    // Malformed / unwindowed payload (missing window metadata) -> rejects instead of caching unwindowed chat
+    assert.throws(
+      () =>
+        hydrateBootstrapInitialChat(qc, {
+          chat: {
+            id: "chat-malformed",
+            workspaceId: "ws-main",
+            title: "Malformed",
+            messages: makeWindowedMessages(0, 10),
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          imageArtifactRecoveryPending: false,
+          imageArtifactRecoveryUnavailable: false,
+          reconciliation: null,
+        } as unknown as AppBootstrapChatRead),
+      /chat window response was invalid/u,
+    );
+    assert.equal(qc.getQueryData(queryKeys.chat("chat-malformed")), undefined);
+  } finally {
+    qc.clear();
   }
 });

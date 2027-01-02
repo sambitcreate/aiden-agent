@@ -765,6 +765,13 @@ textarea {
   outline-offset: var(--keyboard-focus-offset, 2px) !important;
 }
 
+/* A panel divider runs the full height or width of its panel, so a ring around
+   it is always cut off at the panel's edges. Its focus mark is the divider line
+   itself, thickened in the focus colour (use-resize-handle.ts). */
+:root [data-resize-divider]:focus-visible {
+  outline: none !important;
+}
+
 /* Rings are for keyboard navigation only. After a click, Chromium still matches
    :focus-visible on script focus (a menu row under the pointer, a dialog's first
    control), so hide every ring until the next navigation key (input-modality.ts). */

@@ -5,13 +5,43 @@
 // Aiden's listening sockets, and that address is Aiden's, not the job's.
 
 import { execFile } from "node:child_process";
+import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
+import { mapWithConcurrency } from "../../shared/concurrency.js";
 
 const LISTEN_STATE = "0A";
 const LSOF_TIMEOUT_MS = 2_000;
 /** File descriptors read per process; a server holds far fewer sockets. */
 const MAX_FDS_PER_PROCESS = 4_096;
+/**
+ * Number of Linux procfs syscalls executed per event-loop slice.
+ * `/proc/<pid>/fd` entries live in kernel virtual memory (no disk I/O), so 64
+ * calls finish in a few milliseconds while avoiding libuv threadpool queueing.
+ */
+const PROCFS_FD_CHUNK_SIZE = 64;
+const PROCFS_CONCURRENCY = 32;
+const SOCKET_PREFIX = "socket:[";
+
+interface ProcfsSliceBudget {
+  ops: number;
+}
+
+const yieldEventLoop = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
+function parseSocketInode(target: string): string | undefined {
+  if (!target.startsWith(SOCKET_PREFIX) || !target.endsWith("]")) return undefined;
+  const inode = target.slice(SOCKET_PREFIX.length, -1);
+  if (!inode.length) return undefined;
+  for (let index = 0; index < inode.length; index += 1) {
+    const code = inode.charCodeAt(index);
+    if (code < 48 || code > 57) return undefined;
+  }
+  return inode;
+}
 
 /** Listening sockets from a /proc/net/tcp or tcp6 table: socket inode → port. */
 export function parseProcNetTcp(table: string): Map<string, number> {
@@ -57,19 +87,37 @@ export function portsOfProcesses(
   );
 }
 
-/** The socket inodes a process holds open. */
-async function socketInodes(pid: number): Promise<string[]> {
+/** The listening socket inodes a process holds open, read in bounded procfs slices. */
+async function socketInodes(
+  pid: number,
+  listening: ReadonlyMap<string, number>,
+  budget: ProcfsSliceBudget,
+): Promise<string[]> {
   let fds: string[];
   try {
-    fds = (await fsp.readdir(`/proc/${pid}/fd`)).slice(0, MAX_FDS_PER_PROCESS);
+    fds = fs.readdirSync(`/proc/${pid}/fd`).slice(0, MAX_FDS_PER_PROCESS);
   } catch {
     return [];
   }
+  budget.ops += 1;
+  if (budget.ops >= PROCFS_FD_CHUNK_SIZE) {
+    budget.ops = 0;
+    await yieldEventLoop();
+  }
   const inodes: string[] = [];
-  for (const fd of fds) {
-    const target = await fsp.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
-    const inode = /^socket:\[(\d+)\]$/u.exec(target)?.[1];
-    if (inode) inodes.push(inode);
+  for (let index = 0; index < fds.length; index += 1) {
+    try {
+      const target = fs.readlinkSync(`/proc/${pid}/fd/${fds[index]}`);
+      const inode = parseSocketInode(target);
+      if (inode && listening.has(inode)) inodes.push(inode);
+    } catch {
+      // Closed descriptor or process exited mid-scan.
+    }
+    budget.ops += 1;
+    if (budget.ops >= PROCFS_FD_CHUNK_SIZE) {
+      budget.ops = 0;
+      await yieldEventLoop();
+    }
   }
   return inodes;
 }
@@ -83,11 +131,12 @@ async function linuxListeningPorts(pids: readonly number[]): Promise<Map<number,
   for (const table of tables)
     for (const [inode, port] of parseProcNetTcp(table)) listening.set(inode, port);
   if (!listening.size) return byProcess;
-  const own = new Set(await socketInodes(process.pid));
+  const budget: ProcfsSliceBudget = { ops: 0 };
+  const own = new Set(await socketInodes(process.pid, listening, budget));
   for (const pid of pids) {
     if (pid === process.pid) continue;
     const ports: number[] = [];
-    for (const inode of await socketInodes(pid)) {
+    for (const inode of await socketInodes(pid, listening, budget)) {
       const port = own.has(inode) ? undefined : listening.get(inode);
       if (port !== undefined) ports.push(port);
     }
@@ -179,8 +228,8 @@ export interface SocketReaderDeps {
     limits: { timeoutMs: number; maxBuffer: number },
   ): Promise<ExecResult>;
   readFile(file: string): Promise<string>;
-  readdir(folder: string): Promise<string[]>;
-  readlink(link: string): Promise<string>;
+  readdir(folder: string): string[] | Promise<string[]>;
+  readlink(link: string): string | Promise<string>;
   processExists(pid: number): boolean;
 }
 
@@ -254,8 +303,8 @@ export function defaultSocketReaderDeps(): SocketReaderDeps {
     self: process.pid,
     exec: execBounded,
     readFile: (file) => fsp.readFile(file, "utf8"),
-    readdir: (folder) => fsp.readdir(folder),
-    readlink: (link) => fsp.readlink(link),
+    readdir: (folder) => fs.readdirSync(folder),
+    readlink: (link) => fs.readlinkSync(link),
     processExists: processAlive,
   };
 }
@@ -466,54 +515,80 @@ async function macSockets(
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
 
-/** A process's socket inodes; `null` when a live process's fds could not all be read. */
+/** A process's matching socket inodes; `{ failed }` when a live process's fds could not all be read. */
 async function linuxSocketInodes(
   pid: number,
   deps: SocketReaderDeps,
+  wantedInodes: ReadonlySet<string> | ReadonlyMap<string, unknown>,
+  budget: ProcfsSliceBudget,
 ): Promise<{ inodes: string[] } | { failed: string }> {
   let fds: string[];
   try {
-    fds = await deps.readdir(`/proc/${pid}/fd`);
+    const listed = deps.readdir(`/proc/${pid}/fd`);
+    fds = Array.isArray(listed) ? listed : await listed;
   } catch (error) {
-    if (errorCode(error) === "ENOENT" && !deps.processExists(pid)) return { inodes: [] };
+    const code = errorCode(error);
+    if ((code === "ENOENT" || code === "ESRCH") && !deps.processExists(pid)) return { inodes: [] };
     return { failed: `fd folder of ${pid} unreadable` };
+  }
+  budget.ops += 1;
+  if (budget.ops >= PROCFS_FD_CHUNK_SIZE) {
+    budget.ops = 0;
+    await yieldEventLoop();
   }
   if (fds.length > MAX_DESIGN_JOB_FDS)
     return { failed: `${pid} has more than ${MAX_DESIGN_JOB_FDS} open files` };
   const inodes: string[] = [];
-  for (const fd of fds) {
-    let target: string;
+  for (let index = 0; index < fds.length; index += 1) {
+    let target = "";
     try {
-      target = await deps.readlink(`/proc/${pid}/fd/${fd}`);
+      const resolved = deps.readlink(`/proc/${pid}/fd/${fds[index]}`);
+      target = typeof resolved === "string" ? resolved : await resolved;
     } catch (error) {
       // A descriptor closed since the listing is simply gone.
-      if (errorCode(error) === "ENOENT") continue;
-      return { failed: `fd of ${pid} unreadable` };
+      const code = errorCode(error);
+      if (code !== "ENOENT" && !(code === "ESRCH" && !deps.processExists(pid)))
+        return { failed: `fd of ${pid} unreadable` };
     }
-    const inode = /^socket:\[(\d+)\]$/u.exec(target)?.[1];
-    if (inode) inodes.push(inode);
+    if (target) {
+      const inode = parseSocketInode(target);
+      if (inode && wantedInodes.has(inode)) inodes.push(inode);
+    }
+    budget.ops += 1;
+    if (budget.ops >= PROCFS_FD_CHUNK_SIZE) {
+      budget.ops = 0;
+      await yieldEventLoop();
+    }
   }
   return { inodes };
 }
 
-/** Every listening socket in /proc/net/tcp and tcp6, by inode; null when a table that must exist couldn't be read. */
+/** Every listening socket in /proc/net/tcp and tcp6, by inode; `{ failed }` when a table that must exist couldn't be read. */
 async function linuxListeningTable(
   deps: SocketReaderDeps,
 ): Promise<Map<string, SocketAddress> | { failed: string }> {
+  const tableReads = await Promise.all(
+    (
+      [
+        ["/proc/net/tcp", 4],
+        ["/proc/net/tcp6", 6],
+      ] as const
+    ).map(async ([file, family]) => {
+      try {
+        return { ok: true as const, family, table: await deps.readFile(file) };
+      } catch (error) {
+        return { ok: false as const, file, family, error };
+      }
+    }),
+  );
   const listening = new Map<string, SocketAddress>();
-  for (const [file, family] of [
-    ["/proc/net/tcp", 4],
-    ["/proc/net/tcp6", 6],
-  ] as const) {
-    let table: string;
-    try {
-      table = await deps.readFile(file);
-    } catch (error) {
+  for (const entry of tableReads) {
+    if (!entry.ok) {
       // A kernel booted with IPv6 off has no tcp6 table and so no IPv6 socket; any other failure fails closed.
-      if (family === 6 && errorCode(error) === "ENOENT") continue;
-      return { failed: `${file} unreadable` };
+      if (entry.family === 6 && errorCode(entry.error) === "ENOENT") continue;
+      return { failed: `${entry.file} unreadable` };
     }
-    for (const [inode, socket] of parseProcNetTcpSockets(table, family))
+    for (const [inode, socket] of parseProcNetTcpSockets(entry.table, entry.family))
       listening.set(inode, socket);
   }
   return listening;
@@ -526,14 +601,15 @@ async function linuxSockets(
 ): Promise<SocketsByProcess> {
   const listening = await linuxListeningTable(deps);
   if ("failed" in listening) return { ok: false, reason: listening.failed as string };
-  const ownRead = await linuxSocketInodes(deps.self, deps);
+  const budget: ProcfsSliceBudget = { ops: 0 };
+  const ownRead = await linuxSocketInodes(deps.self, deps, listening, budget);
   if ("failed" in ownRead) return { ok: false, reason: "Aiden's own sockets unreadable" };
   const own = new Set(ownRead.inodes);
   const byPid = new Map<number, SocketAddress[]>();
   const failed: number[] = [];
   let reason = "";
   for (const pid of pids) {
-    const read = await linuxSocketInodes(pid, deps);
+    const read = await linuxSocketInodes(pid, deps, listening, budget);
     if ("failed" in read) {
       failed.push(pid);
       reason ||= read.failed;
@@ -714,16 +790,20 @@ export async function processFolders(
   }
   if (deps.platform === "linux") {
     let skipped = false;
-    for (const pid of wanted) {
+    for (let index = 0; index < wanted.length; index += 1) {
+      const pid = wanted[index]!;
       try {
-        byPid.set(pid, await deps.readlink(`/proc/${pid}/cwd`));
+        const resolved = deps.readlink(`/proc/${pid}/cwd`);
+        byPid.set(pid, typeof resolved === "string" ? resolved : await resolved);
       } catch (error) {
         const code = errorCode(error);
-        if (code !== "EACCES" && code !== "ENOENT" && code !== "EPERM")
-          return { ok: false, reason: `cwd of ${pid} unreadable` };
-        if (!partial) return { ok: false, reason: `cwd of ${pid} unreadable` };
+        const skippable =
+          code === "EACCES" || code === "ENOENT" || code === "EPERM" || code === "ESRCH";
+        if (!skippable || !partial) return { ok: false, reason: `cwd of ${pid} unreadable` };
         skipped = true;
       }
+      if ((index + 1) % PROCFS_FD_CHUNK_SIZE === 0 && index + 1 < wanted.length)
+        await yieldEventLoop();
     }
     return { ok: true, byPid, incomplete: skipped };
   }
@@ -803,20 +883,20 @@ export async function portHolders(
     if (!table.ok) return { ok: false, reason: table.reason };
     const mine = table.rows.filter((row) => row.uid === uid && row.pid > 1).map((row) => row.pid);
     if (mine.length > MAX_SCAN_PIDS) return { ok: false, reason: "too many processes" };
+    const budget: ProcfsSliceBudget = { ops: 0 };
     const pids: number[] = [];
     const held = new Set<string>();
     const unreadable = new Set<number>();
     for (const pid of mine) {
-      const read = await linuxSocketInodes(pid, deps);
+      const read = await linuxSocketInodes(pid, deps, inodes, budget);
       // Some of the person's processes can't be read (Chromium's sandboxed helpers aren't dumpable).
       // One may be skipped only if the readable ones turn out to hold every socket on the port.
       if ("failed" in read) {
         unreadable.add(pid);
         continue;
       }
-      const mineHere = read.inodes.filter((inode) => inodes.has(inode));
-      if (mineHere.length) pids.push(pid);
-      for (const inode of mineHere) held.add(inode);
+      if (read.inodes.length) pids.push(pid);
+      for (const inode of read.inodes) held.add(inode);
     }
     if (unreadable.size && [...inodes].some((inode) => !held.has(inode)))
       return { ok: false, reason: `a holder of port ${port} couldn't be read` };
@@ -885,13 +965,22 @@ export async function processEnvironmentMarks(
   if (!wanted.length) return { ok: true, marked, unreadable, gone, changed };
   if (wanted.length > MAX_SCAN_PIDS) return { ok: false, reason: "too many processes" };
   if (deps.platform === "linux") {
-    for (const pid of wanted) {
+    const outcomes = await mapWithConcurrency(wanted, PROCFS_CONCURRENCY, async (pid) => {
       try {
         const environment = await deps.readFile(`/proc/${pid}/environ`);
-        if (environment.split("\0").some((entry) => entry.startsWith(prefix))) marked.add(pid);
+        const hasMark =
+          environment.includes(prefix) &&
+          environment.split("\0").some((entry) => entry.startsWith(prefix));
+        return { pid, status: hasMark ? ("marked" as const) : ("clear" as const) };
       } catch {
-        unreadable.add(pid);
-        if (!deps.processExists(pid)) gone.add(pid);
+        return { pid, status: "unreadable" as const, gone: !deps.processExists(pid) };
+      }
+    });
+    for (const outcome of outcomes) {
+      if (outcome.status === "marked") marked.add(outcome.pid);
+      else if (outcome.status === "unreadable") {
+        unreadable.add(outcome.pid);
+        if (outcome.gone) gone.add(outcome.pid);
       }
     }
     return { ok: true, marked, unreadable, gone, changed };

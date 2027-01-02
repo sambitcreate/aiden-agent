@@ -29,10 +29,12 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { settingsApi } from "../../lib/ipc";
 import { subagentAgentsApi } from "../../lib/ipc-subagents";
 import { isUsable } from "../../lib/model-picker-data";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
+import { useSettingsSaveQueue } from "../../lib/use-settings-save";
 import type { AppSettings } from "../../lib/types";
 import type {
   SubagentModelRoleSetting,
@@ -44,9 +46,21 @@ import type { SubagentAgentsListResponse } from "../../shared/subagent-agents";
 import { SUBAGENT_AGENTS_QUERY_KEY } from "./subagent-agents-settings";
 
 const BUILTIN_ROLES = [
-  { id: "scout", label: "Scout", description: "Fast read-only exploration and search." },
-  { id: "planner", label: "Planner", description: "Architecture analysis and step-by-step plans." },
-  { id: "reviewer", label: "Reviewer", description: "Code review and independent verification." },
+  {
+    id: "scout",
+    label: "Scout",
+    description: "Fast read-only exploration and search.",
+  },
+  {
+    id: "planner",
+    label: "Planner",
+    description: "Architecture analysis and step-by-step plans.",
+  },
+  {
+    id: "reviewer",
+    label: "Reviewer",
+    description: "Code review and independent verification.",
+  },
   {
     id: "implementer",
     label: "Implementer",
@@ -151,7 +165,7 @@ export function SubagentModelsSettings(): React.ReactElement {
     queryFn: () => subagentAgentsApi.list(),
   });
 
-  const [saving, setSaving] = React.useState(false);
+  const saveQueue = useSettingsSaveQueue();
   const [patternInput, setPatternInput] = React.useState("");
   const [patternError, setPatternError] = React.useState<string | null>(null);
   const [aliasKeyInput, setAliasKeyInput] = React.useState("");
@@ -162,6 +176,12 @@ export function SubagentModelsSettings(): React.ReactElement {
     () => settings.data?.subagentModels ?? {},
     [settings.data?.subagentModels],
   );
+  const confirmedRef = React.useRef<SubagentModelSettings>(current);
+  React.useEffect(() => {
+    if (!saveQueue.saving) {
+      confirmedRef.current = current;
+    }
+  }, [current, saveQueue.saving]);
   const scope = React.useMemo(() => effectiveScope(current), [current]);
   const scopePatterns = scope.patterns ?? [];
   const verifyEnabled = current.verifyResponseModel !== false;
@@ -196,74 +216,125 @@ export function SubagentModelsSettings(): React.ReactElement {
   );
 
   const commit = React.useCallback(
-    async (nextDraft: SubagentModelSettings | undefined, description: string, allowUndo = true) => {
-      const previousSettings = queryClient.getQueryData<AppSettings>(queryKeys.settings);
-      const previousSubagentModels = previousSettings?.subagentModels;
-      const payload = normalizeForSave(nextDraft);
-      queryClient.setQueryData<AppSettings>(queryKeys.settings, (existing) => {
-        const copy = { ...(existing ?? {}) } as AppSettings;
-        if (payload === null) {
-          delete copy.subagentModels;
-        } else {
-          copy.subagentModels = payload;
-        }
-        return copy;
-      });
-      setSaving(true);
-      try {
-        const saved = await settingsApi.setSubagentModels(payload);
-        queryClient.setQueryData<AppSettings>(queryKeys.settings, saved);
-        if (allowUndo) {
-          toast.success(description, {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                void commit(previousSubagentModels, "Reverted subagent model settings.", false);
-              },
-            },
+    (
+      field: keyof SubagentModelSettings,
+      updater: (latest: SubagentModelSettings) => SubagentModelSettings,
+      description: string,
+      failure = "Could not save subagent model settings.",
+      allowUndo = true,
+    ) => {
+      const beforeValue = (queryClient.getQueryData<AppSettings>(queryKeys.settings)
+        ?.subagentModels ?? confirmedRef.current)[field];
+      const applyToCache = (fn: (latest: SubagentModelSettings) => SubagentModelSettings) => {
+        queryClient.setQueryData<AppSettings>(queryKeys.settings, (existing) => {
+          const base = existing?.subagentModels ?? {};
+          const payload = normalizeForSave(fn(base));
+          const copy = { ...(existing ?? {}) } as AppSettings;
+          if (payload === null) delete copy.subagentModels;
+          else copy.subagentModels = payload;
+          return copy;
+        });
+      };
+
+      void saveQueue.enqueue({
+        key: field,
+        failure,
+        optimistic: () => {
+          applyToCache(updater);
+        },
+        write: async () => {
+          const next = updater(confirmedRef.current);
+          const payload = normalizeForSave(next);
+          return settingsApi.setSubagentModels(payload);
+        },
+        onSuccess: (saved) => {
+          confirmedRef.current = saved.subagentModels ?? {};
+          applyToCache((latest) => {
+            const next = { ...latest };
+            const savedVal = saved.subagentModels?.[field];
+            if (savedVal === undefined) delete next[field];
+            else (next as Record<string, unknown>)[field] = savedVal;
+            return next;
           });
-        } else {
-          toast.success(description);
-        }
-      } catch (error) {
-        queryClient.setQueryData(queryKeys.settings, previousSettings);
-        toast.error(errorMessage(error, "Could not save subagent model settings."));
-      } finally {
-        setSaving(false);
-      }
+          if (allowUndo) {
+            toast.success(description, {
+              action: {
+                label: "Undo",
+                onClick: () => {
+                  commit(
+                    field,
+                    (latest) => {
+                      const reverted = { ...latest };
+                      if (beforeValue === undefined) delete reverted[field];
+                      else (reverted as Record<string, unknown>)[field] = beforeValue;
+                      return reverted;
+                    },
+                    "Reverted subagent model settings.",
+                    "Could not undo subagent model settings.",
+                    false,
+                  );
+                },
+              },
+            });
+          } else {
+            toast.success(description);
+          }
+        },
+        onRollback: () => {
+          applyToCache((latest) => {
+            const restored = { ...latest };
+            const confirmedVal = confirmedRef.current[field];
+            if (confirmedVal === undefined) delete restored[field];
+            else (restored as Record<string, unknown>)[field] = confirmedVal;
+            return restored;
+          });
+        },
+      });
     },
-    [queryClient],
+    [queryClient, saveQueue],
   );
 
   const updateDefaultModel = (value: string) => {
-    const next: SubagentModelSettings = { ...current };
-    if (value === MODEL_INHERIT) {
-      delete next.defaultModel;
-    } else {
-      next.defaultModel = value;
-    }
-    void commit(next, "Updated default subagent model.");
+    commit(
+      "defaultModel",
+      (latest) => {
+        const next: SubagentModelSettings = { ...latest };
+        if (value === MODEL_INHERIT) delete next.defaultModel;
+        else next.defaultModel = value;
+        return next;
+      },
+      "Updated default subagent model.",
+      "Could not save default subagent model.",
+    );
   };
 
   const updateDefaultEffort = (value: string) => {
-    const next: SubagentModelSettings = { ...current };
-    if (value === "__inherit__") {
-      delete next.defaultEffort;
-    } else {
-      next.defaultEffort = value as GenerationThinkingLevel;
-    }
-    void commit(next, "Updated default subagent effort.");
+    commit(
+      "defaultEffort",
+      (latest) => {
+        const next: SubagentModelSettings = { ...latest };
+        if (value === "__inherit__") delete next.defaultEffort;
+        else next.defaultEffort = value as GenerationThinkingLevel;
+        return next;
+      },
+      "Updated default subagent effort.",
+      "Could not save default subagent effort.",
+    );
   };
 
   const updateAllowCostlier = (checked: boolean) => {
-    const next: SubagentModelSettings = { ...current };
-    if (checked) next.allowCostlierModels = true;
-    else delete next.allowCostlierModels;
-    void commit(
-      next,
+    commit(
+      "allowCostlierModels",
+      (latest) => {
+        const next: SubagentModelSettings = { ...latest };
+        if (checked) next.allowCostlierModels = true;
+        else delete next.allowCostlierModels;
+        return next;
+      },
       checked
         ? "Allowed costlier models for subagents."
         : "Restricted subagents from costlier models.",
+      "Could not save costlier models setting.",
     );
   };
 
@@ -274,29 +345,35 @@ export function SubagentModelsSettings(): React.ReactElement {
       effort?: GenerationThinkingLevel | null;
     },
   ) => {
-    const existing = current.roles?.[role] ?? {};
-    const merged: SubagentModelRoleSetting = {
-      ...existing,
-      ...(patch.model === null
-        ? { model: undefined }
-        : patch.model !== undefined
-          ? { model: patch.model }
-          : {}),
-      ...(patch.effort === null
-        ? { effort: undefined }
-        : patch.effort !== undefined
-          ? { effort: patch.effort }
-          : {}),
-      ...(patch.locked !== undefined ? { locked: patch.locked || undefined } : {}),
-    };
-    const next: SubagentModelSettings = {
-      ...current,
-      roles: {
-        ...(current.roles ?? {}),
-        [role]: merged,
+    commit(
+      "roles",
+      (latest) => {
+        const existing = latest.roles?.[role] ?? {};
+        const merged: SubagentModelRoleSetting = {
+          ...existing,
+          ...(patch.model === null
+            ? { model: undefined }
+            : patch.model !== undefined
+              ? { model: patch.model }
+              : {}),
+          ...(patch.effort === null
+            ? { effort: undefined }
+            : patch.effort !== undefined
+              ? { effort: patch.effort }
+              : {}),
+          ...(patch.locked !== undefined ? { locked: patch.locked || undefined } : {}),
+        };
+        return {
+          ...latest,
+          roles: {
+            ...(latest.roles ?? {}),
+            [role]: merged,
+          },
+        };
       },
-    };
-    void commit(next, `Updated ${role} model settings.`);
+      `Updated ${role} model settings.`,
+      `Could not save ${role} model settings.`,
+    );
   };
 
   const updateCustomAgentOverride = (
@@ -306,48 +383,58 @@ export function SubagentModelsSettings(): React.ReactElement {
       effort?: GenerationThinkingLevel | null;
     },
   ) => {
-    const existing = current.customAgents?.[agentName] ?? {};
-    const merged: SubagentModelRoleSetting = {
-      ...existing,
-      ...(patch.model === null
-        ? { model: undefined }
-        : patch.model !== undefined
-          ? { model: patch.model }
-          : {}),
-      ...(patch.effort === null
-        ? { effort: undefined }
-        : patch.effort !== undefined
-          ? { effort: patch.effort }
-          : {}),
-      ...(patch.locked !== undefined ? { locked: patch.locked || undefined } : {}),
-    };
-    const next: SubagentModelSettings = {
-      ...current,
-      customAgents: {
-        ...(current.customAgents ?? {}),
-        [agentName]: merged,
+    commit(
+      "customAgents",
+      (latest) => {
+        const existing = latest.customAgents?.[agentName] ?? {};
+        const merged: SubagentModelRoleSetting = {
+          ...existing,
+          ...(patch.model === null
+            ? { model: undefined }
+            : patch.model !== undefined
+              ? { model: patch.model }
+              : {}),
+          ...(patch.effort === null
+            ? { effort: undefined }
+            : patch.effort !== undefined
+              ? { effort: patch.effort }
+              : {}),
+          ...(patch.locked !== undefined ? { locked: patch.locked || undefined } : {}),
+        };
+        return {
+          ...latest,
+          customAgents: {
+            ...(latest.customAgents ?? {}),
+            [agentName]: merged,
+          },
+        };
       },
-    };
-    void commit(next, `Updated ${agentName} model settings.`);
+      `Updated ${agentName} model settings.`,
+      `Could not save ${agentName} model settings.`,
+    );
   };
 
   const updateScopeMode = (mode: "all" | "selected") => {
-    const next: SubagentModelSettings = {
-      ...current,
-      modelScope: {
-        mode,
-        ...(mode === "selected" ? { patterns: scopePatterns } : {}),
-        ...(scope.strict === true ? { strict: true } : {}),
+    commit(
+      "modelScope",
+      (latest) => {
+        const latestScope = effectiveScope(latest);
+        const latestPatterns = latestScope.patterns ?? [];
+        const next: SubagentModelSettings = {
+          ...latest,
+          modelScope: {
+            mode,
+            ...(mode === "selected" ? { patterns: latestPatterns } : {}),
+            ...(latestScope.strict === true ? { strict: true } : {}),
+          },
+        };
+        if (mode === "all") delete next.allowedModels;
+        return next;
       },
-    };
-    if (mode === "all") {
-      delete next.allowedModels;
-    }
-    void commit(
-      next,
       mode === "all"
         ? "Allowed all connected models for subagents."
         : "Limited subagents to matching model patterns.",
+      "Could not save allowed subagent models.",
     );
   };
 
@@ -367,70 +454,102 @@ export function SubagentModelsSettings(): React.ReactElement {
     }
     setPatternError(null);
     setPatternInput("");
-    const next: SubagentModelSettings = {
-      ...current,
-      modelScope: {
-        mode: "selected",
-        patterns: [...scopePatterns, trimmed],
-        ...(scope.strict === true ? { strict: true } : {}),
+    commit(
+      "modelScope",
+      (latest) => {
+        const latestScope = effectiveScope(latest);
+        const latestPatterns = latestScope.patterns ?? [];
+        const next: SubagentModelSettings = {
+          ...latest,
+          modelScope: {
+            mode: "selected",
+            patterns: latestPatterns.includes(trimmed)
+              ? latestPatterns
+              : [...latestPatterns, trimmed],
+            ...(latestScope.strict === true ? { strict: true } : {}),
+          },
+        };
+        delete next.allowedModels;
+        return next;
       },
-    };
-    delete next.allowedModels;
-    void commit(next, `Added "${trimmed}" to allowed subagent models.`);
+      `Added "${trimmed}" to allowed subagent models.`,
+      "Could not save allowed subagent models.",
+    );
   };
 
   const removeScopePattern = (pattern: string) => {
-    const remaining = scopePatterns.filter((item) => item !== pattern);
-    const next: SubagentModelSettings = {
-      ...current,
-      modelScope: {
-        mode: "selected",
-        patterns: remaining,
-        ...(scope.strict === true ? { strict: true } : {}),
+    commit(
+      "modelScope",
+      (latest) => {
+        const latestScope = effectiveScope(latest);
+        const remaining = (latestScope.patterns ?? []).filter((item) => item !== pattern);
+        const next: SubagentModelSettings = {
+          ...latest,
+          modelScope: {
+            mode: "selected",
+            patterns: remaining,
+            ...(latestScope.strict === true ? { strict: true } : {}),
+          },
+        };
+        delete next.allowedModels;
+        return next;
       },
-    };
-    delete next.allowedModels;
-    void commit(next, `Removed "${pattern}" from allowed subagent models.`);
+      `Removed "${pattern}" from allowed subagent models.`,
+      "Could not save allowed subagent models.",
+    );
   };
 
   const updateStrictMode = (strict: boolean) => {
-    const next: SubagentModelSettings = {
-      ...current,
-      modelScope: {
-        mode: scope.mode,
-        ...(scope.mode === "selected" ? { patterns: scopePatterns } : {}),
-        ...(strict ? { strict: true } : {}),
+    commit(
+      "modelScope",
+      (latest) => {
+        const latestScope = effectiveScope(latest);
+        const latestPatterns = latestScope.patterns ?? [];
+        return {
+          ...latest,
+          modelScope: {
+            mode: latestScope.mode,
+            ...(latestScope.mode === "selected" ? { patterns: latestPatterns } : {}),
+            ...(strict ? { strict: true } : {}),
+          },
+        };
       },
-    };
-    void commit(
-      next,
       strict
         ? "Enabled strict model scope enforcement."
         : "Disabled strict model scope enforcement.",
+      "Could not save strict mode.",
     );
   };
 
   const updateVerifyResponseModel = (enabled: boolean) => {
-    const next: SubagentModelSettings = { ...current };
-    if (enabled) delete next.verifyResponseModel;
-    else next.verifyResponseModel = false;
-    void commit(
-      next,
+    commit(
+      "verifyResponseModel",
+      (latest) => {
+        const next: SubagentModelSettings = { ...latest };
+        if (enabled) delete next.verifyResponseModel;
+        else next.verifyResponseModel = false;
+        return next;
+      },
       enabled
         ? "Enabled response model ID verification."
         : "Disabled response model ID verification.",
+      "Could not save response model ID verification.",
     );
   };
 
   const updateAutoResumeOnReopen = (enabled: boolean) => {
-    const next: SubagentModelSettings = { ...current };
-    if (enabled) delete next.autoResumeOnReopen;
-    else next.autoResumeOnReopen = false;
-    void commit(
-      next,
+    commit(
+      "autoResumeOnReopen",
+      (latest) => {
+        const next: SubagentModelSettings = { ...latest };
+        if (enabled) delete next.autoResumeOnReopen;
+        else next.autoResumeOnReopen = false;
+        return next;
+      },
       enabled
         ? "Enabled automatic workflow resume on reopen."
         : "Disabled automatic workflow resume on reopen.",
+      "Could not save auto-resume setting.",
     );
   };
 
@@ -455,26 +574,42 @@ export function SubagentModelsSettings(): React.ReactElement {
     setAliasValueInput("");
     const existing = current.modelResponseAliases?.[key] ?? [];
     if (existing.includes(expected)) return;
-    const next: SubagentModelSettings = {
-      ...current,
-      modelResponseAliases: {
-        ...(current.modelResponseAliases ?? {}),
-        [key]: [...existing, expected],
+    commit(
+      "modelResponseAliases",
+      (latest) => {
+        const latestExisting = latest.modelResponseAliases?.[key] ?? [];
+        return {
+          ...latest,
+          modelResponseAliases: {
+            ...(latest.modelResponseAliases ?? {}),
+            [key]: latestExisting.includes(expected)
+              ? latestExisting
+              : [...latestExisting, expected],
+          },
+        };
       },
-    };
-    void commit(next, `Added response alias for ${key}.`);
+      `Added response alias for ${key}.`,
+      "Could not save model response alias.",
+    );
   };
 
   const removeAlias = (key: string, expected: string) => {
-    const existing = current.modelResponseAliases?.[key] ?? [];
-    const remaining = existing.filter((value) => value !== expected);
-    const nextAliases = { ...(current.modelResponseAliases ?? {}) };
-    if (remaining.length === 0) delete nextAliases[key];
-    else nextAliases[key] = remaining;
-    const next: SubagentModelSettings = { ...current };
-    if (Object.keys(nextAliases).length === 0) delete next.modelResponseAliases;
-    else next.modelResponseAliases = nextAliases;
-    void commit(next, `Removed response alias for ${key}.`);
+    commit(
+      "modelResponseAliases",
+      (latest) => {
+        const existing = latest.modelResponseAliases?.[key] ?? [];
+        const remaining = existing.filter((value) => value !== expected);
+        const nextAliases = { ...(latest.modelResponseAliases ?? {}) };
+        if (remaining.length === 0) delete nextAliases[key];
+        else nextAliases[key] = remaining;
+        const next: SubagentModelSettings = { ...latest };
+        if (Object.keys(nextAliases).length === 0) delete next.modelResponseAliases;
+        else next.modelResponseAliases = nextAliases;
+        return next;
+      },
+      `Removed response alias for ${key}.`,
+      "Could not remove model response alias.",
+    );
   };
 
   const roleOverrideStats = React.useMemo(() => {
@@ -527,7 +662,9 @@ export function SubagentModelsSettings(): React.ReactElement {
     .join(" · ");
 
   return (
-    <div aria-busy={saving}>
+    <div aria-busy={saveQueue.saving}>
+      <SettingsSaveBanner save={saveQueue} />
+
       {settings.isError ? (
         <Callout color="red" className="mb-7">
           {errorMessage(settings.error, "Could not load subagent model settings.")}
@@ -539,11 +676,7 @@ export function SubagentModelsSettings(): React.ReactElement {
           label="Default model"
           description="Model used when a subagent role or custom agent does not pick its own."
         >
-          <Select
-            value={current.defaultModel ?? MODEL_INHERIT}
-            onValueChange={updateDefaultModel}
-            disabled={saving}
-          >
+          <Select value={current.defaultModel ?? MODEL_INHERIT} onValueChange={updateDefaultModel}>
             <SelectTrigger
               size="small"
               aria-label="Default subagent model"
@@ -573,7 +706,6 @@ export function SubagentModelsSettings(): React.ReactElement {
           <Select
             value={current.defaultEffort ?? "__inherit__"}
             onValueChange={updateDefaultEffort}
-            disabled={saving}
           >
             <SelectTrigger
               size="small"
@@ -600,7 +732,6 @@ export function SubagentModelsSettings(): React.ReactElement {
             aria-label="Allow costlier models"
             checked={current.allowCostlierModels === true}
             onCheckedChange={updateAllowCostlier}
-            disabled={saving}
           />
         </Field>
       </FieldSet>
@@ -633,7 +764,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                       model: value === MODEL_USE_DEFAULT ? null : value,
                     })
                   }
-                  disabled={saving}
                 >
                   <SelectTrigger
                     size="small"
@@ -662,7 +792,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                       effort: value === "__inherit__" ? null : (value as GenerationThinkingLevel),
                     })
                   }
-                  disabled={saving}
                 >
                   <SelectTrigger
                     size="small"
@@ -684,7 +813,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                     aria-label={`Lock ${role.label} model`}
                     checked={override?.locked === true}
                     onCheckedChange={(checked) => updateRoleOverride(role.id, { locked: checked })}
-                    disabled={saving}
                   />
                   <span>Lock</span>
                 </label>
@@ -716,7 +844,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                       model: value === MODEL_USE_DEFAULT ? null : value,
                     })
                   }
-                  disabled={saving}
                 >
                   <SelectTrigger
                     size="small"
@@ -745,7 +872,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                       effort: value === "__inherit__" ? null : (value as GenerationThinkingLevel),
                     })
                   }
-                  disabled={saving}
                 >
                   <SelectTrigger
                     size="small"
@@ -769,7 +895,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                     onCheckedChange={(checked) =>
                       updateCustomAgentOverride(agent.name, { locked: checked })
                     }
-                    disabled={saving}
                   />
                   <span>Lock</span>
                 </label>
@@ -798,7 +923,6 @@ export function SubagentModelsSettings(): React.ReactElement {
           aria-label="Allowed subagent models"
           value={scope.mode}
           onValueChange={(value) => updateScopeMode(value as "all" | "selected")}
-          disabled={saving}
           className="gap-1 p-2"
         >
           <RadioChoiceCard
@@ -833,7 +957,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                       type="button"
                       aria-label={`Remove pattern ${pattern}`}
                       onClick={() => removeScopePattern(pattern)}
-                      disabled={saving}
                       className="rounded px-1 text-tertiary hover:text-primary"
                     >
                       ×
@@ -857,34 +980,18 @@ export function SubagentModelsSettings(): React.ReactElement {
                     addScopePattern(patternInput);
                   }
                 }}
-                disabled={saving}
                 className="min-w-56 flex-1"
               />
-              <Button
-                size="small"
-                variant="filled"
-                onClick={() => addScopePattern(patternInput)}
-                disabled={saving}
-              >
+              <Button size="small" variant="filled" onClick={() => addScopePattern(patternInput)}>
                 Add pattern
               </Button>
               {!scopePatterns.includes("inherit") ? (
-                <Button
-                  size="small"
-                  variant="muted"
-                  onClick={() => addScopePattern("inherit")}
-                  disabled={saving}
-                >
+                <Button size="small" variant="muted" onClick={() => addScopePattern("inherit")}>
                   + inherit
                 </Button>
               ) : null}
               {!scopePatterns.includes("slider") ? (
-                <Button
-                  size="small"
-                  variant="muted"
-                  onClick={() => addScopePattern("slider")}
-                  disabled={saving}
-                >
+                <Button size="small" variant="muted" onClick={() => addScopePattern("slider")}>
                   + slider
                 </Button>
               ) : null}
@@ -911,7 +1018,6 @@ export function SubagentModelsSettings(): React.ReactElement {
             aria-label="Strict mode"
             checked={scope.strict === true}
             onCheckedChange={updateStrictMode}
-            disabled={saving}
           />
         </Field>
       </SettingsDisclosure>
@@ -929,7 +1035,6 @@ export function SubagentModelsSettings(): React.ReactElement {
             aria-label="Auto-resume interrupted workflows on reopen"
             checked={autoResumeEnabled}
             onCheckedChange={updateAutoResumeOnReopen}
-            disabled={saving}
           />
         </Field>
 
@@ -941,7 +1046,6 @@ export function SubagentModelsSettings(): React.ReactElement {
             aria-label="Verify response model IDs"
             checked={verifyEnabled}
             onCheckedChange={updateVerifyResponseModel}
-            disabled={saving}
           />
         </Field>
 
@@ -971,7 +1075,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                       variant="transparent"
                       aria-label={`Remove alias ${key} to ${target}`}
                       onClick={() => removeAlias(key, target)}
-                      disabled={saving}
                     >
                       Remove
                     </Button>
@@ -990,7 +1093,6 @@ export function SubagentModelsSettings(): React.ReactElement {
                 setAliasKeyInput(event.target.value);
                 if (aliasError) setAliasError(null);
               }}
-              disabled={saving}
               className="min-w-48 flex-1"
             />
             <Input
@@ -1007,10 +1109,9 @@ export function SubagentModelsSettings(): React.ReactElement {
                   addAlias();
                 }
               }}
-              disabled={saving}
               className="min-w-48 flex-1"
             />
-            <Button size="small" variant="filled" onClick={addAlias} disabled={saving}>
+            <Button size="small" variant="filled" onClick={addAlias}>
               Add alias
             </Button>
           </div>

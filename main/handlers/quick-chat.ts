@@ -49,7 +49,7 @@ export function registerQuickChatHandlers(deps: QuickChatHandlerDependencies): v
       assertChatAccess: assertQuickChatConversationAccess,
       inspectChatExpansionState: async (chatId) => ({
         duringStream: llmClient.isChatBusy(chatId),
-        wasEphemeral: (await chatStore.get(chatId))?.ephemeral === true,
+        wasEphemeral: (await chatStore.getMeta(chatId))?.ephemeral === true,
       }),
       beginExpansionReport: () => {
         const report = captureAnalyticsReporter();

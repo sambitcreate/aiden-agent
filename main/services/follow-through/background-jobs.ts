@@ -19,6 +19,7 @@ import {
   type BackgroundJobState,
   type BackgroundJobView,
 } from "../../../renderer/shared/background-jobs.js";
+import { mapWithConcurrency } from "../../shared/concurrency.js";
 import { processGroupStillRuns } from "../../shared/process-group.js";
 import { tailText } from "../../../renderer/shared/agent-notices.js";
 import { CheckInterruptedError } from "./done-when.js";
@@ -347,14 +348,23 @@ export function defaultProcessHasEnvironment(pid: number, entry: string): Promis
  * command for this user's processes, though not for Apple's own platform
  * binaries, so a marked `sh` or `sleep` there is not found.
  */
+const PROCFS_ENVIRON_CONCURRENCY = 32;
+
 export async function defaultMarkedProcesses(entry: string): Promise<number[]> {
   const found: number[] = [];
   if (process.platform === "linux") {
+    const pids: number[] = [];
     for (const name of await fsp.readdir("/proc")) {
       const pid = Number(name);
       if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) continue;
+      pids.push(pid);
+    }
+    const matches = await mapWithConcurrency(pids, PROCFS_ENVIRON_CONCURRENCY, async (pid) => {
       const environment = await fsp.readFile(`/proc/${pid}/environ`, "utf8").catch(() => "");
-      if (environment.split("\0").includes(entry)) found.push(pid);
+      return environment.includes(entry) && environment.split("\0").includes(entry);
+    });
+    for (let index = 0; index < pids.length; index += 1) {
+      if (matches[index]) found.push(pids[index]!);
     }
     return found;
   }

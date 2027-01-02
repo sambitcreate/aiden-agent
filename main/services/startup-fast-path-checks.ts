@@ -8,6 +8,23 @@ const EMPTY_CHAT_MIGRATION_FILE = "empty-workspace-chats-migration-v1.json";
 const EMPTY_CHAT_MIGRATION_MAX_BYTES = 4 * 1024 * 1024;
 const WORKTREE_REMOVAL_JOURNAL_PREFIX = ".aiden-removing-";
 const MAX_WORKTREE_SCAN_ENTRIES = 4_096;
+const PENDING_MCP_CREDENTIAL_CLEANUP_FILE = "pending-mcp-credential-cleanup.json";
+const PI_COMPACTION_SESSIONS_DIR = "pi-compaction-sessions";
+const BOT_BUBBLES_FILE = "bot-bubbles.json";
+
+/**
+ * Fail-closed check for whether `filePath` exists or is in an unreadable state.
+ * Returns `false` only on confirmed `ENOENT`.
+ */
+async function pathExistsFailClosed(filePath: string): Promise<boolean> {
+  try {
+    await fs.lstat(filePath);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code !== "ENOENT";
+  }
+}
 
 /**
  * Fail-closed check for whether `directory` contains any entry or unreadable state.
@@ -57,6 +74,30 @@ export async function hasSubagentStartupState(userDataPath: string): Promise<boo
   ];
   const results = await Promise.all(dirs.map((dir) => directoryHasAnyEntryFailClosed(dir)));
   return results.some(Boolean);
+}
+
+/**
+ * Fail-closed check for whether `pending-mcp-credential-cleanup.json` exists or
+ * cannot be verified absent. Returns `false` only on confirmed `ENOENT`.
+ */
+export async function hasPendingMcpCredentialCleanupFile(userDataPath: string): Promise<boolean> {
+  return pathExistsFailClosed(path.join(userDataPath, PENDING_MCP_CREDENTIAL_CLEANUP_FILE));
+}
+
+/**
+ * Fail-closed check for whether `pi-compaction-sessions` contains any entry or
+ * unreadable state. Returns `false` only when missing (`ENOENT`) or verified empty.
+ */
+export async function hasPiCompactionSessionState(userDataPath: string): Promise<boolean> {
+  return directoryHasAnyEntryFailClosed(path.join(userDataPath, PI_COMPACTION_SESSIONS_DIR));
+}
+
+/**
+ * Fail-closed check for whether `bot-bubbles.json` exists or cannot be verified
+ * absent. Returns `false` only on confirmed `ENOENT`.
+ */
+export async function hasPersistedBotBubblesFile(userDataPath: string): Promise<boolean> {
+  return pathExistsFailClosed(path.join(userDataPath, BOT_BUBBLES_FILE));
 }
 
 /**

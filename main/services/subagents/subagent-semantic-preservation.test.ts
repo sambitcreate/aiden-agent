@@ -2,14 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  containsHighConfidenceSecretIncludingEncodings,
   sanitizeSubagentSnapshotText,
   sanitizeSubagentSnapshotTextWithFacts,
   sanitizeSubagentText,
 } from "../../../renderer/shared/subagent-safe-text.js";
+import {
+  containsObfuscatedAssignmentKey,
+  decodeBase32Token,
+  decodeBase64Token,
+  decodeHexToken,
+  decodeStrictUtf8Bytes,
+} from "../../../renderer/shared/subagent-safe-text-core.js";
 import { parseSubagentRunSnapshotV1 } from "../../../renderer/shared/subagent-runs.js";
 import { parseSubagentToolRequest } from "./contracts.js";
 import { SubagentEventProjector } from "./subagent-event-projector.js";
-import { sanitizeSubagentWorkText } from "./subagent-work-text-filter.js";
+import {
+  sanitizePartialFindingsForParent,
+  sanitizeSubagentWorkText,
+} from "./subagent-work-text-filter.js";
 
 const SAFE_TASK_AND_MODEL_TEXT = [
   "and report back",
@@ -682,5 +693,296 @@ test("prose and config that only mention a short secret name, a random seed or a
     "Use the PIN code flow for kiosks.",
   ]) {
     assert.equal(sanitizeSubagentWorkText(value), value);
+  }
+});
+
+test("zero-exception strict UTF-8 decoder matches TextDecoder(utf-8, fatal) across edge cases and fuzz corpus", () => {
+  const referenceDecoder = new TextDecoder("utf-8", { fatal: true });
+  const referenceDecode = (bytes: Uint8Array): string | undefined => {
+    try {
+      return referenceDecoder.decode(bytes);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const cases: Uint8Array[] = [
+    new Uint8Array([]),
+    // Every ASCII byte 0x00..0x7F
+    Uint8Array.from({ length: 128 }, (_v, i) => i),
+    // Valid 2-, 3-, 4-byte boundary scalar values
+    new Uint8Array([0xc2, 0x80]), // U+0080
+    new Uint8Array([0xdf, 0xbf]), // U+07FF
+    new Uint8Array([0xe0, 0xa0, 0x80]), // U+0800
+    new Uint8Array([0xed, 0x9f, 0xbf]), // U+D7FF
+    new Uint8Array([0xee, 0x80, 0x80]), // U+E000
+    new Uint8Array([0xef, 0xbf, 0xbf]), // U+FFFF
+    new Uint8Array([0xf0, 0x90, 0x80, 0x80]), // U+10000
+    new Uint8Array([0xf0, 0x9f, 0x94, 0xa5]), // U+1F525 fire emoji
+    new Uint8Array([0xf4, 0x8f, 0xbf, 0xbf]), // U+10FFFF
+    // Leading UTF-8 BOM stripping (TextDecoder default ignoreBOM: false)
+    new Uint8Array([0xef, 0xbb, 0xbf]),
+    new Uint8Array([0xef, 0xbb, 0xbf, 0x41, 0x42]),
+    new Uint8Array([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 0x41]),
+    new Uint8Array([0x41, 0xef, 0xbb, 0xbf, 0x42]), // Mid-stream BOM preserved
+    new Uint8Array([0xef, 0xbb, 0xbf, 0x80]), // BOM + invalid continuation must fail
+    // Overlong encodings (MUST reject)
+    new Uint8Array([0xc0, 0x80]),
+    new Uint8Array([0xc0, 0xaf]),
+    new Uint8Array([0xc1, 0xbf]),
+    new Uint8Array([0xe0, 0x80, 0x80]),
+    new Uint8Array([0xe0, 0x9f, 0xbf]),
+    new Uint8Array([0xf0, 0x80, 0x80, 0x80]),
+    new Uint8Array([0xf0, 0x8f, 0xbf, 0xbf]),
+    // UTF-16 surrogates U+D800..U+DFFF (MUST reject)
+    new Uint8Array([0xed, 0xa0, 0x80]),
+    new Uint8Array([0xed, 0xad, 0xbf]),
+    new Uint8Array([0xed, 0xb0, 0x80]),
+    new Uint8Array([0xed, 0xbf, 0xbf]),
+    // Above U+10FFFF (MUST reject)
+    new Uint8Array([0xf4, 0x90, 0x80, 0x80]),
+    new Uint8Array([0xf5, 0x80, 0x80, 0x80]),
+    new Uint8Array([0xff]),
+    // Stray continuations and truncated sequences
+    new Uint8Array([0x80]),
+    new Uint8Array([0xbf]),
+    new Uint8Array([0xc2]),
+    new Uint8Array([0xe0, 0xa0]),
+    new Uint8Array([0xf0, 0x90, 0x80]),
+    new Uint8Array([0xc2, 0x41]),
+    new Uint8Array([0xe1, 0x80, 0x41]),
+    new Uint8Array([0xf1, 0x80, 0x80, 0x41]),
+    // Long ASCII > 4096 bytes chunk boundary
+    Buffer.from("A".repeat(5_000), "utf8"),
+  ];
+
+  // Exhaustively test every single-byte value 0x00..0xFF and every lead+second byte pair
+  for (let b0 = 0; b0 < 256; b0 += 1) {
+    cases.push(new Uint8Array([b0]));
+    if (b0 >= 0x80) {
+      for (const b1 of [0x00, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0]) {
+        cases.push(new Uint8Array([b0, b1]));
+        cases.push(new Uint8Array([b0, b1, 0x80]));
+        cases.push(new Uint8Array([b0, b1, 0x80, 0x80]));
+      }
+    }
+  }
+
+  // Deterministic pseudo-random fuzzing
+  let seed = 0x12345678;
+  const nextByte = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed >>> 24;
+  };
+  for (let trial = 0; trial < 500; trial += 1) {
+    const len = 1 + (nextByte() % 24);
+    const buf = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) buf[i] = nextByte();
+    cases.push(buf);
+  }
+
+  for (const bytes of cases) {
+    assert.equal(
+      decodeStrictUtf8Bytes(bytes),
+      referenceDecode(bytes),
+      `UTF-8 parity mismatch for [${Array.from(bytes).join(", ")}]`,
+    );
+  }
+});
+
+test("zero-exception Base64, Hex, and Base32 decoders match reference semantics", () => {
+  const referenceDecoder = new TextDecoder("utf-8", { fatal: true });
+  const refBase64 = (token: string): string | undefined => {
+    const unpadded = token.replace(/=+$/u, "").replace(/-/gu, "+").replace(/_/gu, "/");
+    if (unpadded.length % 4 === 1) return undefined;
+    const padded = unpadded.padEnd(Math.ceil(unpadded.length / 4) * 4, "=");
+    try {
+      const binary = atob(padded);
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+      return referenceDecoder.decode(bytes);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const samples = [
+    "",
+    "====",
+    "A",
+    "QUJD",
+    "QUJD=",
+    "QUJD==",
+    "QUJD===",
+    "SGVsbG8gd29ybGQ=",
+    "SGVsbG8gd29ybGQ",
+    "QUJD=QUJD",
+    "investigation",
+    "handleRequest_12",
+    Buffer.from("café 🔥 こんにちは", "utf8").toString("base64"),
+    Buffer.from("café 🔥 こんにちは", "utf8").toString("base64url"),
+    Buffer.from([0xef, 0xbb, 0xbf, 0x6f, 0x6b]).toString("base64"), // BOM + "ok"
+    Buffer.from([0xed, 0xa0, 0x80]).toString("base64"), // surrogate -> undefined
+    Buffer.from([0xc0, 0xaf]).toString("base64"), // overlong -> undefined
+    Buffer.from([0xf4, 0x90, 0x80, 0x80]).toString("base64"), // >U+10FFFF -> undefined
+    "bad!chars",
+  ];
+  for (const token of samples) {
+    assert.equal(decodeBase64Token(token), refBase64(token), `base64 mismatch: ${token}`);
+  }
+
+  // Hex parity
+  assert.equal(decodeHexToken("4f50454e4149"), "OPENAI");
+  assert.equal(decodeHexToken("0x4f50454e4149"), "OPENAI");
+  assert.equal(decodeHexToken("0X636166c3a9"), "café");
+  assert.equal(decodeHexToken("0xf09f94a5"), "🔥");
+  assert.equal(decodeHexToken("efbbbf6f6b"), "ok");
+  assert.equal(decodeHexToken("0x"), undefined);
+  assert.equal(decodeHexToken("abc"), undefined);
+  assert.equal(decodeHexToken("eda080"), undefined); // surrogate
+  assert.equal(decodeHexToken("c0af"), undefined); // overlong
+  assert.equal(decodeHexToken("zzzz"), undefined);
+
+  // Base32 & Base32hex parity
+  const stdAlpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const hexAlpha = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+  assert.equal(decodeBase32Token("JBSWY3DPEHPK3PXP", stdAlpha), undefined); // invalid UTF-8 tail 0xDE 0xAD
+  assert.equal(decodeBase32Token("JBSWY3DP", stdAlpha), "Hello");
+  assert.equal(decodeBase32Token("jbswy3dp", stdAlpha), "Hello");
+  assert.equal(decodeBase32Token("MZXW6===", stdAlpha), "foo");
+  assert.equal(decodeBase32Token("MZXW6", stdAlpha), "foo");
+  assert.equal(decodeBase32Token("MZXW6=", stdAlpha), undefined); // bad padding count
+  assert.equal(decodeBase32Token("MZXW6=A=", stdAlpha), undefined); // non-padding after '='
+  assert.equal(decodeBase32Token("MY======", stdAlpha), "f");
+  assert.equal(decodeBase32Token("MZ======", stdAlpha), undefined); // non-zero trailing bit
+  assert.equal(decodeBase32Token("91IMOR3F", hexAlpha), "Hello");
+  assert.equal(decodeBase32Token("91imor3f", hexAlpha), "Hello");
+});
+
+test("adversarial wrapped/split encoded secrets and obfuscated keys remain redacted across boundaries", () => {
+  const encodeBase32 = (value: string, alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"): string => {
+    let bits = 0;
+    let bitCount = 0;
+    let out = "";
+    for (const byte of Buffer.from(value, "utf8")) {
+      bits = (bits << 8) | byte;
+      bitCount += 8;
+      while (bitCount >= 5) {
+        bitCount -= 5;
+        out += alphabet[(bits >>> bitCount) & 31];
+        bits &= (1 << bitCount) - 1;
+      }
+    }
+    if (bitCount > 0) out += alphabet[(bits << (5 - bitCount)) & 31];
+    return out.padEnd(Math.ceil(out.length / 8) * 8, "=");
+  };
+
+  const rawSecret = "OPENAI_API_KEY=adversarial-split-secret-val"; // 43 bytes -> base64 ends in "==", base32 ends in "==="
+  const b64 = Buffer.from(rawSecret, "utf8").toString("base64");
+  const b64url = Buffer.from(rawSecret, "utf8").toString("base64url");
+  const hex = Buffer.from(rawSecret, "utf8").toString("hex");
+  const b32Std = encodeBase32(rawSecret);
+  const b32Hex = encodeBase32(rawSecret, "0123456789ABCDEFGHIJKLMNOPQRSTUV");
+  assert.ok(b64.endsWith("=="));
+  assert.ok(b32Std.endsWith("==="));
+
+  const splitCases = [
+    // Split Base64 across spaces, tabs, newlines, and digits with prose framing (including split padding)
+    `status 200 ${b64.slice(0, 7)} ${b64.slice(7, 19)}\n${b64.slice(19, -2)} = = done`,
+    // Split Base64url across lines
+    `module_12 ${b64url.slice(0, 11)}\t${b64url.slice(11, 27)} ${b64url.slice(27)} ok`,
+    // Split Hex with `0` separated from `x` across whitespace!
+    `prefix 0 x${hex.slice(0, 14)} ${hex.slice(14, 40)}\n${hex.slice(40)} suffix`,
+    // Split Hex without 0x across digits/prose
+    `count 42 ${hex.slice(0, 18)} ${hex.slice(18, 50)} ${hex.slice(50)} end`,
+    // Split Base32 standard including split trailing padding
+    `note 1 ${b32Std.slice(0, 10)} ${b32Std.slice(10, 35)}\n${b32Std.slice(35, -3)} = = = tail`,
+    // Split Base32hex across lines
+    `log 99 ${b32Hex.slice(0, 13)}\n${b32Hex.slice(13, 39)} ${b32Hex.slice(39)} done`,
+  ];
+
+  for (const adversarial of splitCases) {
+    assert.equal(
+      containsHighConfidenceSecretIncludingEncodings(adversarial),
+      true,
+      `failed to detect split encoded secret: ${adversarial}`,
+    );
+    assert.equal(
+      sanitizeSubagentText(adversarial),
+      "[REDACTED ENCODED TEXT]",
+      `failed to redact split encoded secret: ${adversarial}`,
+    );
+  }
+
+  // ASCII symbol and non-ASCII confusable obfuscated assignment keys
+  assert.equal(containsObfuscatedAssignmentKey("api$key=secret-value"), true);
+  assert.equal(containsObfuscatedAssignmentKey("sеcret=secret-value"), true);
+  assert.equal(containsObfuscatedAssignmentKey("Report 0 line 59: verified status 200 ok."), false);
+
+  // Cross-report split secrets in sanitizePartialFindingsForParent across period, underscore, and encoding joins
+  const crossReportCases: Array<{ name: string; reports: string[]; leaked: RegExp }> = [
+    {
+      name: "split key across period boundary",
+      reports: ["checked module\napi.", "safe middle report", "key=cross-report-dot-secret"],
+      leaked: /cross-report-dot-secret/u,
+    },
+    {
+      name: "split SendGrid token across period boundary",
+      reports: ["found token SG.", "middle note", "abcdefghijklmnop.qrstuvwxyz012345"],
+      leaked: /qrstuvwxyz012345/u,
+    },
+    {
+      name: "split base64 across non-adjacent reports",
+      reports: [`chunk ${b64.slice(0, 20)}`, "unrelated safe report", `${b64.slice(20)}`],
+      leaked: new RegExp(b64.slice(20, 32), "u"),
+    },
+    {
+      name: "split double-underscore internal markup across reports",
+      reports: ["api_", "middle report", "_key=underscore-split-secret"],
+      leaked: /underscore-split-secret/u,
+    },
+  ];
+  for (const entry of crossReportCases) {
+    const out = sanitizePartialFindingsForParent(entry.reports);
+    assert.doesNotMatch(out, entry.leaked, `${entry.name} leaked: ${out}`);
+    assert.match(out, /\[REDACTED CREDENTIAL\]/u, entry.name);
+  }
+
+  // Large benign partial-findings workload (25 reports x 60 lines) must preserve safe prose
+  // without false-positive fail-closed redaction and complete well within CPU budget.
+  const benignReports = Array.from({ length: 25 }, (_, r) =>
+    Array.from(
+      { length: 60 },
+      (_, i) => `Report ${r} line ${i}: verified file src/mod_${r}_${i}.ts status 200 ok.`,
+    ).join("\n"),
+  );
+  const cpuStart = process.cpuUsage();
+  const sanitizedBenign = sanitizePartialFindingsForParent(benignReports);
+  const cpuElapsed = process.cpuUsage(cpuStart);
+  const cpuMs = (cpuElapsed.user + cpuElapsed.system) / 1000;
+  assert.ok(sanitizedBenign.length > 90_000, "benign reports must not fail closed");
+  assert.doesNotMatch(sanitizedBenign, /\[REDACTED CREDENTIAL\]/u);
+  assert.ok(
+    cpuMs < 2_000,
+    `expected 25x60 partial findings < 2000ms CPU, took ${cpuMs.toFixed(1)}ms`,
+  );
+});
+
+test("hostile 40 KB wrapped padding and alive-prefix runs fail closed quickly", () => {
+  const hostileRuns = [
+    { name: "40 KB of '= = = ...'", text: "= ".repeat(20_000).trimEnd() },
+    { name: "40 KB of 'A = = = ...'", text: `A ${"= ".repeat(20_000).trimEnd()}` },
+    { name: "40 KB of 'A A ... A 2'", text: `${"A ".repeat(20_000)}2` },
+  ];
+
+  for (const { name, text } of hostileRuns) {
+    const cpuStart = process.cpuUsage();
+    const detected = containsHighConfidenceSecretIncludingEncodings(text);
+    const sanitized = sanitizeSubagentText(text);
+    const elapsed = process.cpuUsage(cpuStart);
+    const cpuMs = (elapsed.user + elapsed.system) / 1000;
+
+    assert.equal(detected, true, `${name} must fail closed`);
+    assert.equal(sanitized, "[REDACTED ENCODED TEXT]", `${name} must redact closed`);
+    assert.ok(cpuMs < 200, `expected ${name} to bail quickly, took ${cpuMs.toFixed(1)}ms CPU`);
   }
 });

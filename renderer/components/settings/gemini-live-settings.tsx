@@ -208,7 +208,12 @@ export function AidenLiveSettings(): React.ReactElement {
             >
               <div className="flex items-center gap-2">
                 <StateBadge ready={liveReady} checking={live === null} />
-                <Button size="small" variant="filled" onClick={() => go("providers")}>
+                <Button
+                  size="small"
+                  variant="filled"
+                  aria-label="Manage Google Live model"
+                  onClick={() => go("providers")}
+                >
                   <Server />
                   Manage
                 </Button>
@@ -246,7 +251,12 @@ export function AidenLiveSettings(): React.ReactElement {
                     ready={computerUse.data?.ready === true}
                     checking={computerUse.isLoading}
                   />
-                  <Button size="small" variant="filled" onClick={() => go("computerUse")}>
+                  <Button
+                    size="small"
+                    variant="filled"
+                    aria-label="Manage Screen and Accessibility"
+                    onClick={() => go("computerUse")}
+                  >
                     <MousePointer2 />
                     Manage
                   </Button>
@@ -291,7 +301,12 @@ export function AidenLiveSettings(): React.ReactElement {
                   <TriangleAlert className="size-4 text-status-warning" />
                 )}
                 <Badge>{shortcut?.state === "active" ? "Active" : "Not active"}</Badge>
-                <Button size="small" variant="filled" onClick={() => go("shortcut")}>
+                <Button
+                  size="small"
+                  variant="filled"
+                  aria-label="Manage Global shortcut"
+                  onClick={() => go("shortcut")}
+                >
                   Manage
                 </Button>
               </div>

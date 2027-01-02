@@ -588,7 +588,7 @@ export function registerChatHistoryHandlers(): void {
           if (!finishExport) {
             throw new Error("Finish the current response or approval before exporting this chat.");
           }
-          const chat = await chatStore.get(chatId);
+          const chat = await chatStore.getMeta(chatId);
           if (!chat) throw new Error("The chat is no longer available.");
           const unresolvedExport = await unresolvedGuiArtifactMessage(chatId);
           if (unresolvedExport) {
